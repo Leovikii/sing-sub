@@ -2,9 +2,9 @@
   <img src="./public/favicon.svg" width="34" height="34" alt="Sing Sub"> Sing Sub
 </h1>
 
-[English](README.md) · [Wiki](https://github.com/Leovikii/Sing-Sub/wiki/HomeZH) · [许可证](LICENSE)
+[English](README.md) · [Wiki](https://github.com/Leovikii/sing-sub/wiki/HomeZH) · [许可证](LICENSE)
 
-![版本 3.1.7](https://img.shields.io/badge/version-3.1.7-e64980)
+![版本 3.1.8](https://img.shields.io/badge/version-3.1.8-e64980)
 
 Sing-Sub 是一个用于编辑和分发 [sing-box](https://sing-box.sagernet.org/) 配置的自托管控制台。
 
@@ -36,7 +36,7 @@ Sing-Sub 是一个用于编辑和分发 [sing-box](https://sing-box.sagernet.org
 
 初始化器会创建或复用 `sing-sub-data`、生成缺失的运行时签名密钥，并在首次登录时创建空 workspace。GitHub 数据同步、PAT 与 SRS 编译均为部署后的可选功能。
 
-请阅读[完整部署指南](https://github.com/Leovikii/Sing-Sub/wiki/DeploymentZH)或其[仓库内源文件](docs/wiki/DeploymentZH.md)。
+请阅读[完整部署指南](https://github.com/Leovikii/sing-sub/wiki/DeploymentZH)或其[仓库内源文件](docs/wiki/DeploymentZH.md)。
 
 用户与运维文档统一见 [docs](docs/README.md)。
 

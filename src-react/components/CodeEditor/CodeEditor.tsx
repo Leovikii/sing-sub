@@ -5,12 +5,12 @@ import { bracketMatching } from '@codemirror/language';
 import { linter, lintKeymap } from '@codemirror/lint';
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { Compartment, EditorState, Transaction } from '@codemirror/state';
-import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view';
 import { Redo2, Search, Undo2, WandSparkles } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import classes from './CodeEditor.module.css';
+import { mocha } from './mocha';
 
 interface CodeEditorProps {
   value: string;
@@ -110,7 +110,7 @@ export default function CodeEditor({ value, onChange, ariaLabel }: CodeEditorPro
           }),
           EditorState.tabSize.of(2),
           phrasesCompartment.current.of(EditorState.phrases.of(editorPhrases(initialLanguage.current))),
-          themeCompartment.current.of(initialColorScheme.current === 'dark' ? oneDark : []),
+          themeCompartment.current.of(initialColorScheme.current === 'dark' ? mocha : []),
           attributesCompartment.current.of(EditorView.contentAttributes.of({
             'aria-label': initialAriaLabel.current,
             'data-testid': 'code-editor-input',
@@ -146,7 +146,7 @@ export default function CodeEditor({ value, onChange, ariaLabel }: CodeEditorPro
   useEffect(() => {
     const view = viewRef.current;
     if (view) {
-      view.dispatch({ effects: themeCompartment.current.reconfigure(colorScheme === 'dark' ? oneDark : []) });
+      view.dispatch({ effects: themeCompartment.current.reconfigure(colorScheme === 'dark' ? mocha : []) });
     }
   }, [colorScheme]);
 

@@ -5,6 +5,7 @@ import { Navigate, createHashRouter } from 'react-router-dom';
 import { BootstrapBoundary } from './BootstrapBoundary';
 import { RequireSession } from './RequireSession';
 import { ConnectPage } from '../features/auth/ConnectPage';
+import { ResourcesLayout } from '../features/resources/ResourcesLayout';
 import { SettingsLayout } from '../features/settings/SettingsLayout';
 import { AppShell } from './shell/AppShell';
 
@@ -32,9 +33,16 @@ export const router = createHashRouter([
           children: [
             { index: true, element: <Navigate replace to="/profiles" /> },
             { path: 'profiles', element: deferred(<ProfilesPage />) },
-            { path: 'resources/nodes', element: deferred(<ResourcesPage key="node" type="node" />) },
-            { path: 'resources/templates', element: deferred(<ResourcesPage key="template" type="template" />) },
-            { path: 'resources/rulesets', element: deferred(<ResourcesPage key="ruleset" type="ruleset" />) },
+            {
+              path: 'resources',
+              element: <ResourcesLayout />,
+              children: [
+                { index: true, element: <Navigate replace to="nodes" /> },
+                { path: 'nodes', element: deferred(<ResourcesPage type="node" />) },
+                { path: 'templates', element: deferred(<ResourcesPage type="template" />) },
+                { path: 'rulesets', element: deferred(<ResourcesPage type="ruleset" />) },
+              ],
+            },
             { path: 'sync', element: deferred(<SyncPage />) },
             {
               path: 'settings',

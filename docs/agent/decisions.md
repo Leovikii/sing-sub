@@ -42,6 +42,20 @@
 | ADR-068 | ACCEPTED | 保留官方 sing-box CLI 按字段自动选择 SRS 格式；不强制 v5、不自研二进制写入器。 |
 | ADR-069 | WITHDRAWN | 2026-11-03 用户取消 DLC 来源兼容与规则集扩展，删除暂定计划；细节使用 Git 历史。 |
 | ADR-070 | ACCEPTED | GitHub 拉取将正文与元数据独立导入，保留已有元数据及时间，不因正文 hash 不匹配自动修复 metadata。 |
+| ADR-071 | ACCEPTED | 3.1.8 使用 Catppuccin Mocha Pink 暗色配色；GitHub 链接采用 `Leovikii/sing-sub`，产品品牌沿用 Sing Sub。 |
+| ADR-072 | ACCEPTED | 主导航显示四个一级模块，节点集、模板和规则集通过资源页内标签切换。 |
+
+## ADR-072：资源页内导航
+
+桌面展开、折叠侧栏与手机 Drawer 共用「配置 / 资源 / 同步 / 设置」四个入口。资源页沿用设置页的 Mantine Tabs 样式和资源列表宽度。标签常驻于页面滚动区顶部，排序工具栏紧随其下；切换分类后从列表顶部开始。键盘可用方向键移动焦点、Enter 或空格确认分类，标签在切换后保留焦点。保留 `/resources/nodes`、`/resources/templates`、`/resources/rulesets` 的直达与历史导航，资源入口默认进入节点集；未保存排序继续使用现有路由离开确认。
+
+同步是独立的状态检查与推送、拉取操作，使用侧栏一级入口；仓库连接设置使用「设置 → 仓库」。
+
+## ADR-071：Catppuccin Mocha Pink 暗色配色
+
+暗色首帧、Mantine 界面和 CodeMirror 编辑器采用 Mocha 的 Base、Mantle、Surface 与 Text，Pink 用于主操作、选中项和焦点。浅色与跟随系统模式沿用现有设置和存储键；状态继续用颜色与文字共同表达。配色通过现有 Mantine 和 CodeMirror 主题 API 实现，审阅使用本地生产构建及示例数据。
+
+JSON 高亮直接使用已锁定的 MIT 依赖 `@lezer/highlight`，替换 `@codemirror/theme-one-dark`，编辑器继续按 ADR-058 延迟加载。
 
 ## ADR-070：GitHub 拉取保留元数据
 

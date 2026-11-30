@@ -21,7 +21,7 @@ The JSON editor for nodes and templates supports formatting, validation, find an
 
 Configuration subscriptions contain an access token. Share them only with clients that need access. Resetting the subscription token invalidates existing configuration links; copy new links afterwards. Rule set JSON/SRS links are public, so do not include private rules.
 
-JSON works without SRS. With SRS enabled, cards show compilation status and the available format. Failed builds can be retried, while an existing active SRS remains available. See the [SRS compiler guide](https://github.com/Leovikii/Sing-Sub/blob/main/docs/operations/srs-compiler.md) for setup and permissions.
+JSON works without SRS. With SRS enabled, cards show compilation status and the available format. Failed builds can be retried, while an existing active SRS remains available. See the [SRS compiler guide](https://github.com/Leovikii/sing-sub/blob/main/docs/operations/srs-compiler.md) for setup and permissions.
 
 ## GitHub sync
 
@@ -30,4 +30,4 @@ GitHub is an optional private backup and editing channel; normal resource editin
 - **Push** updates managed GitHub files from local data.
 - **Pull** updates local data from GitHub, then refreshes the displayed profiles and resources.
 
-First sync, changes on both sides and reverse overwrites require confirmation of the destination. Review the differences before confirming; canceling performs no sync. Sync does not merge both sides automatically, and invalid files are rejected. See [GitHub sync](https://github.com/Leovikii/Sing-Sub/blob/main/docs/operations/github-sync.md) for permissions and recovery.
+First sync, changes on both sides and reverse overwrites require confirmation of the destination. Review the differences before confirming; canceling performs no sync. Sync does not merge both sides automatically, and invalid files are rejected. See [GitHub sync](https://github.com/Leovikii/sing-sub/blob/main/docs/operations/github-sync.md) for permissions and recovery.

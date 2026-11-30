@@ -21,7 +21,7 @@
 
 配置订阅包含访问 Token，请只提供给需要使用它的客户端。重置订阅 Token 后，旧配置链接失效，需要重新复制。规则集 JSON/SRS 链接公开可读，不要放入私密规则。
 
-不启用 SRS 时可以使用 JSON。启用 SRS 后，规则集卡片显示编译状态和可用格式；编译失败可以重试，已有可用 SRS 会继续保留。设置与权限见 [SRS 编译器](https://github.com/Leovikii/Sing-Sub/blob/main/docs/operations/srs-compiler.md)。
+不启用 SRS 时可以使用 JSON。启用 SRS 后，规则集卡片显示编译状态和可用格式；编译失败可以重试，已有可用 SRS 会继续保留。设置与权限见 [SRS 编译器](https://github.com/Leovikii/sing-sub/blob/main/docs/operations/srs-compiler.md)。
 
 ## GitHub 同步
 
@@ -30,4 +30,4 @@ GitHub 是可选的私有数据备份与编辑渠道，普通资源编辑不需�
 - **推送**：以本站数据更新 GitHub 受管文件。
 - **拉取**：以 GitHub 文件更新本站数据，完成后刷新页面中的配置和资源。
 
-首次同步、双方都修改或反向覆盖时，会要求确认覆盖目标。确认前检查差异；取消不执行同步。同步不自动合并双方内容，无效文件会被拒绝。详细权限与恢复说明见 [GitHub 同步](https://github.com/Leovikii/Sing-Sub/blob/main/docs/operations/github-sync.md)。
+首次同步、双方都修改或反向覆盖时，会要求确认覆盖目标。确认前检查差异；取消不执行同步。同步不自动合并双方内容，无效文件会被拒绝。详细权限与恢复说明见 [GitHub 同步](https://github.com/Leovikii/sing-sub/blob/main/docs/operations/github-sync.md)。

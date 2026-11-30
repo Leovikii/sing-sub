@@ -472,7 +472,7 @@ function ProfileCard({ profile, subscriptionUrl, onOpen, onDuplicate, onRemove }
       </Menu>
     </>}
     footer={<Group justify="flex-end"><CopyButton value={subscriptionUrl} timeout={1800}>
-      {({ copied, copy }) => <Button variant="light" color={copied ? 'teal' : 'pink'} h={44}
+      {({ copied, copy }) => <Button variant="light" color={copied ? 'teal' : 'brand'} h={44}
         leftSection={copied ? <Check size={17} /> : <Link2 size={17} />} onClick={copy}>
         {copied ? t('common.copied') : t('profiles.subscription')}
       </Button>}
@@ -601,7 +601,7 @@ export function ProfilesPage() {
       <EntityList key={revision} title={t('nav.profiles')} items={profiles.map(profile => profile.name)}
         onSave={order => persist({ profiles: order.map((name, index) => ({ ...cloneProfile(profiles.find(profile => profile.name === name)!), order: index })) })}
         actions={<Button h={44} leftSection={<Plus size={17} />} onClick={() => createProfile()}>{t('profiles.newProfile')}</Button>}
-        empty={<EmptyState icon={<FileCog />} title={t('profiles.empty')} variant="light" color="pink">
+        empty={<EmptyState icon={<FileCog />} title={t('profiles.empty')} variant="light" color="brand">
           <EmptyState.Actions><Button onClick={() => createProfile()}>{t('profiles.newProfile')}</Button></EmptyState.Actions>
         </EmptyState>}>
         {name => {

@@ -334,7 +334,8 @@ test('React entry initializes with a password-only request and guarded route', a
   expect(brandIconBox!.width).toBe(36);
   expect(brandIconBox!.height).toBe(36);
   await page.goto('/#/settings/about');
-  await expect(page.getByRole('main').getByText('v3.1.7', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText('v3.1.8', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Leovikii/sing-sub');
 });
 
 test('React resource times separate configuration edits from source refreshes across viewports', async ({ page }, testInfo) => {
@@ -418,49 +419,86 @@ test('React resource times separate configuration edits from source refreshes ac
 });
 
 test('React entry persists language and color scheme with native Mantine controls', async ({ page }) => {
-  await mockReactApi(page, false);
+  const entryModule = /\/(?:assets\/[^/]+\.js|src-react\/main\.tsx)(?:\?|$)/;
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.route(entryModule, route => route.abort());
   await page.goto('/#/connect');
+  await expect(page.locator('#react-root')).toBeEmpty();
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(30, 30, 46)');
+  await page.unroute(entryModule);
+
+  await mockReactApi(page, false);
+  await page.reload();
 
   await page.getByRole('button', { name: '切换颜色模式', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'dark');
+  await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(30, 30, 46)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(30, 30, 46)');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#1e1e2e');
 
   await page.getByRole('button', { name: '切换语言', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
   await expect(page.getByRole('heading', { name: 'Administrator sign in' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toHaveCSS('background-color', 'rgb(245, 194, 231)');
+  await page.getByRole('button', { name: 'Switch color scheme', exact: true }).click();
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f7f7f8');
 });
 
-test('React navigation separates nested active states and respects reduced motion', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+test('React resource tabs support keyboard, history, and responsive layouts', async ({ page, isMobile }) => {
   const state = await mockReactApi(page);
   await login(page, state);
 
   const navigation = page.getByRole('navigation', { name: '主导航' });
-  const resourcesLink = navigation.getByRole('link', { name: '资源', exact: true });
-  const nodesLink = navigation.getByRole('link', { name: '节点集', exact: true });
-  await page.getByRole('button', { name: '打开导航', exact: true }).click();
-  await nodesLink.click();
-  await expect(page.getByRole('heading', { name: '节点集', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '打开导航', exact: true }).click();
-
-  const [parentBox, childBox, parentBackground, childBackground] = await Promise.all([
-    resourcesLink.boundingBox(),
-    nodesLink.boundingBox(),
-    resourcesLink.evaluate((element) => getComputedStyle(element).backgroundColor),
-    nodesLink.evaluate((element) => getComputedStyle(element).backgroundColor),
-  ]);
-  expect(parentBox).not.toBeNull();
-  expect(childBox).not.toBeNull();
-  expect(childBox!.y - (parentBox!.y + parentBox!.height)).toBeGreaterThanOrEqual(4);
-  expect(parentBackground).not.toBe(childBackground);
+  if (isMobile) await page.getByRole('button', { name: '打开导航', exact: true }).click();
+  await expect(navigation.getByRole('link')).toHaveCount(4);
+  await navigation.getByRole('link', { name: '资源', exact: true }).click();
+  if (isMobile) await expect(page.getByRole('dialog', { name: '主导航' })).toBeHidden();
+  await expect(page).toHaveURL(/\/resources\/nodes$/);
+  await expect(page.getByRole('heading', { name: '资源', exact: true })).toBeVisible();
 
   const routeSurface = page.getByTestId('route-transition');
   await expect(routeSurface).toHaveCSS('transition-property', 'opacity');
   await expect(routeSurface).toHaveCSS('transition-duration', '0.12s');
 
+  const tabs = page.getByRole('tablist', { name: '资源' });
+  const nodes = tabs.getByRole('tab', { name: '节点集' });
+  const templates = tabs.getByRole('tab', { name: '模板' });
+  await expect(nodes).toHaveAttribute('aria-selected', 'true');
+  await nodes.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(templates).toBeFocused();
+  await expect(nodes).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/resources\/templates$/);
+  await expect(templates).toBeFocused();
+  await expect(page.getByRole('tabpanel', { name: '模板' })).toBeVisible();
+
+  await page.goBack();
+  await expect(nodes).toHaveAttribute('aria-selected', 'true');
+  await page.goForward();
+  await expect(templates).toHaveAttribute('aria-selected', 'true');
+
+  await page.getByRole('button', { name: '切换颜色模式', exact: true }).click();
+  await page.getByRole('button', { name: '切换语言', exact: true }).click();
+  const englishTabs = page.getByRole('tablist', { name: 'Resources' });
+  for (const width of [320, 390, 412, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    const boxes = await englishTabs.getByRole('tab').evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()));
+    expect(boxes).toHaveLength(3);
+    for (const box of boxes) {
+      expect(box.y, `Resource tabs share one row at ${width}px`).toBe(boxes[0].y);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.right).toBeLessThanOrEqual(width);
+    }
+  }
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await navigation.getByRole('link', { name: '模板', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '模板', exact: true })).toBeVisible();
-  await expect(page.getByTestId('route-transition')).toHaveCSS('transition-duration', '0s');
+  await page.goto('/#/profiles');
+  await expect(page.getByRole('heading', { name: 'Profiles', exact: true })).toBeVisible();
+  await page.goto('/#/resources/rulesets');
+  await expect(englishTabs.getByRole('tab', { name: 'Rule sets' })).toHaveAttribute('aria-selected', 'true');
+  await expect(routeSurface).toHaveCSS('transition-duration', '0s');
 });
 
 test('React entry opens mobile navigation and confirms sign out', async ({ page }) => {
@@ -570,7 +608,7 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   await login(page, state);
 
   await page.getByRole('link', { name: '资源', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '节点集' })).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: '节点集' })).toBeVisible();
   await expect(page.getByTestId('code-editor-shell')).toHaveCount(0);
   const noNoteCard = page.getByRole('article', { name: 'client', exact: true });
   await noNoteCard.getByRole('button', { name: '预览 client', exact: true }).click();
@@ -975,7 +1013,7 @@ test('React rulesets edit structured sources and manual rules, retry builds, and
   state.buildStatus = 'failed';
   await login(page, state);
 
-  await page.getByRole('link', { name: '规则集', exact: true }).click();
+  await page.goto('/#/resources/rulesets');
   const card = page.getByRole('article', { name: 'smoke-rules' });
   await expect(card.getByText('编译失败', { exact: true })).toBeVisible();
   await card.getByRole('button', { name: '重新编译', exact: true }).click();
@@ -1178,7 +1216,12 @@ test('React shared card sorting saves workspace metadata, cancels, guards naviga
   await page.getByRole('button', { name: '下移 node-0', exact: true }).click();
   await expect(page.getByRole('article').first()).toHaveAccessibleName('node-1');
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-  await expect(page.getByRole('button', { name: '保存顺序', exact: true })).toBeInViewport();
+  const saveOrder = page.getByRole('button', { name: '保存顺序', exact: true });
+  const resourceTabs = page.getByRole('tablist', { name: '资源' });
+  await expect(saveOrder).toBeInViewport();
+  await expect(resourceTabs).toBeInViewport();
+  const tabsBox = (await resourceTabs.boundingBox())!;
+  expect((await saveOrder.boundingBox())!.y).toBeGreaterThanOrEqual(tabsBox.y + tabsBox.height);
   await page.getByRole('button', { name: '取消', exact: true }).click();
   await expect(page.getByRole('article').first()).toHaveAccessibleName('node-0');
   await page.getByRole('button', { name: '排序', exact: true }).click();
@@ -1204,7 +1247,17 @@ test('React shared card sorting saves workspace metadata, cancels, guards naviga
   await expect(confirm).toBeVisible();
   await confirm.getByRole('button', { name: '取消', exact: true }).click();
   await expect(page).toHaveURL(/resources\/nodes/);
-  await page.getByRole('button', { name: '保存顺序', exact: true }).click();
+  await resourceTabs.getByRole('tab', { name: '模板' }).click();
+  await expect(confirm).toBeVisible();
+  await expect(resourceTabs.getByRole('tab', { name: '节点集' })).toHaveAttribute('aria-selected', 'true');
+  await confirm.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(saveOrder).toBeEnabled();
+  await resourceTabs.getByRole('tab', { name: '模板' }).click();
+  await confirm.getByRole('button', { name: '放弃修改', exact: true }).click();
+  await expect(page.getByRole('tabpanel', { name: '模板' })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('article')).toHaveCount(8);
+  expect(await page.getByRole('article').evaluateAll(items => items.map(item => item.getAttribute('aria-label')))).toEqual(names);
   for (const width of [320, 390, 412, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
@@ -1220,8 +1273,11 @@ test('React navigation collapses on desktop and uses a bounded mobile Drawer', a
   await expect(page.getByRole('button', { name: '展开导航', exact: true })).toBeVisible();
   await page.goto('/#/settings/about');
   await expect(page.getByRole('link', { name: '设置', exact: true })).toHaveAttribute('aria-current', 'page');
-  await page.getByRole('link', { name: '规则集', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '规则集', exact: true })).toBeVisible();
+  await page.getByRole('link', { name: '资源', exact: true }).click();
+  await page.getByRole('tab', { name: '规则集', exact: true }).click();
+  await expect(page.getByRole('tabpanel', { name: '规则集' })).toBeVisible();
+  await expect(page.getByRole('link', { name: '资源', exact: true })).toHaveAttribute('aria-current', 'page');
+  await page.goto('/#/profiles');
   await page.setViewportSize({ width: 390, height: 844 });
   const menu = page.getByRole('button', { name: '打开导航', exact: true }); await menu.click();
   const drawer = page.getByRole('dialog', { name: '主导航' }); await expect(drawer).toBeVisible();
@@ -1233,8 +1289,10 @@ test('React navigation collapses on desktop and uses a bounded mobile Drawer', a
   await expect(drawer).toContainText('配置');
   expect(await drawer.evaluate(element => element.contains(document.activeElement))).toBe(true);
   await page.mouse.click(370, 420); await expect(drawer).toBeHidden();
-  await menu.click(); await drawer.getByRole('link', { name: '模板', exact: true }).click();
-  await expect(drawer).toBeHidden(); await expect(page.getByRole('heading', { name: '模板', exact: true })).toBeVisible();
+  await menu.click(); await drawer.getByRole('link', { name: '资源', exact: true }).click();
+  await expect(drawer).toBeHidden();
+  await page.getByRole('tab', { name: '模板', exact: true }).click();
+  await expect(page.getByRole('tabpanel', { name: '模板' })).toBeVisible();
 });
 
 
@@ -1389,7 +1447,7 @@ test('React resource orders stay independent and reconcile rename, creation, del
   }
   await page.getByRole('button', { name: '切换颜色模式', exact: true }).click();
   await page.getByRole('button', { name: '切换语言', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Rule sets', exact: true })).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: 'Rule sets', exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('cards-desktop-dark-en.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Reorder', exact: true }).click();

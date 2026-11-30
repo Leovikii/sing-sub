@@ -1,5 +1,8 @@
 (() => {
   const root = globalThis.document.documentElement;
+  const mochaBase = '#1e1e2e';
+  // Use the Mocha body color even before Mantine generates its theme variables.
+  root.style.setProperty('--mantine-color-dark-7', mochaBase);
   let dark = globalThis.matchMedia('(prefers-color-scheme: dark)').matches;
   try {
     const appearance = globalThis.localStorage.getItem('sing-sub.appearance');
@@ -8,10 +11,15 @@
   } catch {
     dark = globalThis.matchMedia('(prefers-color-scheme: dark)').matches;
   }
-  root.classList.toggle('app-dark', dark);
-  root.dataset.theme = dark ? 'dark' : 'light';
   root.dataset.mantineColorScheme = dark ? 'dark' : 'light';
-  root.style.colorScheme = dark ? 'dark' : 'light';
-  root.style.backgroundColor = dark ? '#121212' : '#f7f7f8';
-  globalThis.document.querySelector('#theme-color')?.setAttribute('content', dark ? '#121212' : '#f7f7f8');
+  const themeColor = globalThis.document.querySelector('#theme-color');
+  const syncBrowserTheme = () => {
+    const scheme = root.dataset.mantineColorScheme;
+    const background = scheme === 'dark' ? mochaBase : '#f7f7f8';
+    root.style.colorScheme = scheme;
+    root.style.backgroundColor = background;
+    themeColor?.setAttribute('content', background);
+  };
+  syncBrowserTheme();
+  new globalThis.MutationObserver(syncBrowserTheme).observe(root, { attributeFilter: ['data-mantine-color-scheme'] });
 })();

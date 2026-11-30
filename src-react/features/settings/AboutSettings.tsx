@@ -18,7 +18,7 @@ export function AboutSettings() {
         <DataList.Item>
           <DataList.ItemLabel>{t('about.license')}</DataList.ItemLabel>
           <DataList.ItemValue>
-            <Anchor href="https://github.com/Leovikii/Sing-Sub/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">
+            <Anchor href="https://github.com/Leovikii/sing-sub/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">
               <Group gap={4}>GPL-3.0 <ExternalLink size={13} /></Group>
             </Anchor>
           </DataList.ItemValue>
@@ -28,7 +28,7 @@ export function AboutSettings() {
           <DataList.ItemValue>
             <Button
               component="a"
-              href="https://github.com/Leovikii/Sing-Sub"
+              href="https://github.com/Leovikii/sing-sub"
               target="_blank"
               rel="noopener noreferrer"
               variant="light"

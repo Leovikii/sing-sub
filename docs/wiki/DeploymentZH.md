@@ -5,7 +5,7 @@
 ## 前提
 
 - 已启用 Workers 和 R2 subscription 的 Cloudflare 账户
-- GitHub 账户及 `Leovikii/Sing-Sub` fork
+- GitHub 账户及 `Leovikii/sing-sub` fork
 - 至少包含 12 UTF-8 bytes 的管理员口令
 
 部署网站不需要私有 GitHub 数据仓库或 PAT；它们只在之后启用 GitHub 同步或 SRS 编译时使用。
@@ -50,7 +50,7 @@
 
 ## 更新
 
-仍使用旧 v2 工作区格式时，必须先部署 3.1.2 完成转换，再更新后续版本；详见[升级路径](https://github.com/Leovikii/Sing-Sub/blob/main/docs/operations/workspace-upgrade.md)。新安装不需要此步骤。
+仍使用旧 v2 工作区格式时，必须先部署 3.1.2 完成转换，再更新后续版本；详见[升级路径](https://github.com/Leovikii/sing-sub/blob/main/docs/operations/workspace-upgrade.md)。新安装不需要此步骤。
 
 - 维护者部署跟踪官方 `main`。
 - 普通用户部署跟踪自己的 fork `main`。
@@ -65,5 +65,5 @@
 - Cloudflare 账户提供 Worker version rollback 时，选择已验证版本重新部署。
 - 业务数据恢复必须把选定的不可变 workspace revision 发布成新 revision；不要清空 R2，也不要手工把 `head.json` 指回旧 revision。
 
-完整恢复模型见 [release-and-recovery.md](https://github.com/Leovikii/Sing-Sub/blob/main/docs/operations/release-and-recovery.md)。
+完整恢复模型见 [release-and-recovery.md](https://github.com/Leovikii/sing-sub/blob/main/docs/operations/release-and-recovery.md)。
 

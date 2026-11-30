@@ -8,7 +8,7 @@
 2. [架构决策](./decisions.md)
 3. [当前进度](./progress.md)
 
-当前范围：3.1.7 修复 GitHub 拉取后 metadata 差异、时间丢失及连续拉取受阻，见 [当前进度](./progress.md) 和 ADR-070。2026-11-03 用户取消规则集扩展，原 DLC 计划已删除；不新增 TXT/YAML 导入，不升级编译器，不剥离现有规则集功能。同日用户追加授权提交推送 dev、创建并合并到 main 的 PR 以发布更新，完成后将 dev 快进至 main 保持一致；main 更新按既有 Cloudflare Builds 流程部署，不额外手动部署或操作生产数据。
+当前范围：3.1.8 Catppuccin Mocha Pink 暗色前端审阅、GitHub 仓库链接更名与资源页内导航，见 [当前进度](./progress.md) 和 ADR-071/072。3.1.7 的 GitHub 拉取修复见 ADR-070，规则集扩展已取消。
 
 兼容代码不扩展成本次同步修复的一部分；原定退场需在后续迁移任务按[退场清单](./metadata-compat-retirement.md)完成，不隐含生产检查或数据操作授权。
 

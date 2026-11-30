@@ -15,7 +15,7 @@ const OrderContext = createContext<{
 }>({ items: [], sorting: false, saving: false, move: () => {} });
 
 export function EntityList({ items, title, actions, onSave, children, empty, layout = 'grid', onDirtyChange, guard = true }: {
-  items: string[]; title: string; actions?: ReactNode;
+  items: string[]; title?: string; actions?: ReactNode;
   onSave: (order: string[]) => boolean | Promise<boolean>;
   children: (id: string) => ReactNode; empty?: ReactNode; layout?: 'grid' | 'stack'; onDirtyChange?: (dirty: boolean) => void; guard?: boolean;
 }) {
@@ -53,8 +53,8 @@ export function EntityList({ items, title, actions, onSave, children, empty, lay
   return (
     <OrderContext.Provider value={{ items: order, sorting: active, saving, move }}>
       <Stack gap="md" style={layout === 'stack' ? { '--entity-toolbar-top': '0px' } as CSSProperties : undefined}>
-        <Group justify="space-between" className={classes.toolbar} role="region" aria-label={t('sorting.toolbar')}>
-          <Title order={layout === 'stack' ? 3 : 1}>{title}</Title>
+        <Group justify={title ? 'space-between' : 'flex-end'} className={classes.toolbar} role="region" aria-label={t('sorting.toolbar')}>
+          {title && <Title order={layout === 'stack' ? 3 : 1}>{title}</Title>}
           <Group gap="xs">
             {active ? <>
               <Button h={44} variant="default" disabled={saving} onClick={() => { setDraft(null); setSorting(false); }}>{t('common.cancel')}</Button>

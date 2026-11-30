@@ -1,5 +1,22 @@
 # 当前交付状态
 
+2026-11-30 · 3.1.8 前端更新。
+
+| 任务 | 状态 | 范围 |
+|---|---|---|
+| 3.1.8 前端主题 | DONE | Catppuccin Mocha Pink、GitHub 链接统一与生产构建验证完成 |
+| 3.1.8 资源导航 | DONE | 按 ADR-072 改用页内分类标签，完成多端交互和生产预览验证 |
+| 3.1.8 发布验证 | DONE | 本地全量验证和 Worker dry-run 通过；生产发布结果见 dev → main PR 与对应 Workers Builds |
+
+- GitHub API 确认正式仓库名 `Leovikii/sing-sub`。新旧大小写解析为同一仓库，`main` 与 `dev` 均为 `8e26d48`，独立 Wiki 可读。已统一仓库内 README、Wiki 源文件与「关于」页的地址。Cloudflare 自动构建绑定尚待正常推送验证。
+- lint、许可证扫描、全部类型检查、147 项单元和 75 项集成测试通过。生产构建 gzip 为普通应用 285.51 KiB、编辑器 114.23 KiB、总计 399.73 KiB，均在预算内。62 项桌面/移动 Chromium 与 6 项 Firefox 生产 E2E 通过，覆盖脚本加载前的暗色背景与切换后的浏览器主题色。Firefox 在 Windows 沙盒内无法启动，独立复测通过。
+- `http://127.0.0.1:8799` 用本地 Worker 和独立 R2 模拟数据运行生产前端，已验证桌面配置页、移动端节点列表和 JSON 编辑器，截图位于 `.wrangler/mocha-preview/`。
+- 资源导航复测通过 lint、许可证、全部类型检查、147 项单元、75 项集成及 68 项生产 E2E。检查桌面展开/折叠、手机 Drawer、键盘焦点、前进/后退、排序草稿离开确认与 320/390/412/768/1440 px 的标签布局。生产 gzip 为普通应用 285.24 KiB、编辑器 114.23 KiB、总计 399.46 KiB，均通过预算。原预览地址现提供新版资源页，桌面与手机截图见 `.wrangler/mocha-preview/resources-*.png`。
+- 收版重新运行 `npm run verify`，68 项生产 E2E 同批通过。Worker dry-run 通过（777.75 KiB，gzip 128.45 KiB）。本机 Wrangler 无 Cloudflare API 凭据，生产 R2 桶与 Secret 名称未通过 CLI 独立查询。用户授权以正常 PR 合并触发自动部署，生产验证使用 GitHub 检查和公开静态资源。
+- GitHub Linux Firefox 首轮发现窄屏英文分类标签折行；移动端采用单行弹性布局并保留 44 px 触控尺寸，沿用原断言复测。
+
+## 3.1.7 同步修复
+
 2026-11-03 · 3.1.7 同步修复已准备 · 规则集扩展已取消 · 回滚基线 3.0.0。
 
 | 修复任务 | 状态 | 范围 |
