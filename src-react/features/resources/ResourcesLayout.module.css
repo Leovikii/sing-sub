@@ -3,7 +3,7 @@
   --entity-toolbar-top: calc(var(--app-shell-header-height) + var(--resource-tab-height));
 }
 
-.list {
+.tabs .list {
   position: sticky;
   top: var(--app-shell-header-height);
   z-index: 7;
@@ -16,7 +16,12 @@
 }
 
 @media (max-width: 47.99em) {
-  .tab {
-    padding-inline: var(--mantine-spacing-xs);
+  .tabs .list {
+    flex-wrap: nowrap;
+  }
+
+  .tabs .tab {
+    flex: 1 1 auto;
+    padding-inline: 8px;
   }
 }

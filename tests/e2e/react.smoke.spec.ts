@@ -487,7 +487,7 @@ test('React resource tabs support keyboard, history, and responsive layouts', as
     const boxes = await englishTabs.getByRole('tab').evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()));
     expect(boxes).toHaveLength(3);
     for (const box of boxes) {
-      expect(box.y).toBe(boxes[0].y);
+      expect(box.y, `Resource tabs share one row at ${width}px`).toBe(boxes[0].y);
       expect(box.height).toBeGreaterThanOrEqual(44);
       expect(box.width).toBeGreaterThanOrEqual(44);
       expect(box.right).toBeLessThanOrEqual(width);
