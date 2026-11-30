@@ -5,7 +5,7 @@
 ## Prerequisites
 
 - A Cloudflare account with Workers enabled and an active R2 subscription
-- A GitHub account and a fork of `Leovikii/Sing-Sub`
+- A GitHub account and a fork of `Leovikii/sing-sub`
 - An administrator password containing at least 12 UTF-8 bytes
 
 A private GitHub data repository and PAT are not required to deploy the site. They are only needed when GitHub synchronization or SRS compilation is enabled later.
@@ -50,7 +50,7 @@ When SRS is enabled, Sing Sub provisions the compiler workflow in the connected 
 
 ## Updates
 
-Existing installations using the old v2 workspace format must deploy 3.1.2 to complete conversion before updating further. See the [upgrade guide](https://github.com/Leovikii/Sing-Sub/blob/main/docs/operations/workspace-upgrade.md). New installations do not need this step.
+Existing installations using the old v2 workspace format must deploy 3.1.2 to complete conversion before updating further. See the [upgrade guide](https://github.com/Leovikii/sing-sub/blob/main/docs/operations/workspace-upgrade.md). New installations do not need this step.
 
 - The maintainer deployment tracks the official `main` branch.
 - A user deployment tracks the `main` branch of that user's fork.
@@ -65,4 +65,4 @@ Code and data recovery are separate operations:
 - Where the Cloudflare account exposes Worker version rollback, select a known-good version and redeploy it.
 - Restore business data by publishing a selected immutable workspace revision as a new revision. Never clear R2 or move `head.json` backward manually.
 
-For the complete recovery model, see [release-and-recovery.md](https://github.com/Leovikii/Sing-Sub/blob/main/docs/operations/release-and-recovery.md).
+For the complete recovery model, see [release-and-recovery.md](https://github.com/Leovikii/sing-sub/blob/main/docs/operations/release-and-recovery.md).

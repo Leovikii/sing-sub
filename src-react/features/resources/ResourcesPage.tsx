@@ -1,5 +1,5 @@
 import {
-  ActionIcon, Badge, Button, Center, Code, Container, CopyButton, EmptyState, Group, Loader,
+  ActionIcon, Badge, Button, Center, Code, CopyButton, EmptyState, Group, Loader,
   Menu, Modal, ScrollArea, SegmentedControl, Stack, Text, Tooltip,
 } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
@@ -254,10 +254,10 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
   };
 
   return (
-    <Container size="lg">
-      <EntityList title={t(titleKeyByType[type])} items={paths} onSave={saveOrder}
+    <>
+      <EntityList items={paths} onSave={saveOrder}
         actions={<><LegacyOrderImport key={type} storageKey={`sing-sub.order:${userLogin}:${type}`} items={paths} onImport={saveOrder} /><Button h={44} leftSection={<Plus size={17} />} onClick={createFile}>{t('common.add')}</Button></>}
-        empty={loading && !loaded ? <Center py={80}><Loader /></Center> : <EmptyState icon={<Boxes />} title={t(emptyKeyByType[type])} variant="light" color="pink">
+        empty={loading && !loaded ? <Center py={80}><Loader /></Center> : <EmptyState icon={<Boxes />} title={t(emptyKeyByType[type])} variant="light" color="brand">
           <EmptyState.Actions><Button onClick={createFile}>{t('assets.newFile')}</Button></EmptyState.Actions>
         </EmptyState>}>
         {path => {
@@ -377,6 +377,6 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
           )}
         </Modal.Content>
       </Modal.Root>
-    </Container>
+    </>
   );
 }

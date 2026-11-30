@@ -2,9 +2,9 @@
   <img src="./public/favicon.svg" width="34" height="34" alt="Sing Sub"> Sing Sub
 </h1>
 
-[简体中文](README_zh-CN.md) · [Wiki](https://github.com/Leovikii/Sing-Sub/wiki) · [License](LICENSE)
+[简体中文](README_zh-CN.md) · [Wiki](https://github.com/Leovikii/sing-sub/wiki) · [License](LICENSE)
 
-![Version 3.1.7](https://img.shields.io/badge/version-3.1.7-e64980)
+![Version 3.1.8](https://img.shields.io/badge/version-3.1.8-e64980)
 
 Sing-Sub is a self-hosted control plane for editing and distributing [sing-box](https://sing-box.sagernet.org/) configurations.
 
@@ -36,7 +36,7 @@ The recommended deployment uses a GitHub fork and Cloudflare Workers Builds:
 
 The initializer creates or reuses `sing-sub-data`, generates missing runtime signing secrets, and creates an empty workspace on first login. GitHub data sync, PAT, and SRS compilation are optional after deployment.
 
-See the [complete deployment guide](https://github.com/Leovikii/Sing-Sub/wiki/Deployment) or its [version-controlled source](docs/wiki/Deployment.md).
+See the [complete deployment guide](https://github.com/Leovikii/sing-sub/wiki/Deployment) or its [version-controlled source](docs/wiki/Deployment.md).
 
 User and operator documentation is indexed in [docs](docs/README.md).
 

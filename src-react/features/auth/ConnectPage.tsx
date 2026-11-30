@@ -87,7 +87,7 @@ export function ConnectPage() {
           <form onSubmit={handleSubmit}>
             <Stack gap="lg">
               <div>
-                <Text c="pink" fw={700} size="sm">{t('common.appName')}</Text>
+                <Text c="brand" fw={700} size="sm">{t('common.appName')}</Text>
                 <Title order={1} mt={4}>{t(setupRequired ? 'auth.setupTitle' : 'auth.loginTitle')}</Title>
               </div>
               <PasswordInput

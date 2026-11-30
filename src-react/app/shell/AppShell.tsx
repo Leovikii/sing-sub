@@ -26,10 +26,7 @@ import {
   Settings,
   Sun,
   LogOut,
-  Layers3,
-  ShieldCheck,
   UserRound,
-  Waypoints,
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
@@ -41,17 +38,10 @@ import { clearApplicationSession } from '../session';
 import { useSessionStore } from '../../stores/session';
 
 const navigation = [
-  { to: '/profiles', match: '/profiles', label: 'nav.profiles', icon: UserRound },
-  {
-    to: '/resources/nodes', match: '/resources', label: 'nav.resources', icon: Boxes,
-    children: [
-      { to: '/resources/nodes', label: 'nav.nodes', icon: Waypoints },
-      { to: '/resources/templates', label: 'nav.templates', icon: Layers3 },
-      { to: '/resources/rulesets', label: 'nav.rulesets', icon: ShieldCheck },
-    ],
-  },
-  { to: '/sync', match: '/sync', label: 'nav.sync', icon: RefreshCw },
-  { to: '/settings', match: '/settings', label: 'nav.settings', icon: Settings },
+  { to: '/profiles', label: 'nav.profiles', icon: UserRound },
+  { to: '/resources', label: 'nav.resources', icon: Boxes },
+  { to: '/sync', label: 'nav.sync', icon: RefreshCw },
+  { to: '/settings', label: 'nav.settings', icon: Settings },
 ] as const;
 
 function RouteTransition({ children }: { children: ReactNode }) {
@@ -67,24 +57,17 @@ function RouteTransition({ children }: { children: ReactNode }) {
 function Navigation({ compact = false, onNavigate }: { compact?: boolean; onNavigate: () => void }) {
   const { t } = useTranslation();
   const location = useLocation();
-  const navigate = useNavigate();
   return <Stack gap={4}>
-    {navigation.map(({ to, match, label, icon: Icon, ...item }) => compact ? (
-      ('children' in item ? item.children : [{ to, label, icon: Icon }]).map(({ to: target, label: itemLabel, icon: ItemIcon }) => <Tooltip key={target} label={t(itemLabel)} position="right" events={{ hover: true, focus: true, touch: true }}>
-        <ActionIcon component={RouterNavLink} to={target} onClick={onNavigate} aria-label={t(itemLabel)} size={44}
-          variant={location.pathname === target || location.pathname.startsWith(`${target}/`) ? 'light' : 'subtle'}>
-          <ItemIcon size={18} />
+    {navigation.map(({ to, label, icon: Icon }) => compact ? (
+      <Tooltip key={to} label={t(label)} position="right" events={{ hover: true, focus: true, touch: true }}>
+        <ActionIcon component={RouterNavLink} to={to} onClick={onNavigate} aria-label={t(label)} size={44}
+          variant={location.pathname === to || location.pathname.startsWith(`${to}/`) ? 'light' : 'subtle'}>
+          <Icon size={18} />
         </ActionIcon>
-      </Tooltip>)
+      </Tooltip>
     ) : <NavLink key={to} component={RouterNavLink} to={to} label={t(label)} leftSection={<Icon size={18} />}
-      active={location.pathname === match || location.pathname.startsWith(`${match}/`)}
-      mih={44} variant={'children' in item ? 'subtle' : 'light'} onClick={() => { if ('children' in item) navigate(to); onNavigate(); }} defaultOpened={match === '/resources'}
-      styles={{ root: { borderRadius: 'var(--mantine-radius-md)' }, body: { minHeight: 24 } }}>
-      {'children' in item && <Stack gap={4} pt={4}>{item.children.map(({ to: childTo, label: childLabel, icon: ChildIcon }) => (
-        <NavLink key={childTo} component={RouterNavLink} to={childTo} label={t(childLabel)} leftSection={<ChildIcon size={16} />}
-          active={location.pathname === childTo} onClick={onNavigate} mih={44} />
-      ))}</Stack>}
-    </NavLink>)}
+      mih={44} onClick={onNavigate}
+      styles={{ root: { borderRadius: 'var(--mantine-radius-md)' }, body: { minHeight: 24 } }} />)}
   </Stack>;
 }
 
@@ -125,7 +108,7 @@ export function AppShell() {
       navbar={{ width: compact ? 64 : 216, breakpoint: 'sm', collapsed: { mobile: true } }}
       padding="md"
     >
-      <MantineAppShell.Header>
+      <MantineAppShell.Header bg="var(--app-shell-background, var(--mantine-color-body))">
         <Group h="100%" px="sm" gap="xs" justify="space-between">
           <Group gap="xs">
             <Burger
@@ -174,7 +157,8 @@ export function AppShell() {
         </Group>
       </MantineAppShell.Header>
 
-      <MantineAppShell.Navbar p={10} aria-label={t('nav.main')} visibleFrom="sm">
+      <MantineAppShell.Navbar p={10} aria-label={t('nav.main')} visibleFrom="sm"
+        bg="var(--app-shell-background, var(--mantine-color-body))">
         <MantineAppShell.Section grow component={ScrollArea}>
           <Navigation compact={compact} onNavigate={close} />
         </MantineAppShell.Section>
@@ -192,7 +176,7 @@ export function AppShell() {
       </Drawer>
 
       <MantineAppShell.Main>
-        <RouteTransition key={location.pathname}>{outlet}</RouteTransition>
+        <RouteTransition key={location.pathname.split('/')[1]}>{outlet}</RouteTransition>
       </MantineAppShell.Main>
     </MantineAppShell>
   );
