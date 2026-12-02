@@ -334,7 +334,8 @@ test('React entry initializes with a password-only request and guarded route', a
   expect(brandIconBox!.width).toBe(36);
   expect(brandIconBox!.height).toBe(36);
   await page.goto('/#/settings/about');
-  await expect(page.getByRole('main').getByText('v3.1.8', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/settings\/general$/);
+  await expect(page.getByRole('main').getByText('v3.1.9', { exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Leovikii/sing-sub');
 });
 
@@ -559,6 +560,57 @@ test('React entry stays within the viewport matrix and keeps modal actions keybo
   await expect(editor).toBeHidden();
 });
 
+test('React settings tabs match section layouts and retain keyboard focus', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const state = await mockReactApi(page);
+  await login(page, state);
+  const main = page.getByRole('main');
+  const titles = [await main.getByRole('heading', { name: '配置', exact: true }).boundingBox()];
+  for (const [path, name] of [['resources/nodes', '资源'], ['sync', '同步'], ['settings/general', '设置']]) {
+    await page.goto(`/#/${path}`);
+    if (path === 'sync') await expect(main.getByText('请先连接 GitHub 仓库。', { exact: true })).toBeVisible();
+    const heading = main.getByRole('heading', { name, exact: true });
+    await expect(heading).toBeVisible();
+    titles.push(await heading.boundingBox());
+  }
+  for (const title of titles) {
+    expect(Math.abs(title!.x - titles[0]!.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(title!.y - titles[0]!.y)).toBeLessThanOrEqual(1);
+  }
+
+  const tabs = page.getByRole('tablist', { name: '设置' });
+  const general = tabs.getByRole('tab', { name: '通用' });
+  const subscription = tabs.getByRole('tab', { name: '订阅' });
+  await expect(tabs.getByRole('tab')).toHaveText(['通用', '订阅', '仓库']);
+  const panel = page.getByRole('tabpanel', { name: '通用' });
+  await expect(panel.getByText('由 Leovikii 开发', { exact: true })).toBeVisible();
+  await expect(panel.getByRole('link', { name: 'GitHub', exact: true })).toBeVisible();
+  await general.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(subscription).toBeFocused();
+  await expect(general).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/settings\/subscription$/);
+  await expect(subscription).toBeFocused();
+  await page.goBack();
+  await expect(general).toHaveAttribute('aria-selected', 'true');
+
+  await page.getByRole('button', { name: '切换语言', exact: true }).click();
+  const englishTabs = page.getByRole('tablist', { name: 'Settings' });
+  await expect(page.getByText('Developed by Leovikii', { exact: true })).toBeVisible();
+  for (const width of [320, 390, 412, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    const boxes = await englishTabs.getByRole('tab').evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()));
+    expect(boxes).toHaveLength(3);
+    for (const box of boxes) {
+      expect(box.y).toBe(boxes[0].y);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.right).toBeLessThanOrEqual(width);
+    }
+  }
+});
+
 test('React settings rotate tokens and connect repository with validated Mantine forms', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const state = await mockReactApi(page);
@@ -665,6 +717,7 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   await expect(replaceInput).toBeVisible();
   await replaceInput.fill('node-label');
   await page.setViewportSize({ width: 320, height: 900 });
+  await expect(dialog).toHaveCSS('width', '320px');
   const [findBox, replaceAllBox] = await Promise.all([
     findInput.boundingBox(), page.getByRole('button', { name: '全部替换', exact: true }).boundingBox(),
   ]);
@@ -1435,7 +1488,7 @@ test('React resource orders stay independent and reconcile rename, creation, del
     for (const directory of ['nodes', 'templates', 'rulesets']) {
       await page.goto(`/#/resources/${directory}`);
       await expect(page.getByRole('article')).toHaveCount(2);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
       await expect(async () => {
         const cards = await page.getByRole('article').evaluateAll(elements => elements.map(item => ({ width: item.getBoundingClientRect().width, height: item.getBoundingClientRect().height, overflow: item.scrollWidth - item.clientWidth })));
         expect(Math.abs(cards[0].width - cards[1].width)).toBeLessThanOrEqual(1);

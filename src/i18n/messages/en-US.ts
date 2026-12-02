@@ -72,7 +72,6 @@ export default {
     general: 'General',
     subscription: 'Subscription',
     repository: 'Repository',
-    about: 'About',
     openMenu: 'Open navigation',
     collapse: 'Collapse navigation',
     expand: 'Expand navigation',
@@ -85,6 +84,7 @@ export default {
     themeSystem: 'System',
     themeLight: 'Light',
     themeDark: 'Dark',
+    projectCredit: 'Developed by {author}',
   },
   subscription: {
     title: 'Configuration subscription',
@@ -251,13 +251,6 @@ export default {
     modified: 'Modified',
     deleted: 'Deleted',
     noChanges: 'No file changes',
-  },
-  about: {
-    version: 'Version',
-    source: 'Source code',
-    license: 'License',
-    runtime: 'Runtime',
-    runtimeValue: 'Cloudflare Workers and R2',
   },
   errors: {
     generic: 'The operation failed. Try again shortly.',

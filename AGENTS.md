@@ -2,7 +2,7 @@
 
 Before changing this repository, read [`docs/agent/README.md`](docs/agent/README.md) and follow its routing instructions.
 
-The public README and `docs/wiki` are user documentation. Do not use them as the engineering plan or progress ledger.
+The public READMEs are user documentation. Do not use them as the engineering plan or progress ledger.
 
 Long-lived rules:
 

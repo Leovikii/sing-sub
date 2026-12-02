@@ -103,7 +103,7 @@ export function SyncPage() {
 
   if (!loading && !status?.connected) {
     return (
-      <Container size="md">
+      <Container size="lg">
         <Stack gap="lg">
           <Title order={1}>{t('nav.sync')}</Title>
           <Alert color="blue" title={t('sync.connectFirst')}>
@@ -119,9 +119,9 @@ export function SyncPage() {
 
   return (
     <Container size="lg">
-      {status?.validation?.path === 'sing-sub/metadata.json' && <Alert color="yellow" mb="md">{t('sync.metadataFileHint')}</Alert>}
       <Stack gap="lg">
         <Title order={1}>{t('nav.sync')}</Title>
+        {status?.validation?.path === 'sing-sub/metadata.json' && <Alert color="yellow">{t('sync.metadataFileHint')}</Alert>}
         <Paper withBorder radius="lg" p="lg" aria-busy={busy}>
           <Stack gap="lg">
             <Group justify="space-between">

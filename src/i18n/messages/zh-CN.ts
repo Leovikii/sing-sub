@@ -72,7 +72,6 @@ export default {
     general: '通用',
     subscription: '订阅',
     repository: '仓库',
-    about: '关于',
     openMenu: '打开导航',
     collapse: '折叠导航',
     expand: '展开导航',
@@ -85,6 +84,7 @@ export default {
     themeSystem: '系统',
     themeLight: '亮色',
     themeDark: '暗色',
+    projectCredit: '由 {author} 开发',
   },
   subscription: {
     title: '配置订阅',
@@ -251,13 +251,6 @@ export default {
     modified: '修改',
     deleted: '删除',
     noChanges: '没有文件变化',
-  },
-  about: {
-    version: '版本',
-    source: '源代码',
-    license: '许可证',
-    runtime: '运行平台',
-    runtimeValue: 'Cloudflare Workers 与 R2',
   },
   errors: {
     generic: '操作失败，请稍后重试。',

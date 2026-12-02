@@ -1,6 +1,6 @@
 # Cloudflare 部署、更新与恢复
 
-适用版本：`v3.1.8`；代码回滚基线：`v3.0.0`。
+适用版本：`v3.1.9`；代码回滚基线：`v3.0.0`。
 
 部署前必须保留上一可用 Worker version，并完成本文的发布前检查。现有 workspace schema v2 必须先通过 3.1.2 完成自动迁移，再更新至本版本，详见 [工作区升级路径](./workspace-upgrade.md)。
 
@@ -15,7 +15,7 @@
 
 ## 部署
 
-新安装与 Workers Builds 配置见[部署指南](../wiki/DeploymentZH.md)。更新既有安装时复用同一个 Worker、R2 bucket 和运行时 Secret；不要重复创建或清空资源。
+新安装与 Workers Builds 配置见 [README 的部署步骤](../../README_zh-CN.md#部署)。更新既有安装时复用同一个 Worker、R2 bucket 和运行时 Secret；不要重复创建或清空资源。
 
 ## 更新
 
