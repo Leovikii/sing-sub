@@ -1,6 +1,6 @@
 # AI Agent 开发入口
 
-本目录是 Sing-Sub 唯一的工程计划、架构约束和进度入口。根目录 README、`docs/wiki` 与 `docs/operations` 面向用户和运维人员，不承担 Agent 指令职责。
+本目录是 Sing-Sub 唯一的工程计划、架构约束和进度入口。根目录 README 与 `docs/operations` 面向用户和运维人员，不承担 Agent 指令职责。
 
 ## 每次任务必读
 
@@ -8,7 +8,7 @@
 2. [架构决策](./decisions.md)
 3. [当前进度](./progress.md)
 
-当前范围：3.1.8 Catppuccin Mocha Pink 暗色前端审阅、GitHub 仓库链接更名与资源页内导航，见 [当前进度](./progress.md) 和 ADR-071/072。3.1.7 的 GitHub 拉取修复见 ADR-070，规则集扩展已取消。
+当前范围：设置与公开文档整理，见 [当前进度](./progress.md) 和 ADR-073。3.1.8 暗色主题与资源页内导航见 ADR-071/072。
 
 兼容代码不扩展成本次同步修复的一部分；原定退场需在后续迁移任务按[退场清单](./metadata-compat-retirement.md)完成，不隐含生产检查或数据操作授权。
 
@@ -33,5 +33,5 @@
 ## 文档边界
 
 - 本目录只保留当前有效规范和精炼历史，不保存逐次会话流水。
-- 用户操作、部署与恢复说明写入 `docs/wiki` 或 `docs/operations`。
+- 用户操作与安装要点写入中英文 README，长期运维与恢复说明写入 `docs/operations`。
 - 不把内部架构术语、临时迁移步骤或 Agent 指令写入用户 README。

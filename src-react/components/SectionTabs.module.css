@@ -1,6 +1,9 @@
 .tabs {
-  --resource-tab-height: 44px;
-  --entity-toolbar-top: calc(var(--app-shell-header-height) + var(--resource-tab-height));
+  --section-tab-height: 44px;
+}
+
+.sortablePanel {
+  --entity-toolbar-top: calc(var(--app-shell-header-height) + var(--section-tab-height));
 }
 
 .tabs .list {
@@ -12,7 +15,7 @@
 
 .tab {
   min-width: 44px;
-  min-height: var(--resource-tab-height);
+  min-height: var(--section-tab-height);
 }
 
 @media (max-width: 47.99em) {

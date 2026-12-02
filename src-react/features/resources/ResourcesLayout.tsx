@@ -2,7 +2,7 @@ import { Container, Tabs, Title } from '@mantine/core';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import classes from './ResourcesLayout.module.css';
+import classes from '../../components/SectionTabs.module.css';
 
 const sections = ['nodes', 'templates', 'rulesets'] as const;
 
@@ -26,7 +26,7 @@ export function ResourcesLayout() {
           {sections.map(item => <Tabs.Tab className={classes.tab} key={item} value={item}>{t(`nav.${item}`)}</Tabs.Tab>)}
         </Tabs.List>
         {sections.map(item => (
-          <Tabs.Panel key={item} value={item} tabIndex={0}>
+          <Tabs.Panel className={classes.sortablePanel} key={item} value={item} tabIndex={0}>
             {item === section && <Outlet />}
           </Tabs.Panel>
         ))}

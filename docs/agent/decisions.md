@@ -27,7 +27,7 @@
 | ADR-054 | ACCEPTED | 资源与 Profile 编辑器统一以实体名称为主标题、类型为辅助信息；预览态元数据只读，操作区独立于可滚动内容。 |
 | ADR-055 | SUPERSEDED | JSON 资源编辑改用 Mantine `JsonInput`；由 ADR-058 取代。 |
 | ADR-056 | SUPERSEDED | Mantine `JsonInput` 的轻量查找/替换；由 ADR-058 取代。 |
-| ADR-057 | ACCEPTED | 根 README 可展示当前稳定版本与用户相关技术栈；README/Wiki 不维护发布说明、更新日志或开发过程记录。 |
+| ADR-057 | ACCEPTED | 根 README 可展示当前稳定版本与用户相关技术栈；README 和用户指南不维护发布说明、更新日志或开发过程记录。 |
 | ADR-058 | ACCEPTED | JSON 编辑重新采用精简的官方 CodeMirror 6，编辑态懒加载并对应用与编辑器 chunk 分别执行预算门禁。 |
 | ADR-059 | ACCEPTED | `3.1.0` 在 Beta 生产验证、完整回归、依赖与性能审计通过后作为稳定版准备发布。 |
 | ADR-060 | ACCEPTED | GitHub 双向同步保留业务 JSON 的对象字段与数组顺序；语义哈希继续忽略对象字段顺序以兼容既有同步基线。 |
@@ -44,6 +44,11 @@
 | ADR-070 | ACCEPTED | GitHub 拉取将正文与元数据独立导入，保留已有元数据及时间，不因正文 hash 不匹配自动修复 metadata。 |
 | ADR-071 | ACCEPTED | 3.1.8 使用 Catppuccin Mocha Pink 暗色配色；GitHub 链接采用 `Leovikii/sing-sub`，产品品牌沿用 Sing Sub。 |
 | ADR-072 | ACCEPTED | 主导航显示四个一级模块，节点集、模板和规则集通过资源页内标签切换。 |
+| ADR-073 | ACCEPTED | 设置收束为通用、订阅、仓库；用户文档集中在中英文 README。 |
+
+## ADR-073：设置与公开文档收束
+
+配置、资源、同步和设置共用页面宽度与标题起点。设置沿用资源页的页内标签样式和键盘交互，将项目署名、版本与 GitHub 链接并入通用；旧「关于」直达地址跳转至通用。根目录中英文 README 仅保留部署与使用要点，退场仓库内的 Wiki 和独立使用指南。`docs/README.md` 索引 `docs/operations` 中的维护、升级和恢复资料。
 
 ## ADR-072：资源页内导航
 
@@ -91,7 +96,7 @@ PrimeVue 5 的发布包采用带资格门槛、年度确认和许可证密钥的
 
 ## ADR-057：公开文档不承担版本日志职责
 
-根目录中英文 README 与 `docs/wiki` 只面向用户介绍产品能力，并提供部署、配置和日常使用说明。根 README 可以显示来自 package metadata 的当前稳定版本徽章，并以简短章节说明用户部署和运维相关的技术栈；这不等同于发布历史。README 与 Wiki 不保存发布说明、更新日志、迁移任务、包体积、依赖审计、自动化测试过程或 Agent 开发记录。
+根目录中英文 README 面向用户，简述产品用途及部署、配置和日常操作。README 可以显示来自 package metadata 的当前稳定版本徽章，不保存发布说明、更新日志、迁移任务、包体积、依赖审计、自动化测试过程或 Agent 开发记录。
 
 版本与工程状态继续保存在应用包元数据和 `docs/agent`；部署与恢复的长期操作步骤保存在 `docs/operations`。发布历史如有需要使用 Git tag、GitHub Release 或 Git 历史，不在 Wiki 中建立逐版本页面。
 

@@ -53,7 +53,8 @@ export function EntityList({ items, title, actions, onSave, children, empty, lay
   return (
     <OrderContext.Provider value={{ items: order, sorting: active, saving, move }}>
       <Stack gap="md" style={layout === 'stack' ? { '--entity-toolbar-top': '0px' } as CSSProperties : undefined}>
-        <Group justify={title ? 'space-between' : 'flex-end'} className={classes.toolbar} role="region" aria-label={t('sorting.toolbar')}>
+        <Group justify={title ? 'space-between' : 'flex-end'} pt={layout === 'grid' && title ? 0 : undefined}
+          className={classes.toolbar} role="region" aria-label={t('sorting.toolbar')}>
           {title && <Title order={layout === 'stack' ? 3 : 1}>{title}</Title>}
           <Group gap="xs">
             {active ? <>

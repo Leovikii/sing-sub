@@ -15,7 +15,6 @@ const SyncPage = lazy(() => import('../features/sync/SyncPage').then((module) =>
 const GeneralSettings = lazy(() => import('../features/settings/GeneralSettings').then((module) => ({ default: module.GeneralSettings })));
 const SubscriptionSettings = lazy(() => import('../features/settings/SubscriptionSettings').then((module) => ({ default: module.SubscriptionSettings })));
 const RepositorySettings = lazy(() => import('../features/settings/RepositorySettings').then((module) => ({ default: module.RepositorySettings })));
-const AboutSettings = lazy(() => import('../features/settings/AboutSettings').then((module) => ({ default: module.AboutSettings })));
 
 function deferred(element: ReactNode) {
   return <Suspense fallback={<Center mih="50dvh"><Loader /></Center>}>{element}</Suspense>;
@@ -52,7 +51,7 @@ export const router = createHashRouter([
                 { path: 'general', element: deferred(<GeneralSettings />) },
                 { path: 'subscription', element: deferred(<SubscriptionSettings />) },
                 { path: 'repository', element: deferred(<RepositorySettings />) },
-                { path: 'about', element: deferred(<AboutSettings />) },
+                { path: 'about', element: <Navigate replace to="/settings/general" /> },
               ],
             },
             { path: '*', element: <Navigate replace to="/profiles" /> },
