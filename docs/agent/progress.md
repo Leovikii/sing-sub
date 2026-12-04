@@ -7,7 +7,7 @@
 | 收拢开发文档 | DONE | 开发规范、决策、进度、计划与待完成兼容清单 |
 | 移除规则集与 SRS | DONE | 本地与合成 3.1 备份验收通过。发布接口与编译链已移除，workspace v5、同步 v4，GitHub 旧规则文件退出受管范围 |
 | 接入 Cloudflare Access | IN_PROGRESS | 应用已使用集中 JWT 校验，移除自建会话。真实 Access 登录、域名覆盖和订阅例外等待隔离账号 |
-| 生产工作区认证 | IN_PROGRESS | 已复现通过 Access 登录后 Worker 返回 NOT_AUTHENTICATED。浏览器 Access Cookie 验签及本地回归通过，待生产复测 |
+| 工作区认证诊断 | IN_PROGRESS | 增加不含凭证的失败分类和请求 ID，覆盖绑定、声明和签名异常 |
 | 邮箱验证码和 Passkey | IN_PROGRESS | 自动配置和本地验证完成，等待隔离账号验收两种登录方式 |
 | 连接与登录页设计 | IN_PROGRESS | 「设置 → 连接」已通过本地验证。生产复用现有 Zero Trust 组织，登录页尚未应用项目背景和 Logo，新组织品牌仍待实际验收 |
 | 自动化部署 | IN_PROGRESS | 安装器、配置复用、冲突保护和部署探针已本地验证。等待真实 Cloudflare 初装、重跑及原订阅刷新 |

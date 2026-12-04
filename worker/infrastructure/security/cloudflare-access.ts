@@ -60,23 +60,29 @@ function accessCookie(request: Request): string | undefined {
   if (matches?.length === 1) return matches[0].slice(prefix.length);
 }
 
-export async function verifyCloudflareAccess(request: Request, issuer?: string, audience?: string): Promise<boolean> {
+export async function cloudflareAccessFailure(request: Request, issuer?: string, audience?: string): Promise<string | null> {
   if (!issuer || !/^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.cloudflareaccess\.com$/.test(issuer) ||
-      !audience || !/^[a-f0-9]{64}$/.test(audience)) return false;
+      !audience || !/^[a-f0-9]{64}$/.test(audience)) return 'ACCESS_BINDINGS_INVALID';
   const token = request.headers.get('Cf-Access-Jwt-Assertion') ?? accessCookie(request);
-  if (!token || token.length > 16_384) return false;
+  if (!token) return 'ACCESS_ASSERTION_MISSING';
+  if (token.length > 16_384) return 'ACCESS_ASSERTION_INVALID';
   const parts = token.split('.');
-  if (parts.length !== 3) return false;
+  if (parts.length !== 3) return 'ACCESS_ASSERTION_INVALID';
   try {
     const [header, payload, signature] = parts;
     const { kid } = headerSchema.parse(parseStrictJson(decoder.decode(decode(header))));
     const claims = claimsSchema.parse(parseStrictJson(decoder.decode(decode(payload))));
     const now = Math.floor(Date.now() / 1000);
-    if (claims.iss !== issuer || !claims.aud.includes(audience) || claims.exp <= now ||
-        (claims.nbf !== undefined && claims.nbf > now)) return false;
-    const key = (await verificationKeys(issuer)).get(kid);
-    return key ? await crypto.subtle.verify(algorithm, key, decode(signature), encoder.encode(`${header}.${payload}`)) : false;
+    if (claims.iss !== issuer) return 'ACCESS_ISSUER_MISMATCH';
+    if (!claims.aud.includes(audience)) return 'ACCESS_AUDIENCE_MISMATCH';
+    if (claims.exp <= now || (claims.nbf !== undefined && claims.nbf > now)) return 'ACCESS_ASSERTION_TIME_INVALID';
+    const keys = await verificationKeys(issuer);
+    if (keys.size === 0) return 'ACCESS_KEYS_UNAVAILABLE';
+    const key = keys.get(kid);
+    if (!key) return 'ACCESS_SIGNING_KEY_UNKNOWN';
+    const valid = await crypto.subtle.verify(algorithm, key, decode(signature), encoder.encode(`${header}.${payload}`));
+    return valid ? null : 'ACCESS_SIGNATURE_INVALID';
   } catch {
-    return false;
+    return 'ACCESS_ASSERTION_INVALID';
   }
 }
