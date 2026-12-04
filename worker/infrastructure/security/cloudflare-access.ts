@@ -21,7 +21,8 @@ function decode(value: string): Uint8Array<ArrayBuffer> {
 }
 
 async function fetchKeys(issuer: string): Promise<Map<string, CryptoKey>> {
-  const response = await fetch(`${issuer}/cdn-cgi/access/certs`, { redirect: 'error', signal: AbortSignal.timeout(5000) });
+  // workerd supports manual redirects, and the status check below rejects them.
+  const response = await fetch(`${issuer}/cdn-cgi/access/certs`, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw new Error('Access keys unavailable');
   const { keys } = z.object({ keys: z.array(z.unknown()).max(16) }).parse(await response.json());
   const imported = new Map<string, CryptoKey>();

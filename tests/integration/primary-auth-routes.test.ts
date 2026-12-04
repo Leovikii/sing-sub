@@ -45,7 +45,7 @@ async function data(response: Response) {
   return (await response.json() as { data: unknown }).data;
 }
 
-beforeEach(() => stubAccessKeys());
+beforeEach(() => { stubAccessKeys(); });
 afterEach(() => vi.unstubAllGlobals());
 
 describe('primary workspace auth routes', () => {
