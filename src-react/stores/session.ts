@@ -15,7 +15,7 @@ interface SessionStore {
 
 let bootstrapPromise: Promise<BootstrapResult> | null = null;
 
-export const useSessionStore = create<SessionStore>((set) => ({
+export const useSessionStore = create<SessionStore>((set, get) => ({
   settings: null,
   initializationStatus: 'idle',
   loading: false,
@@ -24,8 +24,9 @@ export const useSessionStore = create<SessionStore>((set) => ({
     if (bootstrapPromise) return bootstrapPromise;
 
     set({ initializationStatus: 'loading' });
-    bootstrapPromise = api.bootstrap()
+    const pending = api.bootstrap()
       .then((result) => {
+        if (bootstrapPromise !== pending) throw new DOMException('Session changed', 'AbortError');
         set({
           settings: result.settings,
           initializationStatus: 'ready',
@@ -33,20 +34,23 @@ export const useSessionStore = create<SessionStore>((set) => ({
         return result;
       })
       .catch((error: unknown) => {
-        set({ settings: null, initializationStatus: 'failed' });
+        if (bootstrapPromise === pending) set({ settings: null, initializationStatus: 'failed' });
         throw error;
       })
       .finally(() => {
-        bootstrapPromise = null;
+        if (bootstrapPromise === pending) bootstrapPromise = null;
       });
 
-    return bootstrapPromise;
+    bootstrapPromise = pending;
+    return pending;
   },
 
   async saveSettings(request) {
+    if (get().loading) throw new Error('Settings update already in progress');
     set({ loading: true });
     try {
       const result = await api.saveSettings(request);
+      if (get().initializationStatus !== 'ready') throw new DOMException('Session changed', 'AbortError');
       set({ settings: result });
       return result;
     } finally {
@@ -55,6 +59,7 @@ export const useSessionStore = create<SessionStore>((set) => ({
   },
 
   clear() {
+    bootstrapPromise = null;
     set({
       settings: null,
       initializationStatus: 'failed',

@@ -48,7 +48,7 @@ export function SubscriptionSettings() {
               {({ copied, copy }) => (
                 <Tooltip label={t(copied ? 'common.copied' : 'common.copy')}>
                   <ActionIcon
-                    size={36}
+                  size={44}
                     color={copied ? 'teal' : 'gray'}
                     variant="light"
                     aria-label={t(copied ? 'common.copied' : 'common.copy')}

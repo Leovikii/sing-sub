@@ -35,7 +35,16 @@
 .preview { position: absolute; inset: 0; z-index: 1; border-radius: inherit; }
 .action { position: relative; z-index: 2; }
 .note { min-height: 2.9em; overflow-wrap: anywhere; }
-.footer { margin-top: auto; padding-top: 12px; min-height: 56px; }
+.footer {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  margin-top: auto;
+  padding-top: 12px;
+  min-height: 56px;
+}
+.footer > * { display: flex; }
+.footerAction { margin-inline-start: auto; }
 @media (hover: none) {
   .handle { visibility: hidden; }
   .sorting .handle { visibility: visible; }

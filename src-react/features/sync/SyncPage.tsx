@@ -2,7 +2,7 @@ import { Alert, Badge, Button, Container, Group, Paper, SimpleGrid, Stack, Text,
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { Download, RefreshCw, Upload } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import type { SyncFileChanges } from '../../../shared';
@@ -50,9 +50,9 @@ export function SyncPage() {
   const load = useSyncStore((state) => state.load);
   const runSync = useSyncStore((state) => state.run);
   const revision = useWorkspaceStore((state) => state.revision);
-  const workspaceState = useWorkspaceStore((state) => state.state);
-  const replaceWorkspace = useWorkspaceStore((state) => state.replace);
+  const acceptWorkspace = useWorkspaceStore((state) => state.accept);
   const [action, setAction] = useState<SyncAction | null>(null);
+  const actionPending = useRef(false);
   const busy = Boolean(action || loading || operating);
 
   useEffect(() => {
@@ -60,30 +60,39 @@ export function SyncPage() {
   }, [load, t]);
 
   const refresh = async () => {
-    if (busy) return;
+    if (busy || actionPending.current) return;
+    actionPending.current = true;
     setAction('refresh');
     try { await load(true); }
     catch { notifications.show({ color: 'red', message: t('errors.generic') }); }
-    finally { setAction(null); }
+    finally { actionPending.current = false; setAction(null); }
   };
 
   const execute = async (direction: 'push' | 'pull', resolution: 'safe' | 'overwrite') => {
-    if (busy || !revision) return;
+    if (busy || !revision || actionPending.current) return;
+    actionPending.current = true;
     setAction(direction);
     try {
       const result = await runSync(direction, { expectedRevision: revision, resolution });
-      if (direction === 'pull') {
-        useAssetsStore.getState().reset();
-        const latest = await api.getState();
-        replaceWorkspace(latest.state, latest.revision);
-      } else {
-        replaceWorkspace(workspaceState, result.revision);
-      }
       if (result.warnings?.length) notifications.show({ color: 'yellow', message: t('sync.metadataWarnings', { count: result.warnings.length }) });
       notifications.show({ color: 'green', message: t(direction === 'push' ? 'sync.push' : 'sync.pull') });
+      const refreshWorkspace = async () => {
+        if (direction === 'push') {
+          acceptWorkspace(revision, result.revision);
+          return;
+        }
+        useAssetsStore.getState().reset();
+        const latest = await api.getState();
+        acceptWorkspace(revision, latest.revision, latest.state);
+      };
+      const refreshed = await Promise.allSettled([refreshWorkspace(), load()]);
+      if (refreshed.some(item => item.status === 'rejected')) {
+        notifications.show({ color: 'yellow', message: t('sync.refreshFailedAfterWrite') });
+      }
     } catch {
       notifications.show({ color: 'red', message: t('errors.generic') });
     } finally {
+      actionPending.current = false;
       setAction(null);
     }
   };
@@ -101,7 +110,7 @@ export function SyncPage() {
     });
   };
 
-  if (!loading && !status?.connected) {
+  if (!busy && status && !status.connected) {
     return (
       <Container size="lg">
         <Stack gap="lg">

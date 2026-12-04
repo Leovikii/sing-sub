@@ -6,11 +6,12 @@ interface WorkspaceStore {
   state: StateData | null;
   dirty: boolean;
   replace: (state: StateData | null, revision?: string | null) => void;
+  accept: (expected: string, revision: string, state?: StateData) => boolean;
   setDirty: (dirty: boolean) => void;
   clear: () => void;
 }
 
-export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
+export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   revision: null,
   state: null,
   dirty: false,
@@ -20,5 +21,10 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
     dirty: false,
   })),
   setDirty: (dirty) => set({ dirty }),
+  accept(expected, revision, state) {
+    if (get().revision !== expected) return false;
+    get().replace(state ?? get().state, revision);
+    return true;
+  },
   clear: () => set({ revision: null, state: null, dirty: false }),
 }));

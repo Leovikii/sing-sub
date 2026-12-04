@@ -1,5 +1,5 @@
 import type { BootstrapResult } from '../../shared';
-import { onApiUnauthorized } from '../../src/api/client';
+import { invalidateApiSession, onApiUnauthorized } from '../../src/api/client';
 import { useAssetsStore } from '../stores/assets';
 import { useSessionStore } from '../stores/session';
 import { useSyncStore } from '../stores/sync';
@@ -11,11 +11,12 @@ function applyBootstrap(result: BootstrapResult) {
 
 export async function bootstrapApplication(): Promise<BootstrapResult> {
   const result = await useSessionStore.getState().bootstrap();
-  applyBootstrap(result);
+  if (useSessionStore.getState().initializationStatus === 'ready') applyBootstrap(result);
   return result;
 }
 
 export function clearApplicationSession() {
+  invalidateApiSession();
   useSessionStore.getState().clear();
   useWorkspaceStore.getState().clear();
   useAssetsStore.getState().reset();

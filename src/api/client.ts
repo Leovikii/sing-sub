@@ -41,17 +41,29 @@ function isSuccess<T>(value: unknown): value is ApiSuccess<T> {
   return !!value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'data');
 }
 
+let sessionGeneration = 0;
+
+export function invalidateApiSession() {
+  sessionGeneration += 1;
+}
+
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const generation = sessionGeneration;
+  const assertCurrentSession = () => {
+    if (generation !== sessionGeneration) throw new DOMException('Session changed', 'AbortError');
+  };
   const response = await fetch(path, {
     ...options,
     redirect: 'manual',
     headers: { 'Content-Type': 'application/json', ...options.headers },
   });
+  assertCurrentSession();
   if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400 && response.headers.has('Location'))) {
     for (const handler of unauthorizedHandlers) handler();
     throw new ApiClientError('Cloudflare Access required', 401, 'NOT_AUTHENTICATED');
   }
   const payload = await response.json().catch(() => null) as unknown;
+  assertCurrentSession();
 
   if (!response.ok) {
     if (response.status === 401 || (response.status === 403 && response.headers.get('Content-Type')?.includes('text/html'))) {
