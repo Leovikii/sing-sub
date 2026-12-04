@@ -10,16 +10,13 @@ const settings = {
 interface ReactApiMock {
   authenticated: boolean;
   connected: boolean;
-  loginRequests: Request[];
   logoutRequests: Request[];
   settingsRequests: Request[];
   connectionRequests: Request[];
-  compilerRequests: Request[];
   fileRequests: Request[];
   assets: Array<{ path: string; note: string; updatedAt?: string }>;
   templates: Array<{ path: string; note: string; updatedAt?: string }>;
   previewRequests: Request[];
-  rulesets: Array<{ path: string; note: string; updatedAt?: string }>;
   contents: Record<string, string>;
   syncRequests: Request[];
   syncStatus: 'never' | 'conflict' | 'local-ahead' | 'remote-ahead';
@@ -28,29 +25,24 @@ interface ReactApiMock {
   metadata: Record<string, EntityMetadata>;
   profiles: Array<Record<string, unknown>>;
   revision: number;
-  buildStatus: 'none' | 'failed' | 'ready';
-  buildRequests: Request[];
 }
 
-async function mockReactApi(page: Page, setupRequired = true): Promise<ReactApiMock> {
+async function mockReactApi(page: Page): Promise<ReactApiMock> {
   await page.addInitScript(() => {
     localStorage.setItem('sing-sub.locale', 'zh-CN');
     localStorage.setItem('sing-sub.appearance', 'light');
   });
 
   const state: ReactApiMock = {
-    authenticated: false,
+    authenticated: true,
     connected: false,
-    loginRequests: [],
     logoutRequests: [],
     settingsRequests: [],
     connectionRequests: [],
-    compilerRequests: [],
     fileRequests: [],
     assets: [],
     templates: [],
     previewRequests: [],
-    rulesets: [],
     contents: {},
     syncRequests: [],
     syncStatus: 'local-ahead',
@@ -58,22 +50,25 @@ async function mockReactApi(page: Page, setupRequired = true): Promise<ReactApiM
     metadataRequests: [], metadata: {},
     profiles: [],
     revision: 1,
-    buildStatus: 'none',
-    buildRequests: [],
   };
 
   const assetData = (path: string) => {
-    const asset = [...state.assets, ...state.templates, ...state.rulesets].find(item => item.path === path);
+    const asset = [...state.assets, ...state.templates].find(item => item.path === path);
     const body = JSON.parse(state.contents[path] ?? '{"inbounds":[],"outbounds":[]}');
     const metadata: EntityMetadata = structuredClone(state.metadata[path] ?? { note: asset?.note ?? '' });
     // Fixtures from earlier versions are projected just as the Worker upgrade boundary does.
     if (body._sing_sub) {
       metadata.note ??= body._sing_sub.note;
-      metadata.editor = { ruleset: { manual: body._sing_sub.manual ?? {}, sources: (body._sing_sub.sources ?? []).map((source: { url: string; interval_hours: 0; last_updated?: string }) => ({ url: source.url, intervalHours: source.interval_hours, lastFetchedAt: source.last_updated })) } };
     }
     delete body.note; delete body._sing_sub;
     return { content: JSON.stringify(body, null, 2), metadata };
   };
+
+  await page.route('**/cdn-cgi/access/logout', route => {
+    state.logoutRequests.push(route.request());
+    state.authenticated = false;
+    return route.fulfill({ status: 200, contentType: 'text/html', body: '<h1>Cloudflare Access signed out</h1>' });
+  });
 
   const apiPattern = new URL('/api/**', process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:4173').toString();
   await page.route(apiPattern, async (route) => {
@@ -85,27 +80,15 @@ async function mockReactApi(page: Page, setupRequired = true): Promise<ReactApiM
       body: JSON.stringify({ data }),
     });
 
+    if (!state.authenticated) {
+      await route.fulfill({ status: 401, json: { error: { code: 'NOT_AUTHENTICATED' } } });
+      return;
+    }
+
     if (pathname === '/api/bootstrap') {
-      await respond(state.authenticated
-        ? { settings, state: { profiles: state.profiles }, revision: `revision-${state.revision}`, setupRequired: false }
-        : { settings: null, setupRequired });
+      await respond({ settings, state: { profiles: state.profiles }, revision: 'revision-' + state.revision });
       return;
     }
-
-    if (pathname === '/api/login' && request.method() === 'POST') {
-      state.loginRequests.push(request);
-      state.authenticated = true;
-      await respond({ ...settings, revision: 'revision-1' });
-      return;
-    }
-
-    if (pathname === '/api/logout' && request.method() === 'POST') {
-      state.logoutRequests.push(request);
-      state.authenticated = false;
-      await respond({ ok: true });
-      return;
-    }
-
     if (pathname === '/api/settings' && request.method() === 'PUT') {
       state.settingsRequests.push(request);
       await respond({ ...settings, subToken: 'rotated-token', revision: 'revision-2' });
@@ -185,56 +168,11 @@ async function mockReactApi(page: Page, setupRequired = true): Promise<ReactApiM
       return;
     }
 
-    if (pathname === '/api/srs-compiler' && request.method() === 'GET') {
-      await respond({
-        connected: state.connected,
-        repository: state.connected ? 'example/private-config' : undefined,
-        defaultBranch: state.connected ? 'main' : undefined,
-        enabled: false,
-        status: 'disabled',
-        workflowVersion: 1,
-      });
-      return;
-    }
-
-    if (pathname === '/api/srs-compiler' && request.method() === 'PUT') {
-      state.compilerRequests.push(request);
-      await respond({
-        connected: true,
-        repository: 'example/private-config',
-        defaultBranch: 'main',
-        enabled: request.postDataJSON().enabled,
-        status: request.postDataJSON().enabled ? 'ready' : 'disabled',
-        workflowVersion: 1,
-      });
-      return;
-    }
-
-    if (/^\/api\/rulesets\/[^/]+\/build$/.test(pathname) && request.method() === 'GET') {
-      const rulesetId = decodeURIComponent(pathname.split('/')[3]);
-      await respond({
-        revision: `revision-${state.revision}`,
-        rulesetId,
-        status: state.buildStatus,
-        compilerAvailable: true,
-        formats: { source: true, binary: state.buildStatus === 'ready' },
-        build: null,
-      });
-      return;
-    }
-
-    if (/^\/api\/rulesets\/[^/]+\/build$/.test(pathname) && request.method() === 'POST') {
-      state.buildRequests.push(request);
-      state.buildStatus = 'ready';
-      await respond({ accepted: true, jobId: 'job-ruleset' });
-      return;
-    }
-
     if (pathname === '/api/metadata' && request.method() === 'PUT') {
       state.metadataRequests.push(request);
       const command = request.postDataJSON();
       if (command.operation === 'order') {
-        const key = command.kind === 'nodes' ? 'assets' : command.kind as 'templates' | 'rulesets';
+        const key = command.kind === 'nodes' ? 'assets' : command.kind as 'templates';
         state[key] = command.paths.map((path: string, order: number) => ({ ...state[key].find(item => item.path === path)!, order }));
       } else state.metadata[command.path] = { ...state.metadata[command.path], display: { outboundOrder: command.outboundOrder } };
       state.revision += 1;
@@ -242,7 +180,7 @@ async function mockReactApi(page: Page, setupRequired = true): Promise<ReactApiM
     }
 
     if (pathname === '/api/assets' && request.method() === 'GET') {
-      await respond({ nodes: state.assets, templates: state.templates, rulesets: state.rulesets });
+      await respond({ nodes: state.assets, templates: state.templates });
       return;
     }
 
@@ -255,7 +193,7 @@ async function mockReactApi(page: Page, setupRequired = true): Promise<ReactApiM
 
     if (pathname === '/api/file' && request.method() === 'GET') {
       const path = new URL(request.url()).searchParams.get('path') ?? '';
-      const asset = [...state.assets, ...state.templates, ...state.rulesets].find((item) => item.path === path);
+      const asset = [...state.assets, ...state.templates].find((item) => item.path === path);
       if (!asset) {
         await route.fulfill({
           status: 404,
@@ -274,14 +212,13 @@ async function mockReactApi(page: Page, setupRequired = true): Promise<ReactApiM
     if (pathname === '/api/file' && request.method() === 'PUT') {
       state.fileRequests.push(request);
       const payload = request.postDataJSON();
-      const isRuleset = payload.path.startsWith('sing-sub/rulesets/');
       const isTemplate = payload.path.startsWith('sing-sub/templates/');
-      const target = isRuleset ? state.rulesets : isTemplate ? state.templates : state.assets;
+      const target = isTemplate ? state.templates : state.assets;
       const oldIndex = target.findIndex(item => item.path === (payload.oldPath ?? payload.path));
       const next = [...target];
       const summary = { path: payload.path, note: payload.metadata?.note ?? '', updatedAt: new Date().toISOString() };
       if (oldIndex < 0) next.push(summary); else next[oldIndex] = summary;
-      if (isRuleset) state.rulesets = next; else if (isTemplate) state.templates = next; else state.assets = next;
+      if (isTemplate) state.templates = next; else state.assets = next;
       if (payload.oldPath) { delete state.contents[payload.oldPath]; delete state.metadata[payload.oldPath]; }
       state.contents[payload.path] = payload.content;
       state.metadata[payload.path] = payload.metadata ?? {};
@@ -294,7 +231,6 @@ async function mockReactApi(page: Page, setupRequired = true): Promise<ReactApiM
       state.fileRequests.push(request);
       const path = new URL(request.url()).searchParams.get('path');
       state.assets = state.assets.filter((item) => item.path !== path);
-      state.rulesets = state.rulesets.filter((item) => item.path !== path);
       if (path) delete state.contents[path];
       await respond({ success: true, revision: 'revision-2' });
       return;
@@ -310,21 +246,15 @@ async function mockReactApi(page: Page, setupRequired = true): Promise<ReactApiM
   return state;
 }
 
-async function login(page: Page, state: ReactApiMock) {
+async function openApplication(page: Page) {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: '初始化工作区' })).toBeVisible();
-  await page.getByRole('textbox', { name: '管理员口令', exact: true }).fill('test-admin-password');
-  await page.getByRole('button', { name: '初始化', exact: true }).click();
-
-  await expect.poll(() => state.loginRequests.length).toBe(1);
-  expect(state.loginRequests[0].postDataJSON()).toEqual({ adminPassword: 'test-admin-password' });
   await expect(page).toHaveURL(/\/#\/profiles$/);
   await expect(page.getByRole('heading', { name: '配置', exact: true })).toBeVisible();
 }
 
-test('React entry initializes with a password-only request and guarded route', async ({ page }) => {
-  const state = await mockReactApi(page);
-  await login(page, state);
+test('React entry bootstraps after Cloudflare Access', async ({ page }) => {
+  await mockReactApi(page);
+  await openApplication(page);
   await expect(page.getByRole('navigation', { name: '主导航', includeHidden: true }).first()).toBeAttached();
   const brandIcon = page.getByTestId('app-brand-icon');
   await expect(brandIcon).toBeVisible();
@@ -335,11 +265,11 @@ test('React entry initializes with a password-only request and guarded route', a
   expect(brandIconBox!.height).toBe(36);
   await page.goto('/#/settings/about');
   await expect(page).toHaveURL(/\/settings\/general$/);
-  await expect(page.getByRole('main').getByText('v3.1.9', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText('v3.2.0-alpha.1', { exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Leovikii/sing-sub');
 });
 
-test('React resource times separate configuration edits from source refreshes across viewports', async ({ page }, testInfo) => {
+test('React resource times show modification dates and missing dates', async ({ page }, testInfo) => {
   const state = await mockReactApi(page);
   const now = new Date('2026-10-13T06:30:00Z');
   await page.clock.install({ time: now });
@@ -350,15 +280,9 @@ test('React resource times separate configuration edits from source refreshes ac
     { path: 'sing-sub/nodes/old.json', note: '', updatedAt: '2026-08-01T00:00:00Z' },
   ];
   state.templates = [{ path: 'sing-sub/templates/template.json', note: '', updatedAt }];
-  const path = 'sing-sub/rulesets/timed.json';
-  state.rulesets = [{ path, note: '', updatedAt }];
-  state.contents[path] = JSON.stringify({ version: 2, rules: [], _sing_sub: { sources: [
-    { url: 'https://example.com/a.json', interval_hours: 24, last_updated: '2026-10-13T05:30:00Z' },
-    { url: 'https://example.com/b.json', interval_hours: 24 },
-  ] } });
   const consoleErrors: string[] = [];
   page.on('pageerror', error => consoleErrors.push(error.message));
-  await login(page, state);
+  await openApplication(page);
   await page.goto('/#/resources/nodes');
   const card = page.getByRole('article', { name: 'recent', exact: true });
   await expect(card).toContainText('2分钟前');
@@ -382,40 +306,13 @@ test('React resource times separate configuration edits from source refreshes ac
   await page.getByRole('button', { name: '完成', exact: true }).click();
   await page.goto('/#/resources/templates');
   await expect(page.getByRole('article', { name: 'template' })).toContainText('3分钟前');
-  await page.goto('/#/resources/rulesets');
-  const ruleCard = page.getByRole('article', { name: 'timed', exact: true });
-  await expect(ruleCard).toContainText('3分钟前');
-  await expect(ruleCard).not.toContainText('来源更新');
-  for (const width of [320, 390, 412, 768, 1440]) {
-    await page.setViewportSize({ width, height: 900 });
-    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
-  }
-  await ruleCard.getByRole('button', { name: '编辑', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  const controls = dialog.getByTestId('ruleset-source-controls');
-  await expect(controls).toContainText('来源更新：1小时前');
-  await expect(dialog.getByText('来源更新：未记录', { exact: true })).toBeVisible();
-  await expect(dialog.getByText('https://example.com/b.json', { exact: true })).toBeVisible();
-  for (const width of [320, 390, 412, 768, 1440]) {
-    await page.setViewportSize({ width, height: 900 });
-    await expect.poll(() => dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
-  }
-  await page.screenshot({ path: testInfo.outputPath('ruleset-times.png'), fullPage: true });
-  await page.setViewportSize({ width: 320, height: 900 });
-  await expect.poll(() => dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
-  await controls.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: testInfo.outputPath('ruleset-times-320.png'), fullPage: true });
-  await dialog.getByRole('textbox', { name: '备注', exact: true }).fill('Modified manually');
-  await dialog.getByRole('button', { name: '保存', exact: true }).click();
-  await expect(ruleCard.locator('time')).not.toHaveAttribute('datetime', updatedAt);
   await page.getByRole('button', { name: '切换语言', exact: true }).click();
-  await expect(ruleCard.locator('time')).toHaveAttribute('aria-label', /Last modified:/);
-  await expect(ruleCard).not.toContainText('Last modified:');
+  await expect(page.getByRole('article', { name: 'template' }).locator('time')).toHaveAttribute('aria-label', /Last modified:/);
+  await expect(page.getByRole('article', { name: 'template' })).not.toContainText('Last modified:');
   await page.getByRole('button', { name: 'Switch color scheme', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'dark');
-  await expect(ruleCard.locator('time')).toBeVisible();
+  await expect(page.getByRole('article', { name: 'template' }).locator('time')).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('resource-times-dark-en.png'), fullPage: true });
-  expect(state.fileRequests).toHaveLength(1);
   expect(consoleErrors).toEqual([]);
 });
 
@@ -423,12 +320,12 @@ test('React entry persists language and color scheme with native Mantine control
   const entryModule = /\/(?:assets\/[^/]+\.js|src-react\/main\.tsx)(?:\?|$)/;
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.route(entryModule, route => route.abort());
-  await page.goto('/#/connect');
+  await page.goto('/#/profiles');
   await expect(page.locator('#react-root')).toBeEmpty();
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(30, 30, 46)');
+  await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(30, 30, 46)');
   await page.unroute(entryModule);
 
-  await mockReactApi(page, false);
+  await mockReactApi(page);
   await page.reload();
 
   await page.getByRole('button', { name: '切换颜色模式', exact: true }).click();
@@ -439,15 +336,14 @@ test('React entry persists language and color scheme with native Mantine control
 
   await page.getByRole('button', { name: '切换语言', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
-  await expect(page.getByRole('heading', { name: 'Administrator sign in' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toHaveCSS('background-color', 'rgb(245, 194, 231)');
+  await expect(page.getByRole('heading', { name: 'Profiles', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Switch color scheme', exact: true }).click();
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f7f7f8');
 });
 
 test('React resource tabs support keyboard, history, and responsive layouts', async ({ page, isMobile }) => {
-  const state = await mockReactApi(page);
-  await login(page, state);
+  await mockReactApi(page);
+  await openApplication(page);
 
   const navigation = page.getByRole('navigation', { name: '主导航' });
   if (isMobile) await page.getByRole('button', { name: '打开导航', exact: true }).click();
@@ -486,7 +382,7 @@ test('React resource tabs support keyboard, history, and responsive layouts', as
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     const boxes = await englishTabs.getByRole('tab').evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()));
-    expect(boxes).toHaveLength(3);
+    expect(boxes).toHaveLength(2);
     for (const box of boxes) {
       expect(box.y, `Resource tabs share one row at ${width}px`).toBe(boxes[0].y);
       expect(box.height).toBeGreaterThanOrEqual(44);
@@ -498,16 +394,18 @@ test('React resource tabs support keyboard, history, and responsive layouts', as
   await page.goto('/#/profiles');
   await expect(page.getByRole('heading', { name: 'Profiles', exact: true })).toBeVisible();
   await page.goto('/#/resources/rulesets');
-  await expect(englishTabs.getByRole('tab', { name: 'Rule sets' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page).toHaveURL('/#/resources/nodes');
+  await expect(englishTabs.getByRole('tab', { name: 'Rule sets' })).toHaveCount(0);
   await expect(routeSurface).toHaveCSS('transition-duration', '0s');
 });
 
 test('React entry opens mobile navigation and confirms sign out', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const state = await mockReactApi(page);
-  await login(page, state);
+  await openApplication(page);
 
   await page.getByRole('button', { name: '打开导航', exact: true }).click();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   await expect(page.getByRole('link', { name: '同步', exact: true })).toBeVisible();
   await page.getByRole('dialog', { name: '主导航' }).getByRole('button', { name: '退出登录', exact: true }).click();
 
@@ -516,15 +414,14 @@ test('React entry opens mobile navigation and confirms sign out', async ({ page 
   await dialog.getByRole('button', { name: '退出登录', exact: true }).click();
 
   await expect.poll(() => state.logoutRequests.length).toBe(1);
-  await expect(page.getByRole('heading', { name: '管理员登录' })).toBeVisible();
-  await expect(page).toHaveURL(/\/#\/connect$/);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await expect(page.getByRole('heading', { name: 'Cloudflare Access signed out' })).toBeVisible();
+  await expect(page).toHaveURL('/cdn-cgi/access/logout');
 });
 
 test('React entry stays within the viewport matrix and keeps modal actions keyboard accessible', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  const state = await mockReactApi(page);
-  await login(page, state);
+  await mockReactApi(page);
+  await openApplication(page);
   await expect.poll(() => page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
 
   for (const width of [320, 390, 412, 768, 1440]) {
@@ -562,8 +459,8 @@ test('React entry stays within the viewport matrix and keeps modal actions keybo
 
 test('React settings tabs match section layouts and retain keyboard focus', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const state = await mockReactApi(page);
-  await login(page, state);
+  await mockReactApi(page);
+  await openApplication(page);
   const main = page.getByRole('main');
   const titles = [await main.getByRole('heading', { name: '配置', exact: true }).boundingBox()];
   for (const [path, name] of [['resources/nodes', '资源'], ['sync', '同步'], ['settings/general', '设置']]) {
@@ -580,29 +477,32 @@ test('React settings tabs match section layouts and retain keyboard focus', asyn
 
   const tabs = page.getByRole('tablist', { name: '设置' });
   const general = tabs.getByRole('tab', { name: '通用' });
-  const subscription = tabs.getByRole('tab', { name: '订阅' });
-  await expect(tabs.getByRole('tab')).toHaveText(['通用', '订阅', '仓库']);
+  const connections = tabs.getByRole('tab', { name: '连接' });
+  await expect(tabs.getByRole('tab')).toHaveText(['通用', '连接']);
   const panel = page.getByRole('tabpanel', { name: '通用' });
   await expect(panel.getByText('由 Leovikii 开发', { exact: true })).toBeVisible();
   await expect(panel.getByRole('link', { name: 'GitHub', exact: true })).toBeVisible();
   await general.focus();
   await page.keyboard.press('ArrowRight');
-  await expect(subscription).toBeFocused();
+  await expect(connections).toBeFocused();
   await expect(general).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('Enter');
-  await expect(page).toHaveURL(/\/settings\/subscription$/);
-  await expect(subscription).toBeFocused();
+  await expect(page).toHaveURL(/\/settings\/connections$/);
+  await expect(connections).toBeFocused();
   await page.goBack();
   await expect(general).toHaveAttribute('aria-selected', 'true');
 
   await page.getByRole('button', { name: '切换语言', exact: true }).click();
   const englishTabs = page.getByRole('tablist', { name: 'Settings' });
+  await expect(englishTabs.getByRole('tab')).toHaveText(['General', 'Connections']);
   await expect(page.getByText('Developed by Leovikii', { exact: true })).toBeVisible();
+  await englishTabs.getByRole('tab', { name: 'Connections' }).click();
+  await expect(page.getByRole('textbox', { name: 'Subscription token', exact: true })).toBeVisible();
   for (const width of [320, 390, 412, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     const boxes = await englishTabs.getByRole('tab').evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()));
-    expect(boxes).toHaveLength(3);
+    expect(boxes).toHaveLength(2);
     for (const box of boxes) {
       expect(box.y).toBe(boxes[0].y);
       expect(box.height).toBeGreaterThanOrEqual(44);
@@ -614,10 +514,13 @@ test('React settings tabs match section layouts and retain keyboard focus', asyn
 test('React settings rotate tokens and connect repository with validated Mantine forms', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const state = await mockReactApi(page);
-  await login(page, state);
+  await openApplication(page);
 
   await page.getByRole('link', { name: '设置', exact: true }).click();
-  await page.getByRole('tab', { name: '订阅', exact: true }).click();
+  const connections = page.getByRole('tab', { name: '连接', exact: true });
+  await connections.click();
+  await expect(page).toHaveURL(/\/settings\/connections$/);
+  await expect(connections).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('textbox', { name: '订阅 Token', exact: true })).toHaveValue('subscription-token');
 
   await page.getByRole('button', { name: '重新生成', exact: true }).click();
@@ -628,8 +531,8 @@ test('React settings rotate tokens and connect repository with validated Mantine
     expectedRevision: 'revision-1',
     rotateSubscriptionToken: true,
   });
+  await expect(page.getByRole('textbox', { name: '订阅 Token', exact: true })).toHaveValue('rotated-token');
 
-  await page.getByRole('tab', { name: '仓库', exact: true }).click();
   await page.getByRole('textbox', { name: '仓库', exact: true }).fill('example/private-config');
   await page.getByRole('textbox', { name: 'Fine-grained PAT', exact: true }).fill('github-pat');
   await page.getByRole('button', { name: '连接', exact: true }).click();
@@ -642,9 +545,7 @@ test('React settings rotate tokens and connect repository with validated Mantine
   });
   await expect(page.getByText('example/private-config', { exact: true })).toBeVisible();
 
-  await page.getByRole('switch', { name: 'SRS 编译', exact: true }).press('Space');
-  await expect.poll(() => state.compilerRequests.length).toBe(1);
-  expect(state.compilerRequests[0].postDataJSON()).toEqual({ enabled: true });
+  await expect(page.getByRole('switch', { name: 'SRS 编译', exact: true })).toHaveCount(0);
 });
 
 test('React resources edit validated JSON with lazy CodeMirror search and replace', async ({ page }) => {
@@ -657,7 +558,7 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   const noNotePath = 'sing-sub/nodes/client.json';
   state.assets = [{ path: noNotePath, note: '' }];
   state.contents[noNotePath] = JSON.stringify({ inbounds: [], outbounds: [] }, null, 2);
-  await login(page, state);
+  await openApplication(page);
 
   await page.getByRole('link', { name: '资源', exact: true }).click();
   await expect(page.getByRole('tabpanel', { name: '节点集' })).toBeVisible();
@@ -861,7 +762,7 @@ test('React profiles create, preview, copy, duplicate, and delete through Mantin
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   const state = await mockReactApi(page);
-  await login(page, state);
+  await openApplication(page);
 
   await page.getByRole('button', { name: '新建配置', exact: true }).first().click();
   let dialog = page.getByRole('dialog');
@@ -1008,7 +909,7 @@ test('React profile filters preserve protocol semantics without overflowing mobi
     ],
     outbounds: [],
   });
-  await login(page, state);
+  await openApplication(page);
 
   await page.getByRole('button', { name: '新建配置', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
@@ -1045,97 +946,10 @@ test('React profile filters preserve protocol semantics without overflowing mobi
   }
 });
 
-test('React rulesets edit structured sources and manual rules, retry builds, and expose the SRS link', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  const state = await mockReactApi(page);
-  const path = 'sing-sub/rulesets/smoke-rules.json';
-  state.rulesets = [{ path, note: 'Smoke rules' }];
-  state.contents[path] = JSON.stringify({
-    version: 2,
-    rules: [],
-    _sing_sub: {
-      note: 'Smoke rules',
-      sources: [{
-        url: 'https://example.com/rules.json',
-        interval_hours: 168,
-        last_updated: '2026-07-30T12:34:00.000Z',
-      }],
-    },
-  }, null, 2);
-  state.buildStatus = 'failed';
-  await login(page, state);
-
-  await page.goto('/#/resources/rulesets');
-  const card = page.getByRole('article', { name: 'smoke-rules' });
-  await expect(card.getByText('编译失败', { exact: true })).toBeVisible();
-  await card.getByRole('button', { name: '重新编译', exact: true }).click();
-  await expect.poll(() => state.buildRequests.length).toBe(1);
-  await expect(card.getByRole('button', { name: '复制 SRS 链接', exact: true })).toBeVisible();
-
-  await page.getByRole('button', { name: '新建', exact: true }).click();
-  const newDialog = page.getByRole('dialog');
-  for (const sectionName of [
-    'SOURCE 每行一个 HTTPS URL。',
-    'DOMAIN 每行一个完整域名。',
-    'DOMAIN_SUFFIX 每行一个域名后缀。',
-    'DOMAIN_KEYWORD 每行一个域名关键字。',
-    'DOMAIN_REGEX 每行一个 RE2 域名正则表达式。',
-  ]) {
-    await expect(newDialog.getByRole('button', { name: sectionName, exact: true })).toHaveAttribute('aria-expanded', 'false');
-  }
-  await newDialog.getByRole('button', { name: '取消', exact: true }).click();
-
-  await card.getByRole('button', { name: '编辑', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText('SOURCE', { exact: true })).toHaveCount(1);
-  await expect(dialog.getByText('DOMAIN', { exact: true })).toHaveCount(1);
-  await expect(dialog.getByText('更新周期', { exact: true })).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: 'SOURCE 每行一个 HTTPS URL。', exact: true })).toHaveAttribute('aria-expanded', 'true');
-  const domainSection = dialog.getByRole('button', { name: 'DOMAIN 每行一个完整域名。', exact: true });
-  await expect(domainSection).toHaveAttribute('aria-expanded', 'false');
-  await expect(dialog.getByRole('textbox', { name: 'SOURCE', exact: true })).toHaveValue('https://example.com/rules.json');
-  const sourceControls = dialog.getByTestId('ruleset-source-controls');
-  const intervalSelect = dialog.getByRole('combobox', { name: '更新周期', exact: true });
-  const sourceDelete = dialog.getByRole('button', { name: '删除 SOURCE', exact: true });
-  await expect(sourceControls.getByText('来源更新', { exact: false })).toContainText('2026');
-  expect(await intervalSelect.evaluate((element) => Boolean(element.closest('[data-testid="ruleset-source-controls"]')))).toBe(true);
-  expect(await sourceDelete.evaluate((element) => Boolean(element.closest('[data-testid="ruleset-source-controls"]')))).toBe(true);
-  await intervalSelect.click();
-  await page.getByRole('option', { name: '每天', exact: true }).click();
-  await domainSection.click();
-  await dialog.getByRole('textbox', { name: 'DOMAIN', exact: true }).fill('example.com\nwww.example.com');
-  await page.setViewportSize({ width: 320, height: 900 });
-  expect(await dialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
-  const [dialogBox, sourceControlsBox, intervalBox, sourceDeleteBox] = await Promise.all([
-    dialog.boundingBox(), sourceControls.boundingBox(), intervalSelect.boundingBox(), sourceDelete.boundingBox(),
-  ]);
-  expect(dialogBox).not.toBeNull();
-  expect(sourceControlsBox).not.toBeNull();
-  expect(intervalBox).not.toBeNull();
-  expect(sourceDeleteBox).not.toBeNull();
-  for (const box of [sourceControlsBox!, intervalBox!, sourceDeleteBox!]) {
-    expect(box.x).toBeGreaterThanOrEqual(dialogBox!.x);
-    expect(box.x + box.width).toBeLessThanOrEqual(dialogBox!.x + dialogBox!.width + 1);
-  }
-  await dialog.getByRole('button', { name: '保存', exact: true }).click();
-
-  await expect.poll(() => state.fileRequests.length).toBe(1);
-  const payload = state.fileRequests[0].postDataJSON();
-  expect(payload.path).toBe(path);
-  expect(JSON.parse(payload.content)).not.toHaveProperty('_sing_sub');
-  expect(payload.metadata).toMatchObject({
-    note: 'Smoke rules', editor: { ruleset: {
-      sources: [{ url: 'https://example.com/rules.json', intervalHours: 24, lastFetchedAt: '2026-07-30T12:34:00.000Z' }],
-      manual: { domain: ['example.com', 'www.example.com'] },
-    } },
-  });
-});
-
 test('React sync pushes with the current revision after status preflight', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const state = await mockReactApi(page);
-  await login(page, state);
+  await openApplication(page);
   state.connected = true;
 
   await page.getByRole('link', { name: '同步', exact: true }).click();
@@ -1149,7 +963,7 @@ test('React sync pushes with the current revision after status preflight', async
 for (const locale of ['zh-CN', 'en-US']) {
   test(`React sync warning counts render after a safe pull in ${locale}`, async ({ page }) => {
     const state = await mockReactApi(page);
-    await login(page, state);
+    await openApplication(page);
     state.connected = true;
     state.syncStatus = 'remote-ahead';
     if (locale === 'en-US') await page.getByRole('button', { name: '切换语言', exact: true }).click();
@@ -1173,7 +987,7 @@ test('React filter modes respond to clicks and keyboard before and after enterin
   const templatePath = 'sing-sub/templates/filters.json';
   state.templates = [{ path: templatePath, note: '' }];
   state.contents[templatePath] = JSON.stringify({ outbounds: [{ type: 'selector', tag: 'proxy', outbounds: [] }] });
-  await login(page, state);
+  await openApplication(page);
   await page.getByRole('button', { name: '新建配置', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('combobox', { name: '适配器', exact: true })).toHaveCount(0);
@@ -1262,7 +1076,7 @@ for (const syncStatus of ['never', 'conflict', 'local-ahead', 'remote-ahead'] as
 test('React shared card sorting saves workspace metadata, cancels, guards navigation, and stays reachable', async ({ page }) => {
   const state = await mockReactApi(page);
   state.assets = Array.from({ length: 8 }, (_, i) => ({ path: `sing-sub/nodes/node-${i}.json`, note: i ? '备注' : '首张卡片' }));
-  await login(page, state);
+  await openApplication(page);
   await page.goto('/#/resources/nodes');
   await page.getByRole('button', { name: '排序', exact: true }).click();
   await expect(page.getByRole('button', { name: '保存顺序', exact: true })).toBeDisabled();
@@ -1318,7 +1132,7 @@ test('React shared card sorting saves workspace metadata, cancels, guards naviga
 });
 
 test('React navigation collapses on desktop and uses a bounded mobile Drawer', async ({ page }) => {
-  const state = await mockReactApi(page); await login(page, state);
+  await mockReactApi(page); await openApplication(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole('button', { name: '折叠导航', exact: true }).click();
   await expect(page.getByRole('button', { name: '展开导航', exact: true })).toBeVisible();
@@ -1327,8 +1141,8 @@ test('React navigation collapses on desktop and uses a bounded mobile Drawer', a
   await page.goto('/#/settings/about');
   await expect(page.getByRole('link', { name: '设置', exact: true })).toHaveAttribute('aria-current', 'page');
   await page.getByRole('link', { name: '资源', exact: true }).click();
-  await page.getByRole('tab', { name: '规则集', exact: true }).click();
-  await expect(page.getByRole('tabpanel', { name: '规则集' })).toBeVisible();
+  await page.getByRole('tab', { name: '模板', exact: true }).click();
+  await expect(page.getByRole('tabpanel', { name: '模板' })).toBeVisible();
   await expect(page.getByRole('link', { name: '资源', exact: true })).toHaveAttribute('aria-current', 'page');
   await page.goto('/#/profiles');
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1352,7 +1166,7 @@ test('React navigation collapses on desktop and uses a bounded mobile Drawer', a
 test('React cards support pointer and touch dragging and preserve failed server saves', async ({ page, isMobile }) => {
   const state = await mockReactApi(page);
   state.assets = [0, 1, 2].map(i => ({ path: `sing-sub/nodes/node-${i}.json`, note: '统一卡片' }));
-  await login(page, state); await page.goto('/#/resources/nodes');
+  await openApplication(page); await page.goto('/#/resources/nodes');
   if (isMobile) await page.getByRole('button', { name: '排序', exact: true }).click();
   const handle = page.getByRole('button', { name: '调整 node-0 顺序', exact: true });
   const target = page.getByRole('article', { name: 'node-1', exact: true });
@@ -1397,7 +1211,7 @@ test('React cards support pointer and touch dragging and preserve failed server 
 test('React profile order keeps revisions, retains failed drafts, and resolves conflicts explicitly', async ({ page }) => {
   const state = await mockReactApi(page);
   state.profiles = ['alpha', 'beta', 'gamma'].map((name, order) => ({ name, order, note: '备注', templateUrl: '', nodesPath: '', rules: [], inboundRules: [] }));
-  await login(page, state);
+  await openApplication(page);
   await page.getByRole('button', { name: '排序', exact: true }).click();
   await page.getByRole('button', { name: '下移 alpha', exact: true }).click();
   let failure = 500;
@@ -1428,7 +1242,7 @@ test('React outbound display order persists without rewriting filter semantics a
   state.contents[template] = JSON.stringify({ outbounds: ['one', 'two'].map(tag => ({ type: 'selector', tag })) });
   const rules = [{ group: 'one', filters: [{ action: 'include', keyword: 'HK' }] }, { group: 'two', filters: [{ action: 'exclude', keyword: 'JP' }] }];
   state.profiles = [{ name: 'filter-order', templateUrl: template, nodesPath: '', rules, inboundRules: [] }];
-  await login(page, state);
+  await openApplication(page);
   await page.getByRole('article').getByRole('button', { name: '编辑', exact: true }).click();
   const editor = page.getByRole('dialog');
   await editor.getByRole('button', { name: '排序', exact: true }).click();
@@ -1451,12 +1265,12 @@ test('React resource orders stay independent and reconcile rename, creation, del
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const state = await mockReactApi(page);
   const note = '这是一段用于验证两行截断的较长备注。'.repeat(15);
-  for (const [key, directory] of [['assets', 'nodes'], ['templates', 'templates'], ['rulesets', 'rulesets']] as const) {
+  for (const [key, directory] of [['assets', 'nodes'], ['templates', 'templates']] as const) {
     state[key] = ['first', 'second'].map(name => ({ path: `sing-sub/${directory}/${name}.json`, note, updatedAt: '2026-10-14T12:00:00Z' }));
     for (const file of state[key]) state.contents[file.path] = JSON.stringify({ note, inbounds: [], outbounds: [] });
   }
-  await login(page, state);
-  for (const directory of ['nodes', 'templates', 'rulesets']) {
+  await openApplication(page);
+  for (const directory of ['nodes', 'templates']) {
     await page.goto(`/#/resources/${directory}`);
     await expect(page.getByRole('article')).toHaveCount(2);
     await page.getByRole('button', { name: '排序', exact: true }).click();
@@ -1485,7 +1299,7 @@ test('React resource orders stay independent and reconcile rename, creation, del
   await expect(page.getByRole('article').last()).toHaveAccessibleName('new');
   for (const width of [320, 390, 412, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    for (const directory of ['nodes', 'templates', 'rulesets']) {
+    for (const directory of ['nodes', 'templates']) {
       await page.goto(`/#/resources/${directory}`);
       await expect(page.getByRole('article')).toHaveCount(2);
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
@@ -1500,7 +1314,7 @@ test('React resource orders stay independent and reconcile rename, creation, del
   }
   await page.getByRole('button', { name: '切换颜色模式', exact: true }).click();
   await page.getByRole('button', { name: '切换语言', exact: true }).click();
-  await expect(page.getByRole('tabpanel', { name: 'Rule sets', exact: true })).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: 'Templates', exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('cards-desktop-dark-en.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Reorder', exact: true }).click();
@@ -1517,7 +1331,7 @@ test('React imports legacy device order only on confirmation and survives cleare
       sessionStorage.setItem('legacy-order-seeded', 'true');
     }
   });
-  await login(page, state); await page.goto('/#/resources/nodes');
+  await openApplication(page); await page.goto('/#/resources/nodes');
   await expect(page.getByRole('article').first()).toHaveAccessibleName('first');
   expect(state.metadataRequests).toHaveLength(0);
   await page.getByRole('button', { name: '导入本机顺序', exact: true }).click();
@@ -1531,27 +1345,4 @@ test('React imports legacy device order only on confirmation and survives cleare
   expect(await page.evaluate(() => localStorage.getItem('sing-sub.order:sing-sub-user:node'))).toBeNull();
   await page.evaluate(() => localStorage.clear());
   await page.reload(); await expect(page.getByRole('article').first()).toHaveAccessibleName('second');
-});
-
-test('React asks before using stale rule-set editor definitions and keeps management data outside JSON', async ({ page }) => {
-  const state = await mockReactApi(page);
-  const path = 'sing-sub/rulesets/stale.json';
-  state.rulesets = [{ path, note: 'private-note' }];
-  state.contents[path] = JSON.stringify({ version: 2, rules: [{ domain: ['current.com'] }] });
-  state.metadata[path] = { note: 'private-note', editor: { ruleset: { manual: { domain: ['old.com'] }, sources: [], needsReview: true } } };
-  await login(page, state); await page.goto('/#/resources/rulesets');
-  await page.getByRole('article').getByRole('button', { name: '预览 stale', exact: true }).click();
-  const editor = page.getByRole('dialog');
-  await expect(editor.getByLabel('JSON 预览', { exact: true })).toContainText('current.com');
-  await expect(editor.getByLabel('JSON 预览', { exact: true })).not.toContainText('private-note');
-  await editor.getByText('编辑', { exact: true }).click();
-  await expect(editor.getByText('正文已被外部修改', { exact: true })).toBeVisible();
-  expect(state.fileRequests).toHaveLength(0);
-  await editor.getByRole('button', { name: '以当前正文作为手写规则', exact: true }).click();
-  await editor.getByRole('button', { name: '保存', exact: true }).click();
-  await expect(editor).toBeHidden();
-  const payload = state.fileRequests[0].postDataJSON();
-  expect(JSON.parse(payload.content)).toEqual({ version: 2, rules: [{ domain: ['current.com'] }] });
-  expect(payload.metadata.editor.ruleset).toEqual({ manual: { domain: ['current.com'] }, sources: [] });
-  expect(state.buildRequests).toHaveLength(0);
 });

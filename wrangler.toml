@@ -7,12 +7,8 @@ preview_urls = false
 [assets]
 directory = "./dist"
 not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/sub/*", "/rules", "/rules/*", "/internal/srs-jobs", "/internal/srs-jobs/*"]
 
 [[r2_buckets]]
 binding = "WORKSPACE_BUCKET"
 bucket_name = "sing-sub-data"
-
-[[rules]]
-type = "Text"
-globs = ["**/*.yml"]
-fallthrough = true

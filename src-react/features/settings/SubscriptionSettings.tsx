@@ -3,7 +3,6 @@ import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { Check, Copy, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { bootstrapApplication } from '../../app/session';
 import { useSessionStore } from '../../stores/session';
 import { useWorkspaceStore } from '../../stores/workspace';
 
@@ -20,8 +19,9 @@ export function SubscriptionSettings() {
       return;
     }
     try {
-      await saveSettings({ expectedRevision: revision, rotateSubscriptionToken: true });
-      await bootstrapApplication(true);
+      const result = await saveSettings({ expectedRevision: revision, rotateSubscriptionToken: true });
+      const workspace = useWorkspaceStore.getState();
+      if (workspace.revision === revision) workspace.replace(workspace.state, result.revision);
       notifications.show({ color: 'green', message: t('workspace.settingsSaved') });
     } catch {
       notifications.show({ color: 'red', message: t('workspace.settingsFailed', { message: t('errors.generic') }) });

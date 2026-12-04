@@ -48,4 +48,20 @@ describe('typed API client', () => {
     expect(handler).toHaveBeenCalledOnce();
     unsubscribe();
   });
+
+  it('leaves the Cloudflare login redirect to top-level navigation', async () => {
+    const handler = vi.fn();
+    const unsubscribe = onApiUnauthorized(handler);
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, {
+      status: 302, headers: { Location: 'https://team.cloudflareaccess.com/cdn-cgi/access/login/test' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(apiRequest('/api/bootstrap')).rejects.toMatchObject({ status: 401, code: 'NOT_AUTHENTICATED' });
+      expect(fetchMock).toHaveBeenCalledWith('/api/bootstrap', expect.objectContaining({ redirect: 'manual' }));
+      expect(handler).toHaveBeenCalledOnce();
+    } finally {
+      unsubscribe();
+    }
+  });
 });

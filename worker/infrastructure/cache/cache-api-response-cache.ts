@@ -20,12 +20,9 @@ function segment(value: string, label: string): string {
 }
 
 export function revisionedCacheRequest(identity: RevisionedCacheIdentity): Request {
-  const resource = identity.resource === 'subscription-json'
-    ? 'subscriptions'
-    : identity.resource === 'ruleset-json' ? 'rulesets-json' : 'srs';
   const path = [
     'v1',
-    resource,
+    'subscriptions',
     segment(identity.workspaceId, 'workspace ID'),
     segment(identity.revision, 'revision'),
     segment(identity.entityId, 'entity ID'),

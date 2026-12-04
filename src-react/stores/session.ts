@@ -1,44 +1,33 @@
 import { create } from 'zustand';
-import type { BootstrapResult, LoginResult, PublicUserSettings, SetupData, UpdateSettingsRequest } from '../../shared';
+import type { BootstrapResult, WorkspaceSettingsResult, PublicUserSettings, UpdateSettingsRequest } from '../../shared';
 import { api } from '../../src/api/endpoints';
 
 type InitializationStatus = 'idle' | 'loading' | 'ready' | 'failed';
 
 interface SessionStore {
   settings: PublicUserSettings | null;
-  setupRequired: boolean;
   initializationStatus: InitializationStatus;
   loading: boolean;
-  bootstrap: (force?: boolean) => Promise<BootstrapResult>;
-  login: (request: SetupData) => Promise<LoginResult>;
-  saveSettings: (request: UpdateSettingsRequest) => Promise<LoginResult>;
-  logout: () => Promise<void>;
+  bootstrap: () => Promise<BootstrapResult>;
+  saveSettings: (request: UpdateSettingsRequest) => Promise<WorkspaceSettingsResult>;
   clear: () => void;
 }
 
 let bootstrapPromise: Promise<BootstrapResult> | null = null;
 
-export const useSessionStore = create<SessionStore>((set, get) => ({
+export const useSessionStore = create<SessionStore>((set) => ({
   settings: null,
-  setupRequired: false,
   initializationStatus: 'idle',
   loading: false,
 
-  async bootstrap(force = false) {
-    if (!force && bootstrapPromise) return bootstrapPromise;
-    if (!force && get().initializationStatus === 'ready') {
-      return {
-        settings: get().settings,
-        setupRequired: get().setupRequired,
-      };
-    }
+  async bootstrap() {
+    if (bootstrapPromise) return bootstrapPromise;
 
     set({ initializationStatus: 'loading' });
     bootstrapPromise = api.bootstrap()
       .then((result) => {
         set({
           settings: result.settings,
-          setupRequired: result.setupRequired,
           initializationStatus: 'ready',
         });
         return result;
@@ -54,17 +43,6 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     return bootstrapPromise;
   },
 
-  async login(request) {
-    set({ loading: true });
-    try {
-      const result = await api.login(request);
-      set({ settings: result });
-      return result;
-    } finally {
-      set({ loading: false });
-    }
-  },
-
   async saveSettings(request) {
     set({ loading: true });
     try {
@@ -76,19 +54,10 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     }
   },
 
-  async logout() {
-    try {
-      await api.logout();
-    } finally {
-      get().clear();
-    }
-  },
-
   clear() {
     set({
       settings: null,
-      setupRequired: false,
-      initializationStatus: 'ready',
+      initializationStatus: 'failed',
       loading: false,
     });
   },

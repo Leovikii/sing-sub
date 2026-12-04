@@ -1,79 +1,33 @@
 # Cloudflare 部署、更新与恢复
 
-适用版本：`v3.1.9`；代码回滚基线：`v3.0.0`。
+适用版本 `3.2.0-alpha.1`。代码回滚基线为 `3.0.0`，已有实例先看[工作区升级与回退](./workspace-upgrade.md)。
 
-部署前必须保留上一可用 Worker version，并完成本文的发布前检查。现有 workspace schema v2 必须先通过 3.1.2 完成自动迁移，再更新至本版本，详见 [工作区升级路径](./workspace-upgrade.md)。
+## 首次安装
 
-## 兼容范围
+1. 启用账号的 R2。已有 Zero Trust 组织会复用。账号具备开通条件时安装器会创建组织；如果 Cloudflare 要求开通订阅或完善账单资料，先在 Cloudflare 完成该步骤。
+2. 为部署使用限定账号的 API Token。需要 Workers Scripts 和 Workers R2 Storage 的写入权限，以及 Access 组织和应用策略的读写权限。可用 `Zero Trust Write`，或组合 `Access: Organizations, Identity Providers, and Groups Write` 和 `Access: Apps and Policies Write`。使用 `CLOUDFLARE_ACCOUNT_ID` 直接选账号。省略时安装器会尝试列出账号，只有一个账号时自动选用。
+3. 设置 `CLOUDFLARE_API_TOKEN` 和 `SING_SUB_ADMIN_EMAIL`，执行 `npm ci`、`npm run deploy`。已有 `workers.dev` 子域名会复用。新账号可用 `SING_SUB_WORKERS_SUBDOMAIN` 指定，省略时按账号生成默认值。
+4. 用获准邮箱登录输出的站点。首次成功打开后台时创建空工作区。自带规则链接已在 3.2 退场，模板可继续使用外部 sing-box 规则源。
 
-- Worker `compatibility_date` 为 `2026-07-15`。
-- 运行时只需要 `WORKSPACE_BUCKET` R2 binding 和 `ADMIN_PASSWORD`、`SESSION_SIGNING_SECRET`、`SUBSCRIPTION_SIGNING_SECRET`。
-- Workers observability 与 Turnstile 暂不启用。
-- 3.1.6 新写 workspace v4，临时兼容读 v3；v2 current 不转换。head schema v1 不变，GitHub sync manifest v3 加单一 metadata schema v1，旧同步 v2 只用于本次兼容。后续删除兼容前须完成活跃引用检查，详见升级说明。
-- 私有配置订阅 Token 为 `s2.<22-char-tag>`；旧格式不兼容。
-- 规则集公开 JSON/SRS URL、GitHub editable sync 与 SRS compiler 均不属于网站部署初始化。
+安装器先确保私有桶及 Worker 记录存在，再为 Worker 绑定 Access 应用。它自动创建或复用团队级 One-time PIN 和 Passkeys 提供方，Sing-Sub 仅启用这两种登录方式并仅授权 `SING_SUB_ADMIN_EMAIL`。通常无需在控制台手动配置登录方式。团队中设为接受所有身份提供方的其他 Access 应用，也可能显示此次新增的登录方式。
 
-## 部署
+打开安装器给出的 URL，输入管理员邮箱并使用收到的验证码登录。要注册 Passkey，在 Access 登录页选择 Passkey 登录并进入设置，按提示用邮箱验证身份，再通过浏览器或系统保存。此后可选择 Passkey 登录，也可继续使用邮箱验证码。管理员邮箱无需加入 Cloudflare 账号。
 
-新安装与 Workers Builds 配置见 [README 的部署步骤](../../README_zh-CN.md#部署)。更新既有安装时复用同一个 Worker、R2 bucket 和运行时 Secret；不要重复创建或清空资源。
+安装器新建 Zero Trust 组织时，会设置深色背景、Sing Sub 名称和粉色 Logo。登录页外观在组织内共用，已有组织继续使用当前外观。组织管理员可在 Zero Trust 的 **Reusable components → Custom pages → Access login page** 中调整共用外观。[Cloudflare 登录页定制](https://developers.cloudflare.com/cloudflare-one/reusable-components/custom-pages/access-login-page/)
 
-## 更新
+已有受管 Access 安装使用原管理员邮箱和具备上述权限的 Token 重跑安装命令，即可原地启用两种登录方式。后台页面、静态文件和管理 API 都需 Access。例外限定为 `/sub/*/*.json`，订阅依旧验证原有链接凭据。现有实例继续使用原 Worker、域名、R2 桶和 `SUBSCRIPTION_SIGNING_SECRET`。安装器从匿名客户端验证默认域名和已识别的自定义域名，随后可用浏览器验证两种登录，再用 sing-box 验证原有链接可刷新。
 
-- 维护者：官方 `main` 新 commit 自动触发 Cloudflare Build。
-- 普通用户：在 GitHub fork 点击 `Sync fork`；fork 的 `main` 更新后自动触发 Cloudflare Build。
-- Build 失败不会替换当前生产版本。不要通过清空 R2、删除 Worker 或重新 Fork 模拟升级。
-- Cloudflare Build Secret 与 Worker runtime secret 是不同作用域；普通代码更新不应重新提供或生成 signing secrets。
+若脚本发现已有 Access 应用或管理员策略与预期不一致，会报告冲突。已有安装若存在另一个路径或域名级 Access 应用，需核对策略优先级；旧策略可能盖过 Worker 级策略。按 Cloudflare 控制台实际生效结果处理。
 
-## 发布前检查
+[Cloudflare Access for Workers](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) · [邮箱验证码](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/) · [Passkey 注册与登录](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/passkeys/)
 
-```powershell
-npm ci
-npm run verify
-npm run worker:dry-run
-npx wrangler whoami
-npx wrangler r2 bucket info sing-sub-data --json
-npx wrangler secret list --format json
-```
+## 日常更新
 
-最后两个命令只验证资源和 Secret 名称；不得列出、下载或打印 R2 私有对象及 Secret 值。生产 deploy 是独立操作，不属于只读检查。
+在 Workers Builds 授权连接 fork，选择要部署的分支，构建命令为 `npm run build`，部署命令为 `npm run deploy:cloudflare`。普通更新复用 `ACCESS_ISSUER`、`ACCESS_AUDIENCE` 和 `SUBSCRIPTION_SIGNING_SECRET`，无需在构建环境填写 `SING_SUB_ADMIN_EMAIL` 或初装所用的 Access 写入令牌。更新保留生产预览入口关闭的设置。
 
-## 数据恢复
+## 恢复与回滚
 
-Workspace revision 是 immutable snapshot。恢复旧 revision 时必须把旧内容发布为新 revision，并使用 current head 作为 `expectedRevision`；禁止把 head 直接倒退到旧 revision ID。
-
-恢复后确认：
-
-- current revision 是新 revision；
-- `previousRevisionId` 指向恢复前的 current revision；
-- 目标旧 revision 和恢复前 revision 仍可读取；
-- Profile、资产、sync metadata 和 SRS `activeArtifact` 指针来自选定 revision；
-- stale `expectedRevision` 被 CAS 拒绝且不产生可见 revision。
-
-SRS binary artifact 是 immutable R2 object。workspace restore 只切换 pointer；目标 artifact 已被 retention 删除时应重新编译，不得伪造 pointer。
-
-GitHub 站外恢复使用显式 pull，并先完成 diff、schema/name/reference 校验，再以单个新 R2 revision 发布。不得用恢复演练覆盖真实私有仓库。
-
-## 代码回滚
-
-跨 workspace v2/v3/v4 的回滚必须同时处理数据格式，不能仅切换 Worker；详见 [工作区升级与回退](./workspace-upgrade.md)。
-
-1. 优先 revert 错误的源码 commit，让 `main` 的新 commit 触发可审计的 Cloudflare Build。
-2. Cloudflare 账户提供 Worker version rollback 入口时，可选择已验证版本重新部署。
-3. 相同数据格式内，只有业务数据确实错误时才单独执行 workspace revision restore；跨 v2/v3/v4 必须按升级文档配套转换数据。
-4. 不删除或清空 R2，不使用 GitHub force push 模拟数据回滚。
-5. 回滚后检查登录、Profile 预览、私有订阅、公开规则集和可选 GitHub sync。
-
-## Secret 恢复
-
-- 删除/轮换 `SESSION_SIGNING_SECRET`：现有会话和 SRS ticket 失效，重新登录即可。
-- 删除/轮换 `SUBSCRIPTION_SIGNING_SECRET`：旧私有订阅链接失效，从 WebUI 重新复制。
-- 删除 `ADMIN_PASSWORD`：在 Cloudflare Builds 添加加密 `SING_SUB_ADMIN_PASSWORD` 后重新触发 Build，或直接在 Worker Variables & Secrets 中恢复 runtime secret。
-- Worker 被删除但 R2 保留时，可重新连接 fork 并生成新 Secrets；业务数据保留，但会话和订阅链接必须更新。
-
-## 安全边界
-
-- 部署初始化器不输出管理员口令或 signing secret，不把值作为命令参数。
-- 临时 secret file 使用 OS 临时目录和仅当前进程可读权限，并在成功或失败后删除。
-- R2 只在明确 not-found 时创建；任何认证、网络或未知 API 错误都会在部署前中止。
-- 不记录 Cookie、Authorization、PAT、ticket、请求体或完整私有 JSON。
-- Turnstile/专用 Rate Limiting 暂不启用；如公开域名出现持续撞库，再作为独立运维增强处理。
+- 同格式恢复用 `restore()` 把旧内容发布为新 revision，使用当前 head 做 CAS；校验 current、previous、Profile、资源和同步基线。R2 丢失时从私有 GitHub 仓库选择明确的拉取方向恢复，先审核差异。
+- 跨 workspace v4/v5 回滚要配套处理 Worker 版本、Access 策略、旧 R2 head 和对应同步基线。保留升级后的新改动，再按[工作区升级与回退](./workspace-upgrade.md)操作。
+- Access 配置损坏时核对目标 Workspace 的 Worker ID、团队域名和应用 AUD。订阅签名 Secret 丢失或轮换后，原链接失效，需要重新复制。
+- 修改部署或权限前，在隔离实例执行 `npm run verify`、`npm run worker:dry-run`，并验证获准管理员、未登录后台请求、旧订阅和无效订阅。

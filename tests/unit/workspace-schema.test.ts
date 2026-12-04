@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildJobSchema,
   privateCredentialsSchema,
   workspaceHeadSchema,
   workspaceSnapshotSchema,
@@ -81,21 +80,6 @@ describe('R2 workspace schemas', () => {
     }).success).toBe(true);
   });
 
-  it('validates deterministic build job identity fields', () => {
-    expect(buildJobSchema.safeParse({
-      schemaVersion: 1,
-      jobId: 'job-1',
-      workspaceId: 'workspace-1',
-      rulesetId: 'private-domains',
-      sourceRevision: 'revision-1',
-      sourceHash: hash,
-      compilerVersion: '1.12.0',
-      status: 'pending',
-      attempts: 0,
-      createdAt: now,
-      updatedAt: now,
-    }).success).toBe(true);
-  });
 });
 
 describe('R2 object key codec', () => {
@@ -105,10 +89,7 @@ describe('R2 object key codec', () => {
       .toBe('workspaces/workspace-1/revisions/revision-1.json');
     expect(r2ObjectKeys.privateCredentials('workspace-1'))
       .toBe('workspaces/workspace-1/private/credentials.json');
-    expect(r2ObjectKeys.job('workspace-1', 'job-1'))
-      .toBe('workspaces/workspace-1/jobs/job-1.json');
-    expect(r2ObjectKeys.srsArtifact('workspace-1', 'private.domains', hash))
-      .toBe(`workspaces/workspace-1/artifacts/srs/private.domains/${hash}.srs`);
+
   });
 
   it.each(['', '../other', 'nested/id', '.hidden'])('rejects unsafe segment %s', value => {

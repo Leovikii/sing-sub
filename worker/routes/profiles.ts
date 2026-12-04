@@ -46,7 +46,7 @@ export async function handlePreview(request: Request, env: Env, name: string): P
   }
   try {
     return jsonResponse({
-      content: await buildProfileFromWorkspace(profile, auth.snapshot, new URL(request.url).origin),
+      content: await buildProfileFromWorkspace(profile, auth.snapshot),
     });
   } catch (error) {
     return errorResponse(

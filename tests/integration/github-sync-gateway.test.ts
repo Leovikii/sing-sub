@@ -65,6 +65,7 @@ describe('GitHub editable sync gateway', () => {
       json({
         truncated: false,
         tree: [
+          { path: 'sing-sub/rulesets/legacy.json', type: 'blob', sha: 'legacy-rules', size: 12 },
           { path: '.github/workflows/compile-srs.yml', type: 'blob', sha: 'workflow', size: 10 },
           { path: 'sing-sub/configs/default.json', type: 'blob', sha: 'profile', size: Buffer.byteLength(profile) },
           { path: 'sing-sub/manifest.json', type: 'blob', sha: 'manifest', size: Buffer.byteLength(manifest) },
@@ -101,6 +102,7 @@ describe('GitHub editable sync gateway', () => {
         truncated: false,
         tree: [
           { path: 'README.md', type: 'blob', sha: 'readme', size: 20 },
+          { path: 'sing-sub/rulesets/legacy.json', type: 'blob', sha: 'legacy-rules', size: 12 },
           { path: '.github/workflows/compile-srs.yml', type: 'blob', sha: 'workflow', size: 20 },
           { path: 'sing-sub/nodes/obsolete.json', type: 'blob', sha: 'old-node', size: 2 },
         ],
@@ -137,6 +139,7 @@ describe('GitHub editable sync gateway', () => {
     ]));
     expect(JSON.stringify(treeBody)).not.toContain('README.md');
     expect(JSON.stringify(treeBody)).not.toContain('compile-srs.yml');
+    expect(JSON.stringify(treeBody)).not.toContain('sing-sub/rulesets/legacy.json');
 
     const commitRequests = github.requests.filter(request =>
       request.url.endsWith('/git/commits') && request.init?.method === 'POST');

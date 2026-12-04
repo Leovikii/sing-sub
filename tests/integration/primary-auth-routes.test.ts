@@ -1,12 +1,8 @@
-import { normalizeWorkspace } from '../../worker/lib/workspace-metadata';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { accessAssertion, accessBindings, stubAccessKeys } from '../fakes/cloudflare-access';
+import { persistCurrentWorkspace, projectWorkspace } from '../../worker/lib/workspace-metadata';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceSnapshot } from '../../shared';
-import {
-  handleBootstrap,
-  handleLogin,
-} from '../../worker/routes/auth';
 import type { Env } from '../../worker/types';
-import { R2ArtifactStore } from '../../worker/infrastructure/r2/r2-artifact-store';
 import { R2PrivateMetadataStore } from '../../worker/infrastructure/r2/r2-private-metadata-store';
 import { R2WorkspaceStore } from '../../worker/infrastructure/r2/r2-workspace-store';
 import { InMemoryR2Bucket } from '../fakes/in-memory-r2-bucket';
@@ -40,8 +36,7 @@ function snapshot(): WorkspaceSnapshot {
 function environment(bucket: InMemoryR2Bucket): Env {
   return {
     WORKSPACE_BUCKET: bucket,
-    ADMIN_PASSWORD: 'correct-password',
-    SESSION_SIGNING_SECRET: 'session-secret-with-at-least-32-bytes',
+    ...accessBindings,
     SUBSCRIPTION_SIGNING_SECRET: 'subscription-secret-with-at-least-32-bytes',
   } as unknown as Env;
 }
@@ -50,6 +45,7 @@ async function data(response: Response) {
   return (await response.json() as { data: unknown }).data;
 }
 
+beforeEach(() => stubAccessKeys());
 afterEach(() => vi.unstubAllGlobals());
 
 describe('primary workspace auth routes', () => {
@@ -58,16 +54,13 @@ describe('primary workspace auth routes', () => {
     const store = new R2WorkspaceStore(bucket);
     await store.create({ workspaceId: 'primary', snapshot: snapshot() });
     const env = environment(bucket);
-    const login = await handleLogin(new Request('https://example.com/api/login', {
-      method: 'POST', body: JSON.stringify({ adminPassword: 'correct-password' }),
-    }), env);
-    const cookie = login.headers.get('Set-Cookie')!.split(';')[0];
+    const assertion = await accessAssertion();
     let revision = 'revision-1';
-    for (const kind of ['nodes', 'templates', 'rulesets'] as const) {
+    for (const kind of ['nodes', 'templates'] as const) {
       const path = `sing-sub/${kind}/timed.json`;
-      const content = kind === 'rulesets' ? { version: 2, rules: [], _sing_sub: { sources: [] } } : { outbounds: [] };
+      const content = { outbounds: [] };
       const response = await worker.fetch(new Request('https://example.com/api/file', {
-        method: 'PUT', headers: { Cookie: cookie },
+        method: 'PUT', headers: { 'Cf-Access-Jwt-Assertion': assertion },
         body: JSON.stringify({ path, content: JSON.stringify(content), expectedRevision: revision }),
       }), env);
       expect(response.status).toBe(200);
@@ -76,122 +69,57 @@ describe('primary workspace auth routes', () => {
       expect(saved.snapshot.assets[kind].timed.updatedAt).toBe(saved.snapshot.createdAt);
     }
     const before = await store.read('primary');
-    const list = await worker.fetch(new Request('https://example.com/api/assets', { headers: { Cookie: cookie } }), env);
+    const list = await worker.fetch(new Request('https://example.com/api/assets', { headers: { 'Cf-Access-Jwt-Assertion': assertion } }), env);
     const summaries = await data(list) as Record<string, Array<{ updatedAt?: string }>>;
-    for (const kind of ['nodes', 'templates', 'rulesets'] as const) {
+    for (const kind of ['nodes', 'templates'] as const) {
       expect(summaries[kind][0].updatedAt).toBe(before.snapshot.assets[kind].timed.updatedAt);
     }
     const conflict = await worker.fetch(new Request('https://example.com/api/file', {
-      method: 'PUT', headers: { Cookie: cookie },
+      method: 'PUT', headers: { 'Cf-Access-Jwt-Assertion': assertion },
       body: JSON.stringify({ path: 'sing-sub/nodes/timed.json', content: '{}', expectedRevision: 'revision-1' }),
     }), env);
     expect(conflict.status).toBe(409);
     expect((await store.read('primary')).snapshot).toEqual(before.snapshot);
   });
 
-  it('reports setupRequired for an empty bucket', async () => {
-    const response = await handleBootstrap(new Request('https://example.com/api/bootstrap'), environment(new InMemoryR2Bucket()));
-
-    expect(response.status).toBe(200);
-    await expect(data(response)).resolves.toEqual({ settings: null, setupRequired: true });
-  });
-
-  it('initializes an empty workspace with only the administrator password', async () => {
+  it('denies anonymous bootstrap and initializes the workspace once under concurrent authorized requests', async () => {
     const bucket = new InMemoryR2Bucket();
     const env = environment(bucket);
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-
-    const response = await handleLogin(new Request('https://example.com/api/login', {
-      method: 'POST',
-      body: JSON.stringify({ adminPassword: 'correct-password' }),
-    }), env);
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('Set-Cookie')).toContain('__Host-sing-sub-session=');
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect((await data(response) as { subToken: string }).subToken).toMatch(/^s2\.[a-zA-Z0-9_-]{22}$/);
-    await expect(new R2WorkspaceStore(bucket).read('primary')).resolves.toMatchObject({
-      snapshot: {
-        settings: { userLogin: 'Administrator', authVersion: 1, tokenVersion: 1 },
-        profiles: [],
-        assets: {
-          nodes: {},
-          templates: {},
-          rulesets: {},
-        },
-      },
-    });
-    await expect(new R2PrivateMetadataStore(bucket).read('primary')).resolves.toBeNull();
+    const url = 'https://example.com/api/bootstrap';
+    expect((await worker.fetch(new Request(url), env)).status).toBe(401);
+    expect(await bucket.get('workspaces/primary/head.json')).toBeNull();
+    const headers = { 'Cf-Access-Jwt-Assertion': await accessAssertion() };
+    expect((await worker.fetch(new Request(url, { headers }), { ...env, ACCESS_AUDIENCE: undefined })).status).toBe(401);
+    const responses = await Promise.all([1, 2].map(() => worker.fetch(new Request(url, { headers }), env)));
+    for (const response of responses) {
+      expect(response.status).toBe(200);
+      expect(response.headers.has('Set-Cookie')).toBe(false);
+    }
+    const [first, second] = await Promise.all(responses.map(data));
+    expect(first).toEqual(second);
+    expect(first).toMatchObject({ settings: { subToken: expect.stringMatching(/^s2\./) }, state: { profiles: [] } });
+    expect(await new R2PrivateMetadataStore(bucket).read('primary')).toBeNull();
   });
 
-  it('rejects legacy GitHub fields instead of importing during login', async () => {
-    const bucket = new InMemoryR2Bucket();
-    const response = await handleLogin(new Request('https://example.com/api/login', {
-      method: 'POST',
-      body: JSON.stringify({
-        adminPassword: 'correct-password',
-        owner: 'owner',
-        repo: 'repo',
-        pat: 'github-token',
-      }),
-    }), environment(bucket));
-
-    expect(response.status).toBe(400);
-    await expect(new R2WorkspaceStore(bucket).read('primary')).rejects.toThrow('Workspace not found');
+  it('does not expose the removed login and logout endpoints', async () => {
+    for (const path of ['/api/login', '/api/logout']) {
+      expect((await worker.fetch(new Request('https://example.com' + path, { method: 'POST' }), environment(new InMemoryR2Bucket()))).status).toBe(404);
+    }
   });
 
-  it('rejects an incorrect administrator password', async () => {
-    const bucket = new InMemoryR2Bucket();
-    await new R2WorkspaceStore(bucket).create({ workspaceId: 'primary', snapshot: snapshot() });
-
-    const response = await handleLogin(new Request('https://example.com/api/login', {
-      method: 'POST',
-      body: JSON.stringify({ adminPassword: 'wrong-password' }),
-    }), environment(bucket));
-
-    expect(response.status).toBe(401);
-  });
-
-  it('logs into an existing workspace without calling GitHub and restores bootstrap from the signed cookie', async () => {
-    const bucket = new InMemoryR2Bucket();
-    await new R2WorkspaceStore(bucket).create({ workspaceId: 'primary', snapshot: snapshot() });
-    const env = environment(bucket);
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-
-    const login = await handleLogin(new Request('https://example.com/api/login', {
-      method: 'POST',
-      body: JSON.stringify({ adminPassword: 'correct-password' }),
+  it('rejects cross-origin writes even with a valid Access assertion', async () => {
+    const env = environment(new InMemoryR2Bucket());
+    const response = await worker.fetch(new Request('https://example.com/api/github-sync/push', {
+      method: 'POST', headers: { Origin: 'https://elsewhere.test', 'Cf-Access-Jwt-Assertion': await accessAssertion() },
     }), env);
-
-    expect(login.status).toBe(200);
-    const cookie = login.headers.get('Set-Cookie');
-    expect(cookie).toContain('__Host-sing-sub-session=');
-    expect(fetchMock).not.toHaveBeenCalled();
-    await expect(data(login)).resolves.toMatchObject({ revision: 'revision-1', owner: 'owner' });
-
-    const bootstrap = await handleBootstrap(new Request('https://example.com/api/bootstrap', {
-      headers: { Cookie: cookie!.split(';')[0] },
-    }), env);
-    expect(bootstrap.status).toBe(200);
-    await expect(data(bootstrap)).resolves.toMatchObject({
-      setupRequired: false,
-      revision: 'revision-1',
-      settings: { owner: 'owner' },
-      state: { profiles: [] },
-    });
+    expect(response.status).toBe(403);
   });
 
   it('publishes profiles through expected revision and rejects stale saves', async () => {
     const bucket = new InMemoryR2Bucket();
     await new R2WorkspaceStore(bucket).create({ workspaceId: 'primary', snapshot: snapshot() });
     const env = environment(bucket);
-    const login = await handleLogin(new Request('https://example.com/api/login', {
-      method: 'POST',
-      body: JSON.stringify({ adminPassword: 'correct-password' }),
-    }), env);
-    const cookie = login.headers.get('Set-Cookie')!.split(';')[0];
+    const assertion = await accessAssertion();
     const state = {
       profiles: [{
         name: 'default',
@@ -205,7 +133,7 @@ describe('primary workspace auth routes', () => {
 
     const saved = await worker.fetch(new Request('https://example.com/api/state', {
       method: 'PUT',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({ state, expectedRevision: 'revision-1' }),
     }), env);
     expect(saved.status).toBe(200);
@@ -214,7 +142,7 @@ describe('primary workspace auth routes', () => {
 
     const stale = await worker.fetch(new Request('https://example.com/api/state', {
       method: 'PUT',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({ state, expectedRevision: 'revision-1' }),
     }), env);
     expect(stale.status).toBe(409);
@@ -227,16 +155,13 @@ describe('primary workspace auth routes', () => {
     const bucket = new InMemoryR2Bucket();
     await new R2WorkspaceStore(bucket).create({ workspaceId: 'primary', snapshot: snapshot() });
     const env = environment(bucket);
-    const login = await handleLogin(new Request('https://example.com/api/login', {
-      method: 'POST',
-      body: JSON.stringify({ adminPassword: 'correct-password' }),
-    }), env);
-    const cookie = login.headers.get('Set-Cookie')!.split(';')[0];
-    const initialToken = (await data(login) as { subToken: string }).subToken;
+    const assertion = await accessAssertion();
+    const bootstrap = await worker.fetch(new Request('https://example.com/api/bootstrap', { headers: { 'Cf-Access-Jwt-Assertion': assertion } }), env);
+    const initialToken = (await data(bootstrap) as { settings: { subToken: string } }).settings.subToken;
 
     const created = await worker.fetch(new Request('https://example.com/api/file', {
       method: 'PUT',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         path: 'sing-sub/nodes/default.json',
         content: '{"outbounds":[]}',
@@ -248,7 +173,7 @@ describe('primary workspace auth routes', () => {
 
     const loaded = await worker.fetch(new Request(
       'https://example.com/api/file?path=sing-sub%2Fnodes%2Fdefault.json',
-      { headers: { Cookie: cookie } },
+      { headers: { 'Cf-Access-Jwt-Assertion': assertion } },
     ), env);
     await expect(data(loaded)).resolves.toMatchObject({
       content: expect.stringContaining('"outbounds"'),
@@ -257,7 +182,7 @@ describe('primary workspace auth routes', () => {
 
     const rotated = await worker.fetch(new Request('https://example.com/api/settings', {
       method: 'PUT',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         expectedRevision: createdData.revision,
         rotateSubscriptionToken: true,
@@ -269,12 +194,12 @@ describe('primary workspace auth routes', () => {
 
     const deleted = await worker.fetch(new Request(
       `https://example.com/api/file?path=sing-sub%2Fnodes%2Fdefault.json&expectedRevision=${encodeURIComponent(rotatedData.revision)}`,
-      { method: 'DELETE', headers: { Cookie: cookie } },
+      { method: 'DELETE', headers: { 'Cf-Access-Jwt-Assertion': assertion } },
     ), env);
     expect(deleted.status).toBe(200);
     const missing = await worker.fetch(new Request(
       'https://example.com/api/file?path=sing-sub%2Fnodes%2Fdefault.json',
-      { headers: { Cookie: cookie } },
+      { headers: { 'Cf-Access-Jwt-Assertion': assertion } },
     ), env);
     expect(missing.status).toBe(404);
   });
@@ -283,14 +208,10 @@ describe('primary workspace auth routes', () => {
     const bucket = new InMemoryR2Bucket();
     await new R2WorkspaceStore(bucket).create({ workspaceId: 'primary', snapshot: snapshot() });
     const env = environment(bucket);
-    const login = await handleLogin(new Request('https://example.com/api/login', {
-      method: 'POST',
-      body: JSON.stringify({ adminPassword: 'correct-password' }),
-    }), env);
-    const cookie = login.headers.get('Set-Cookie')!.split(';')[0];
+    const assertion = await accessAssertion();
     const invalid = await worker.fetch(new Request('https://example.com/api/file', {
       method: 'PUT',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         path: 'sing-sub/adapters/custom.json',
         content: JSON.stringify({ schemaVersion: 1, name: 'other', replacements: [] }),
@@ -301,7 +222,7 @@ describe('primary workspace auth routes', () => {
 
     const saved = await worker.fetch(new Request('https://example.com/api/file', {
       method: 'PUT',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         path: 'sing-sub/adapters/custom.json',
         content: JSON.stringify({
@@ -339,7 +260,7 @@ describe('primary workspace auth routes', () => {
         outbounds: [{ type: 'direct', tag: 'direct', note: 'Outbound note' }],
         log: { level: 'info' },
         route: {
-          rule_set: [{ tag: 'public-rules', url: 'https://example.com/rules/legacy-token/public-rules.srs' }],
+          rule_set: [{ tag: 'public-rules', url: 'https://rules.example.org/public-rules.srs' }],
         },
       },
     };
@@ -348,15 +269,14 @@ describe('primary workspace auth routes', () => {
     const cache = new InMemoryCacheApi();
     vi.stubGlobal('caches', { default: cache });
     await new CacheApiResponseCache(cache).put({
-      workspaceId: 'primary', revision: 'revision-1', resource: 'subscription-json', entityId: 'profile-v2-default',
+      workspaceId: 'primary', revision: 'revision-1', entityId: 'profile-v2-default',
     }, { body: new TextEncoder().encode('{"note":"stale contaminated config"}'), contentType: 'application/json' }, 300);
-    const login = await handleLogin(new Request('https://example.com/api/login', {
-      method: 'POST',
-      body: JSON.stringify({ adminPassword: 'correct-password' }),
-    }), env);
-    const loginData = await data(login) as { subToken: string };
-    const cookie = login.headers.get('Set-Cookie')!.split(';')[0];
-    const subscriptionUrl = `https://example.com/sub/${loginData.subToken}/default.json`;
+    const assertion = await accessAssertion();
+    const bootstrap = await worker.fetch(new Request('https://example.com/api/bootstrap', { headers: { 'Cf-Access-Jwt-Assertion': assertion } }), env);
+    const settings = (await data(bootstrap) as { settings: { subToken: string } }).settings;
+    const existingToken = 's2.S9eoNkl-jvvmRRPBGW0y3w';
+    expect(settings.subToken).toBe(existingToken);
+    const subscriptionUrl = `https://example.com/sub/${existingToken}/default.json`;
 
     const legacyTokenResponse = await worker.fetch(new Request(
       'https://example.com/sub/v1.legacy.payload/default.json',
@@ -373,17 +293,17 @@ describe('primary workspace auth routes', () => {
       headers: { 'User-Agent': 'sing-box/1.12' },
     }), env);
     const normalizedBody = await normalizedSubscription.text();
-    expect(normalizedBody).toContain('https://example.com/rules/public-rules.srs');
+    expect(normalizedBody).toContain('https://rules.example.org/public-rules.srs');
     expect(normalizedBody).not.toContain('legacy-token');
 
     const preview = await worker.fetch(new Request('https://example.com/api/preview/default.json', {
-      headers: { Cookie: cookie },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion },
     }), env);
     const previewData = await data(preview) as { content: string };
-    expect(previewData.content).toContain('https://example.com/rules/public-rules.srs');
+    expect(previewData.content).toContain('https://rules.example.org/public-rules.srs');
     expect(previewData.content).not.toContain('legacy-token');
     const draft = await worker.fetch(new Request('https://example.com/api/preview', {
-      method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify(configured.profiles[0]),
     }), env);
     expect(draft.status).toBe(200);
@@ -396,18 +316,18 @@ describe('primary workspace auth routes', () => {
       expect(config.log.level).toBe('info');
     }
     const source = await worker.fetch(new Request('https://example.com/api/file?path=sing-sub/templates/default.json', {
-      headers: { Cookie: cookie },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion },
     }), env);
     const separated = await data(source) as { content: string; metadata: { note: string } };
     expect(JSON.parse(separated.content)).not.toHaveProperty('note');
     expect(JSON.parse(separated.content)).not.toHaveProperty('_sing_sub');
     expect(separated.metadata.note).toBe('Windows GUI');
-    expect((await new R2WorkspaceStore(bucket).read('primary')).snapshot).toEqual(normalizeWorkspace(configured));
+    expect((await new R2WorkspaceStore(bucket).read('primary')).snapshot).toEqual(projectWorkspace(persistCurrentWorkspace(configured)));
 
 
     const updated = await worker.fetch(new Request('https://example.com/api/file', {
       method: 'PUT',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         path: 'sing-sub/templates/default.json',
         content: '{"log":{"level":"warn"}}',
@@ -423,7 +343,7 @@ describe('primary workspace auth routes', () => {
 
     const rotated = await worker.fetch(new Request('https://example.com/api/settings', {
       method: 'PUT',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         expectedRevision: updatedData.revision,
         rotateSubscriptionToken: true,
@@ -436,111 +356,18 @@ describe('primary workspace auth routes', () => {
     expect(invalidated.status).toBe(404);
   });
 
-  it('serves public SRS without exposing or depending on the private subscription token', async () => {
-    const bucket = new InMemoryR2Bucket();
-    const configured = snapshot();
-    const sourceHash = 'a'.repeat(64);
-    const artifact = new Uint8Array([0x53, 0x52, 0x53, 0x00]);
-    const descriptor = await new R2ArtifactStore(bucket).putSrs({
-      workspaceId: 'primary',
-      rulesetId: 'public-rules',
-      sourceHash,
-    }, artifact);
-    configured.builds['public-rules'] = {
-      jobId: 'job-public-rules',
-      rulesetId: 'public-rules',
-      sourceHash,
-      compilerVersion: 'sing-box-1.12.0',
-      status: 'ready',
-      activeArtifact: {
-        rulesetId: 'public-rules',
-        sourceHash,
-        contentHash: descriptor.contentHash,
-        size: descriptor.size,
-        createdAt: '2026-07-14T12:00:00.000Z',
-      },
-      updatedAt: '2026-07-14T12:00:00.000Z',
-    };
-    await new R2WorkspaceStore(bucket).create({ workspaceId: 'primary', snapshot: configured });
-    vi.stubGlobal('caches', { default: new InMemoryCacheApi() });
-    const baseEnv = environment(bucket);
-    const env = { ...baseEnv, SUBSCRIPTION_SIGNING_SECRET: 'invalid' };
-
-    const response = await worker.fetch(
-      new Request('https://example.com/rules/public-rules.srs'),
-      env,
-    );
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('public, max-age=300');
-    expect(response.headers.get('ETag')).toBe(`"${descriptor.contentHash}"`);
-    expect(new Uint8Array(await response.arrayBuffer())).toEqual(artifact);
-
-    const legacy = await worker.fetch(
-      new Request('https://example.com/rules/exposed-subscription-token/public-rules.srs'),
-      env,
-    );
-    expect(legacy.status).toBe(404);
-  });
-
-  it('always serves public source rulesets from the current R2 revision without editor metadata', async () => {
-    const bucket = new InMemoryR2Bucket();
-    const configured = snapshot();
-    configured.assets.rulesets['public-rules'] = {
-      path: 'sing-sub/rulesets/public-rules.json',
-      content: {
-        version: 2,
-        rules: [{ domain_suffix: ['example.com'] }],
-        _sing_sub: { note: 'editor-only', sources: [] },
-      },
-    };
-    await new R2WorkspaceStore(bucket).create({ workspaceId: 'primary', snapshot: configured });
-    vi.stubGlobal('caches', { default: new InMemoryCacheApi() });
-    const baseEnv = environment(bucket);
-    const env = { ...baseEnv, SUBSCRIPTION_SIGNING_SECRET: 'invalid' };
-
-    const response = await worker.fetch(
-      new Request('https://example.com/rules/public-rules.json'),
-      env,
-    );
-
-    expect(response.status).toBe(200);
+  it.each([
+    ['/rules/old.json', 'GET'],
+    ['/rules/old.srs', 'GET'],
+    ['/internal/srs-jobs/old/source', 'GET'],
+    ['/internal/srs-jobs/old/complete', 'PUT'],
+    ['/internal/srs-jobs/old/failed', 'POST'],
+    ['/api/srs-compiler', 'GET'],
+    ['/api/rulesets/old/build', 'POST'],
+  ])('returns 404 for the retired route %s (%s)', async (path, method) => {
+    const env = environment(new InMemoryR2Bucket());
+    const response = await worker.fetch(new Request('https://example.com' + path, { method }), env);
+    expect(response.status).toBe(404);
     expect(response.headers.get('Content-Type')).toContain('application/json');
-    expect(response.headers.get('Cache-Control')).toBe('public, max-age=300');
-    expect(response.headers.get('ETag')).toMatch(/^"[a-f0-9]{64}"$/);
-    await expect(response.json()).resolves.toEqual({
-      version: 2,
-      rules: [{ domain_suffix: ['example.com'] }],
-    });
-
-    const tokenized = await worker.fetch(
-      new Request('https://example.com/rules/private-subscription-token/public-rules.json'),
-      env,
-    );
-    expect(tokenized.status).toBe(404);
-
-    const unauthenticatedStatus = await worker.fetch(
-      new Request('https://example.com/api/rulesets/public-rules/build'),
-      baseEnv,
-    );
-    expect(unauthenticatedStatus.status).toBe(401);
-    const login = await handleLogin(new Request('https://example.com/api/login', {
-      method: 'POST',
-      body: JSON.stringify({ adminPassword: 'correct-password' }),
-    }), baseEnv);
-    const cookie = login.headers.get('Set-Cookie')!.split(';')[0];
-    const buildStatus = await worker.fetch(
-      new Request('https://example.com/api/rulesets/public-rules/build', { headers: { Cookie: cookie } }),
-      baseEnv,
-    );
-    expect(buildStatus.status).toBe(200);
-    await expect(data(buildStatus)).resolves.toMatchObject({
-      revision: 'revision-1',
-      rulesetId: 'public-rules',
-      status: 'none',
-      compilerAvailable: false,
-      formats: { source: true, binary: false },
-      build: null,
-    });
   });
 });

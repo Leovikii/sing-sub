@@ -239,7 +239,7 @@ describe('R2WorkspaceStore', () => {
       snapshot: {
         previousRevisionId: 'revision-2',
         settings: { repo: 'original' },
-        builds: { rules: { activeArtifact: { sourceHash: 'a'.repeat(64), size: 128 } } },
+        builds: {},
       },
     });
     await expect(store.readRevision('workspace-1', 'revision-1')).resolves.toMatchObject({

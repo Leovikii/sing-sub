@@ -64,7 +64,6 @@ export function deleteAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: D
       if (!snapshot.assets[target.kind][target.entityId]) throw new AssetNotFoundError(command.path);
       delete snapshot.assets[target.kind][target.entityId];
       delete snapshot.metadata!.entities[command.path];
-      if (target.kind === 'rulesets') delete snapshot.builds[target.entityId];
       return {
         ...snapshot,
         revisionId: command.revisionId,

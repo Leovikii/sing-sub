@@ -1,3 +1,4 @@
+import { accessAssertion, accessBindings, stubAccessKeys } from '../fakes/cloudflare-access';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AssetSnapshot, FileContent, SyncOperationResult, WorkspaceSnapshot } from '../../shared';
 import worker from '../../worker/index';
@@ -27,8 +28,7 @@ function snapshot(): WorkspaceSnapshot {
 function environment(bucket: InMemoryR2Bucket): Env {
   return {
     WORKSPACE_BUCKET: bucket,
-    ADMIN_PASSWORD: 'correct-password',
-    SESSION_SIGNING_SECRET: 'session-secret-with-at-least-32-bytes',
+    ...accessBindings,
     SUBSCRIPTION_SIGNING_SECRET: 'subscription-secret-with-at-least-32-bytes',
   } as unknown as Env;
 }
@@ -163,13 +163,11 @@ describe('GitHub sync routes', () => {
     await store.create({ workspaceId: 'primary', snapshot: source });
     const env = environment(bucket);
     const github = new StatefulGitHub();
-    vi.stubGlobal('fetch', github.fetch);
+    stubAccessKeys(github.fetch);
     await new R2PrivateMetadataStore(bucket).create({ schemaVersion: 1, workspaceId: 'primary', updatedAt,
       github: { owner: 'owner', repo: 'private-data', pat: 'test', defaultBranch: 'main' } });
-    const login = await worker.fetch(new Request('https://example.com/api/login', {
-      method: 'POST', body: JSON.stringify({ adminPassword: 'correct-password' }),
-    }), env);
-    const headers = { Cookie: login.headers.get('Set-Cookie')!.split(';')[0], 'Content-Type': 'application/json' };
+    const assertion = await accessAssertion();
+    const headers = { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' };
     const pushed = await worker.fetch(new Request('https://example.com/api/github-sync/push', {
       method: 'POST', headers, body: JSON.stringify({ expectedRevision: 'revision-1', resolution: 'overwrite' }),
     }), env);
@@ -209,19 +207,16 @@ describe('GitHub sync routes', () => {
     await store.create({ workspaceId: 'primary', snapshot: snapshot() });
     const env = environment(bucket);
     const github = new StatefulGitHub();
-    vi.stubGlobal('fetch', github.fetch);
+    stubAccessKeys(github.fetch);
 
     const unauthenticated = await worker.fetch(new Request('https://example.com/api/github-sync'), env);
     expect(unauthenticated.status).toBe(401);
 
-    const login = await worker.fetch(new Request('https://example.com/api/login', {
-      method: 'POST', body: JSON.stringify({ adminPassword: 'correct-password' }),
-    }), env);
-    const cookie = login.headers.get('Set-Cookie')!.split(';')[0];
+    const assertion = await accessAssertion();
 
     const connected = await worker.fetch(new Request('https://example.com/api/github-sync/connection', {
       method: 'PUT',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({ owner: 'owner', repo: 'private-data', pat: 'fine-grained-token' }),
     }), env);
     expect(connected.status).toBe(200);
@@ -230,7 +225,7 @@ describe('GitHub sync routes', () => {
     });
 
     const initialStatus = await worker.fetch(new Request('https://example.com/api/github-sync', {
-      headers: { Cookie: cookie },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion },
     }), env);
     await expect(data(initialStatus)).resolves.toMatchObject({
       status: 'never', sameContent: false, canPush: false, canPull: false, requiresResolution: true,
@@ -238,7 +233,7 @@ describe('GitHub sync routes', () => {
 
     const blocked = await worker.fetch(new Request('https://example.com/api/github-sync/push', {
       method: 'POST',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({ expectedRevision: 'revision-1', resolution: 'safe' }),
     }), env);
     expect(blocked.status).toBe(409);
@@ -246,7 +241,7 @@ describe('GitHub sync routes', () => {
 
     const pushed = await worker.fetch(new Request('https://example.com/api/github-sync/push', {
       method: 'POST',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({ expectedRevision: 'revision-1', resolution: 'overwrite' }),
     }), env);
     expect(pushed.status).toBe(200);
@@ -257,13 +252,13 @@ describe('GitHub sync routes', () => {
 
     github.editProfile('remote');
     const remoteAhead = await worker.fetch(new Request('https://example.com/api/github-sync', {
-      headers: { Cookie: cookie },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion },
     }), env);
     await expect(data(remoteAhead)).resolves.toMatchObject({ status: 'remote-ahead', canPull: true });
 
     const pulled = await worker.fetch(new Request('https://example.com/api/github-sync/pull', {
       method: 'POST',
-      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({ expectedRevision: pushedData.revision, resolution: 'safe' }),
     }), env);
     expect(pulled.status).toBe(200);
@@ -274,11 +269,11 @@ describe('GitHub sync routes', () => {
 
     const requestCount = github.requests.length;
     const disconnected = await worker.fetch(new Request('https://example.com/api/github-sync/connection', {
-      method: 'DELETE', headers: { Cookie: cookie },
+      method: 'DELETE', headers: { 'Cf-Access-Jwt-Assertion': assertion },
     }), env);
     await expect(data(disconnected)).resolves.toMatchObject({ connected: false });
     const disconnectedStatus = await worker.fetch(new Request('https://example.com/api/github-sync', {
-      headers: { Cookie: cookie },
+      headers: { 'Cf-Access-Jwt-Assertion': assertion },
     }), env);
     await expect(data(disconnectedStatus)).resolves.toMatchObject({
       connected: false, status: 'never', canPush: false, canPull: false,

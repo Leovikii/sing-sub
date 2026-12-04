@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import classes from '../../components/SectionTabs.module.css';
 
-const sections = ['nodes', 'templates', 'rulesets'] as const;
+const sections = ['nodes', 'templates'] as const;
 
 export function ResourcesLayout() {
   const { t } = useTranslation();

@@ -32,10 +32,9 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { modals } from '@mantine/modals';
-import { NavLink as RouterNavLink, useLocation, useNavigate, useOutlet } from 'react-router-dom';
+import { NavLink as RouterNavLink, useLocation, useOutlet } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { clearApplicationSession } from '../session';
-import { useSessionStore } from '../../stores/session';
 
 const navigation = [
   { to: '/profiles', label: 'nav.profiles', icon: UserRound },
@@ -77,12 +76,10 @@ export function AppShell() {
   const mobile = useMediaQuery('(max-width: 47.99em)');
   const location = useLocation();
   const outlet = useOutlet();
-  const navigate = useNavigate();
   const { t, i18n } = useTranslation();
   const { setColorScheme } = useMantineColorScheme();
   const computedColorScheme = useComputedColorScheme('light');
   const dark = computedColorScheme === 'dark';
-  const logout = useSessionStore((state) => state.logout);
 
   const toggleLanguage = () => {
     void i18n.changeLanguage(i18n.language === 'zh-CN' ? 'en-US' : 'zh-CN');
@@ -94,10 +91,9 @@ export function AppShell() {
     labels: { confirm: t('nav.logout'), cancel: t('common.cancel') },
     confirmProps: { color: 'red' },
     centered: true,
-    onConfirm: async () => {
-      await logout();
+    onConfirm: () => {
       clearApplicationSession();
-      navigate('/connect', { replace: true });
+      window.location.assign('/cdn-cgi/access/logout');
     },
   }); };
 

@@ -1,14 +1,14 @@
 import {
-  ActionIcon, Badge, Button, Center, Code, CopyButton, EmptyState, Group, Loader,
+  ActionIcon, Button, Center, Code, EmptyState, Group, Loader,
   Menu, Modal, ScrollArea, SegmentedControl, Stack, Text, Tooltip,
 } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
-import { Boxes, Check, Link2, MoreHorizontal, Pencil, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { Boxes, MoreHorizontal, Pencil, Plus, Save, Trash2 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { EntityMetadata, AssetSummary, RulesetBuildStatusResult, StateData } from '../../../shared';
+import type { EntityMetadata, AssetSummary, StateData } from '../../../shared';
 import { api } from '../../../src/api/endpoints';
 import { ApiClientError } from '../../../src/api/client';
 import { useSessionStore } from '../../stores/session';
@@ -17,22 +17,21 @@ import { LegacyOrderImport } from '../../components/LegacyOrderImport';
 import { EntityEditorHeader } from '../../components/EntityEditorChrome';
 import { useAssetsStore } from '../../stores/assets';
 import { useWorkspaceStore } from '../../stores/workspace';
-import { RulesetEditor } from './RulesetEditor';
 import { ResourceTime } from './ResourceTime';
 import { useResourceClock } from './use-resource-clock';
 
 const CodeEditor = lazy(() => import('../../components/CodeEditor/CodeEditor'));
 
-export type ResourceType = 'node' | 'template' | 'ruleset';
+export type ResourceType = 'node' | 'template';
 
-const directoryByType: Record<ResourceType, 'nodes' | 'templates' | 'rulesets'> = {
-  node: 'nodes', template: 'templates', ruleset: 'rulesets',
+const directoryByType: Record<ResourceType, 'nodes' | 'templates'> = {
+  node: 'nodes', template: 'templates',
 };
 const titleKeyByType: Record<ResourceType, string> = {
-  node: 'nav.nodes', template: 'nav.templates', ruleset: 'nav.rulesets',
+  node: 'nav.nodes', template: 'nav.templates',
 };
 const emptyKeyByType: Record<ResourceType, string> = {
-  node: 'assets.nodesEmpty', template: 'assets.templatesEmpty', ruleset: 'assets.rulesetsEmpty',
+  node: 'assets.nodesEmpty', template: 'assets.templatesEmpty',
 };
 
 interface EditorState {
@@ -45,16 +44,13 @@ interface EditorState {
   sha: string | null;
   mode: 'edit' | 'preview';
   metadata?: EntityMetadata;
-  structuredValid: boolean;
-  structuredDirty: boolean;
 }
 
 function basename(path: string) {
   return (path.split('/').pop() ?? path).replace(/\.json$/, '');
 }
 
-function initialContent(type: ResourceType) {
-  if (type === 'ruleset') return '{\n  "version": 2,\n  "rules": []\n}';
+function initialContent() {
   return '{\n  "inbounds": [],\n  "outbounds": []\n}';
 }
 
@@ -72,8 +68,6 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
   const replaceWorkspace = useWorkspaceStore((state) => state.replace);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [saving, setSaving] = useState(false);
-  const [builds, setBuilds] = useState<Record<string, RulesetBuildStatusResult>>({});
-  const [retryingRuleset, setRetryingRuleset] = useState('');
   const files = assets[directoryByType[type]];
   const userLogin = useSessionStore(state => state.settings?.userLogin ?? '');
   const paths = files.map(file => file.path);
@@ -109,27 +103,13 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     if (!loaded) void refresh();
   }, [loaded, refresh]);
 
-  useEffect(() => {
-    if (type !== 'ruleset') return;
-    let active = true;
-    const load = async () => {
-      const entries = await Promise.all(files.map(async (file) => {
-        const id = basename(file.path);
-        try { return [id, await api.getRulesetBuild(id)] as const; } catch { return null; }
-      }));
-      if (active) setBuilds(Object.fromEntries(entries.filter((entry) => entry !== null)));
-    };
-    void load();
-    return () => { active = false; };
-  }, [files, type]);
-
   const openFile = async (file: AssetSummary, mode: 'edit' | 'preview' = 'edit') => {
-    setEditor({ file, name: basename(file.path), note: file.note, content: '', originalContent: '', originalNote: file.note, sha: null, mode, structuredValid: true, structuredDirty: false });
+    setEditor({ file, name: basename(file.path), note: file.note, content: '', originalContent: '', originalNote: file.note, sha: null, mode });
     try {
       const data = await api.getFile(file.path);
       const note = data.metadata?.note ?? file.note;
       setEditor((current) => current?.file.path === file.path ? {
-        ...current, metadata: data.metadata, content: data.content, originalContent: data.content, note, originalNote: note, sha: data.sha, structuredValid: true, structuredDirty: false,
+        ...current, metadata: data.metadata, content: data.content, originalContent: data.content, note, originalNote: note, sha: data.sha,
       } : current);
     } catch (error) {
       setEditor(null);
@@ -139,21 +119,20 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
   };
 
   const createFile = () => {
-    const content = initialContent(type);
+    const content = initialContent();
     setEditor({
       file: { path: `sing-sub/${directoryByType[type]}/untitled.json`, note: '', isNew: true },
-      metadata: type === 'ruleset' ? { editor: { ruleset: { manual: {}, sources: [] } } } : {},
-      name: '', note: '', content, originalContent: content, originalNote: '', sha: null, mode: 'edit', structuredValid: true, structuredDirty: false,
+      name: '', note: '', content, originalContent: content, originalNote: '', sha: null, mode: 'edit',
     });
   };
 
   const dirty = Boolean(editor && (
-    editor.content !== editor.originalContent || editor.structuredDirty || editor.note !== editor.originalNote
+    editor.content !== editor.originalContent || editor.note !== editor.originalNote
     || (editor.file.isNew ? editor.name !== '' : editor.name !== basename(editor.file.path))
   ));
   const valid = useMemo(() => {
     if (!editor || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(editor.name)) return false;
-    try { JSON.parse(editor.content); return editor.structuredValid; } catch { return false; }
+    try { JSON.parse(editor.content); return true; } catch { return false; }
   }, [editor]);
 
   const closeEditor = () => setEditor(null);
@@ -234,25 +213,6 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     },
   });
 
-  const retryBuild = async (file: AssetSummary) => {
-    const id = basename(file.path);
-    setRetryingRuleset(id);
-    try {
-      await api.retryRulesetBuild(id);
-      const build = await api.getRulesetBuild(id);
-      setBuilds((current) => ({ ...current, [id]: build }));
-    } catch {
-      notifications.show({ color: 'red', message: t('rulesets.retryBuild') });
-    } finally {
-      setRetryingRuleset('');
-    }
-  };
-
-  const buildLabel = (file: AssetSummary) => {
-    const status = builds[basename(file.path)]?.status ?? 'none';
-    return status === 'none' ? t('rulesets.jsonOnly') : t(`rulesets.${status}`);
-  };
-
   return (
     <>
       <EntityList items={paths} onSave={saveOrder}
@@ -271,41 +231,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                 <Menu.Dropdown><Menu.Item color="red" leftSection={<Trash2 size={16} />} onClick={() => remove(file)}>{t('assets.removeFile')}</Menu.Item></Menu.Dropdown>
               </Menu>
             </>}
-            footer={<Group justify="space-between" gap="xs">
-              <ResourceTime value={file.updatedAt} now={now} compact />
-                {type === 'ruleset' && (() => {
-                  const id = basename(file.path);
-                  const build = builds[id];
-                  const format = build?.formats.binary ? 'srs' : 'json';
-                  const copyLabel = t(format === 'srs' ? 'assets.copySrs' : 'assets.copyJson');
-                  return (
-                    <Group gap="xs" wrap="wrap">
-                      <Badge color={build?.status === 'failed' ? 'red' : build?.formats.binary ? 'teal' : 'gray'} variant="light">
-                        {buildLabel(file)}
-                      </Badge>
-                      <Group gap="xs" pos="relative" style={{ zIndex: 2 }}>
-                        <CopyButton value={`${window.location.origin}/rules/${encodeURIComponent(id)}.${format}`} timeout={1800}>
-                          {({ copied, copy }) => (
-                            <Button
-                              h={44} variant="light" color={copied ? 'teal' : undefined}
-                              aria-label={copied ? t('common.copied') : copyLabel}
-                              leftSection={copied ? <Check size={15} /> : <Link2 size={15} />} onClick={copy}
-                            >{format.toUpperCase()}</Button>
-                          )}
-                        </CopyButton>
-                        {build?.status === 'failed' && (
-                          <Tooltip label={t('rulesets.retryBuild')}>
-                            <ActionIcon
-                              size={44} color="red" variant="light" aria-label={t('rulesets.retryBuild')}
-                              loading={retryingRuleset === id} onClick={() => void retryBuild(file)}
-                            ><RotateCcw size={16} /></ActionIcon>
-                          </Tooltip>
-                        )}
-                      </Group>
-                    </Group>
-                  );
-                })()}
-            </Group>} />;
+            footer={<ResourceTime value={file.updatedAt} now={now} compact />} />;
         }}
       </EntityList>
 
@@ -342,18 +268,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                     onChange={(mode) => setEditor({ ...editor, mode: mode as 'edit' | 'preview' })}
                     data={[{ value: 'edit', label: t('common.edit') }, { value: 'preview', label: t('common.preview') }]}
                   />
-                  {editor.mode === 'edit' && type === 'ruleset' ? (
-                    editor.content ? (
-                      <ScrollArea h="52dvh" type="auto">
-                        <RulesetEditor
-                          now={now}
-                          key={`${editor.file.path}-${editor.sha ?? 'new'}`} value={editor.content} metadata={editor.metadata?.editor}
-                          onChange={(content, metadata) => setEditor((current) => current ? { ...current, content, metadata: { ...current.metadata, editor: metadata }, structuredDirty: true } : current)}
-                          onValidityChange={(structuredValid) => setEditor((current) => current ? { ...current, structuredValid, structuredDirty: true } : current)}
-                        />
-                      </ScrollArea>
-                    ) : <Center h="52dvh"><Loader /></Center>
-                  ) : editor.mode === 'edit' ? (
+                  {editor.mode === 'edit' ? (
                     <Suspense fallback={<Center h="52dvh" role="status" aria-label={t('common.loading')}><Loader /></Center>}>
                       <CodeEditor
                         ariaLabel={t('assets.jsonEditor')} value={editor.content}

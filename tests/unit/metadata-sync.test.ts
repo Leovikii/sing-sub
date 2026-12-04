@@ -75,24 +75,20 @@ describe('metadata sync format', () => {
     expect(imported.serializedHash).not.toBe(tree.serializedHash);
     expect((await exportSyncBusinessFiles(imported)).serializedHash).toBe(imported.serializedHash);
   });
-  it('preserves repository metadata and times when a body is edited independently', async () => {
+  it('omits retired rule bodies and records while importing a 3.1 tree', async () => {
     const source = normalizeWorkspace(legacySnapshot());
-    source.assets.rulesets.ad = { path: 'sing-sub/rulesets/ad.json', content: { version: 2, rules: [{ domain: ['before.com'] }] } };
-    source.metadata!.entities['sing-sub/rulesets/ad.json'] = { note: 'ad', order: 0, updatedAt: '2026-10-15T00:00:00.000Z', editor: { ruleset: { manual: { domain: ['before.com'] }, sources: [] } } };
-    const tree = await exportSyncBusinessFiles(source);
-    const originalMetadata = JSON.parse(tree.files.find(file => file.path === SYNC_METADATA_PATH)!.content);
-    tree.files.find(file => file.path === 'sing-sub/rulesets/ad.json')!.content = '{"version":2,"rules":[{"domain":["after.com"]}]}';
+    const path = 'sing-sub/rulesets/ad.json';
+    source.assets.rulesets.ad = { path, content: { version: 2, rules: [] } };
+    source.metadata!.entities[path] = { note: 'Old rules', order: 0 };
+    const tree = await exportSyncBusinessFiles(source, 3);
     const imported = await importSyncTree(tree.files);
-    const metadata = imported.metadata.entities['sing-sub/rulesets/ad.json'];
-    expect(metadata.note).toBe('ad'); expect(metadata.order).toBe(0);
-    expect(metadata.updatedAt).toBe('2026-10-15T00:00:00.000Z');
-    expect(metadata.editor?.ruleset?.needsReview).toBeUndefined();
-    expect(imported.assets.rulesets.ad.content).toEqual({ version: 2, rules: [{ domain: ['after.com'] }] });
-    const roundTrip = await exportSyncBusinessFiles(imported);
-    expect(imported.contentHash).toBe(roundTrip.contentHash);
-    expect(imported.serializedHash).toBe(roundTrip.serializedHash);
-    expect(JSON.parse(roundTrip.files.find(file => file.path === SYNC_METADATA_PATH)!.content)).toEqual(originalMetadata);
-    expect(imported.warnings).toEqual([]);
+    expect(imported.assets.rulesets).toEqual({});
+    expect(imported.metadata.entities[path]).toBeUndefined();
+    expect(imported.files.some(file => file.path === path)).toBe(false);
+    expect(imported.needsFormatUpgrade).toBe(true);
+    expect(imported.contentHash).toBe((await exportSyncBusinessFiles(imported)).contentHash);
+    expect(imported.serializedHash).toBe((await exportSyncBusinessFiles(imported)).serializedHash);
+    expect(imported.metadata.entities['sing-sub/templates/base.json'].note).toBe(source.metadata!.entities['sing-sub/templates/base.json'].note);
   });
   it('keeps template display metadata and known profile/asset times through persisted pull and repeated IDE edits', async () => {
     const source = normalizeWorkspace(legacySnapshot());
@@ -150,7 +146,7 @@ describe('metadata sync format', () => {
     const store = new InMemoryWorkspaceStore('primary', sanitized);
     await store.publish({ workspaceId: 'primary', expectedRevision: 'r1', snapshot: {
       ...sanitized, revisionId: 'r2', previousRevisionId: 'r1', sync: {
-        status: 'local-ahead', baseRepository: 'owner/repo', baseFormatVersion: 3,
+        status: 'local-ahead', baseRepository: 'owner/repo', baseFormatVersion: 4,
         baseWorkspaceRevision: 'r1', baseRemoteRevision: 'c1', baseContentHash: remote.contentHash,
         baseWorkspaceContentHash: localBase.contentHash,
       },
@@ -170,12 +166,10 @@ describe('metadata sync format', () => {
     expect(imported.metadata.entities['sing-sub/templates/base.json']).toBeUndefined();
     expect(imported.warnings[0]).toContain('orphan');
   });
-  it('keeps unassociated annotations with a warning and rejects private source URLs', async () => {
+  it('keeps unassociated annotations with a warning', async () => {
     const tree = await exported();
     tree.files.find(file => file.path === 'sing-sub/templates/base.json')!.content = '{"outbounds":[]}';
     expect((await importSyncTree(tree.files)).warnings.some(message => message.includes('annotation outbound/proxy'))).toBe(true);
-    editMetadata(tree.files, document => { document.entities['sing-sub/rulesets/ad.json'] = { contentHash: 'a'.repeat(64), editor: { ruleset: { manual: {}, sources: [{ url: 'https://127.0.0.1/rules.json', intervalHours: 0 }] } } }; });
-    await expect(importSyncTree(tree.files)).rejects.toMatchObject({ code: 'INVALID_SCHEMA', path: 'sing-sub/rulesets/ad.json' });
   });
   it('rejects duplicate escaped JSON keys and case-colliding metadata identities', async () => {
     expect(() => parseStrictJson('{"a":1,"a":2}')).toThrow('Duplicate');
@@ -185,7 +179,7 @@ describe('metadata sync format', () => {
     editMetadata(tree.files, document => { document.entities['sing-sub/templates/Base.json'] = document.entities['sing-sub/templates/base.json']; });
     await expect(importSyncTree(tree.files)).rejects.toMatchObject({ code: 'INVALID_SCHEMA' });
   });
-  it('verifies an old base with the v2 projection and upgrades it without resetting B/L/G', async () => {
+  it('requires explicit synchronization to replace an old base', async () => {
     const source = legacySnapshot();
     const old = await exportSyncBusinessFiles(source, 2);
     const store = new InMemoryWorkspaceStore('primary', source);
@@ -195,9 +189,11 @@ describe('metadata sync format', () => {
     let files = old.files;
     const gateway: SyncGateway = { download: async () => ({ remoteRevision: 'c1', files }), push: async command => { files = command.files.filter(file => !file.path.endsWith('/manifest.json')); return { remoteRevision: 'c2' }; } };
     const dependencies = { workspaceStore: store, gateway, connection: { owner: 'owner', repo: 'repo', pat: 'secret', defaultBranch: 'main' } };
-    expect(await getWorkspaceSyncStatus(dependencies, 'primary')).toMatchObject({ status: 'local-ahead', canPush: true });
-    await pushWorkspaceToGithub(dependencies, { workspaceId: 'primary', expectedRevision: 'r2', overwrite: false });
-    expect((await store.read('primary')).snapshot.sync.baseFormatVersion).toBe(3);
+    expect(await getWorkspaceSyncStatus(dependencies, 'primary')).toMatchObject({ status: 'never', canPush: false, canPull: false, requiresResolution: true });
+    const command = { workspaceId: 'primary', expectedRevision: 'r2', overwrite: false };
+    await expect(pushWorkspaceToGithub(dependencies, command)).rejects.toThrow('explicit overwrite');
+    await pushWorkspaceToGithub(dependencies, { ...command, overwrite: true });
+    expect((await store.read('primary')).snapshot.sync.baseFormatVersion).toBe(4);
     expect(await getWorkspaceSyncStatus(dependencies, 'primary')).toMatchObject({ status: 'synced' });
   });
 });

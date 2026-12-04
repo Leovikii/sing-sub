@@ -9,7 +9,8 @@ export async function handlePutMetadata(request: Request, env: Env): Promise<Res
   const auth = await requirePrimaryWorkspaceAuth(request, env);
   if (auth instanceof Response) return auth;
   const parsed = metadataCommandSchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) return errorResponse('Invalid metadata command', 400, 'VALIDATION_FAILED');
+  if (!parsed.success || (parsed.data.operation === 'order' && parsed.data.kind === 'rulesets') ||
+      (parsed.data.operation !== 'order' && parsed.data.path.startsWith('sing-sub/rulesets/'))) return errorResponse('Invalid metadata command', 400, 'VALIDATION_FAILED');
   try {
     const result = await saveMetadata(createPrimaryWorkspaceServices(env).workspaceStore, {
       ...parsed.data, workspaceId: auth.workspaceId, revisionId: crypto.randomUUID(), createdAt: new Date().toISOString(),

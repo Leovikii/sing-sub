@@ -1,25 +1,15 @@
 import type {
   AuthTokenService,
-  SessionTokenClaims,
   SubscriptionTokenClaims,
 } from '../../application/ports/auth-token-service';
-import { canonicalJson } from '../../domain/revisions/canonical-json';
 
-const TOKEN_VERSION = 'v1';
 const SUBSCRIPTION_TOKEN_VERSION = 's2';
 const SUBSCRIPTION_TOKEN_TAG_BYTES = 16;
 const SUBSCRIPTION_TOKEN_PATTERN = /^s2\.([a-zA-Z0-9_-]{22})$/;
 const SUBSCRIPTION_TOKEN_DOMAIN = 'sing-sub:subscription-token:v2';
 const MINIMUM_SECRET_BYTES = 32;
-const MAX_TOKEN_LENGTH = 4096;
 const SAFE_WORKSPACE_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const encoder = new TextEncoder();
-const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
-
-export interface AuthTokenSecrets {
-  session: string;
-  subscription: string;
-}
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -53,15 +43,6 @@ function isExactObject(value: unknown, keys: string[]): value is Record<string, 
   return actual.length === keys.length && actual.every((key, index) => key === [...keys].sort()[index]);
 }
 
-function parseSessionClaims(value: unknown): SessionTokenClaims | null {
-  if (!isExactObject(value, ['authVersion', 'expiresAt', 'workspaceId'])) return null;
-  const { workspaceId, authVersion, expiresAt } = value;
-  if (typeof workspaceId !== 'string' || !SAFE_WORKSPACE_ID.test(workspaceId) ||
-      !Number.isSafeInteger(authVersion) || (authVersion as number) < 0 ||
-      !Number.isSafeInteger(expiresAt) || (expiresAt as number) <= 0) return null;
-  return { workspaceId, authVersion: authVersion as number, expiresAt: expiresAt as number };
-}
-
 function parseSubscriptionClaims(value: unknown): SubscriptionTokenClaims | null {
   if (!isExactObject(value, ['purpose', 'tokenVersion', 'workspaceId'])) return null;
   const { workspaceId, tokenVersion, purpose } = value;
@@ -72,29 +53,13 @@ function parseSubscriptionClaims(value: unknown): SubscriptionTokenClaims | null
 }
 
 export class WebCryptoAuthTokenService implements AuthTokenService {
-  private readonly sessionKey: Promise<CryptoKey>;
   private readonly subscriptionKey: Promise<CryptoKey>;
 
-  constructor(
-    secrets: AuthTokenSecrets,
-    private readonly now: () => number = () => Math.floor(Date.now() / 1000),
-  ) {
-    this.sessionKey = this.importSecret(this.validateSecret(secrets.session, 'session'));
-    this.subscriptionKey = this.importSecret(this.validateSecret(secrets.subscription, 'subscription'));
+  constructor(secret: string) {
+    const bytes = encoder.encode(secret);
+    if (bytes.byteLength < MINIMUM_SECRET_BYTES) throw new Error('Subscription HMAC secret must contain at least 32 bytes');
+    this.subscriptionKey = crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   }
-
-  issueSession(claims: SessionTokenClaims): Promise<string> {
-    const parsed = parseSessionClaims(claims);
-    if (!parsed || parsed.expiresAt <= this.now()) throw new Error('Invalid session token claims');
-    return this.sign(parsed, this.sessionKey);
-  }
-
-  async verifySession(token: string, expectedAuthVersion: number): Promise<SessionTokenClaims | null> {
-    const claims = parseSessionClaims(await this.verify(token, this.sessionKey));
-    if (!claims || claims.expiresAt <= this.now() || claims.authVersion !== expectedAuthVersion) return null;
-    return claims;
-  }
-
   issueSubscription(claims: SubscriptionTokenClaims): Promise<string> {
     const parsed = parseSubscriptionClaims(claims);
     if (!parsed) throw new Error('Invalid subscription token claims');
@@ -114,23 +79,6 @@ export class WebCryptoAuthTokenService implements AuthTokenService {
     return equalBytes(actual, expectedToken) ? claims : null;
   }
 
-  private validateSecret(secret: string, label: string): Uint8Array {
-    const bytes = encoder.encode(secret);
-    if (bytes.byteLength < MINIMUM_SECRET_BYTES) throw new Error(`${label} HMAC secret must contain at least 32 bytes`);
-    return bytes;
-  }
-
-  private importSecret(bytes: Uint8Array): Promise<CryptoKey> {
-    return crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
-  }
-
-  private async sign(claims: SessionTokenClaims | SubscriptionTokenClaims, keyPromise: Promise<CryptoKey>): Promise<string> {
-    const payload = toBase64Url(encoder.encode(canonicalJson(claims)));
-    const message = `${TOKEN_VERSION}.${payload}`;
-    const signature = await crypto.subtle.sign('HMAC', await keyPromise, encoder.encode(message));
-    return `${message}.${toBase64Url(new Uint8Array(signature))}`;
-  }
-
   private async issueShortSubscriptionToken(claims: SubscriptionTokenClaims): Promise<string> {
     return `${SUBSCRIPTION_TOKEN_VERSION}.${toBase64Url(await this.subscriptionTag(claims))}`;
   }
@@ -148,27 +96,5 @@ export class WebCryptoAuthTokenService implements AuthTokenService {
       encoder.encode(message),
     );
     return new Uint8Array(signature).slice(0, SUBSCRIPTION_TOKEN_TAG_BYTES);
-  }
-
-  private async verify(token: string, keyPromise: Promise<CryptoKey>): Promise<unknown | null> {
-    if (!token || token.length > MAX_TOKEN_LENGTH) return null;
-    const parts = token.split('.');
-    if (parts.length !== 3 || parts[0] !== TOKEN_VERSION) return null;
-    const payload = fromBase64Url(parts[1]);
-    const signature = fromBase64Url(parts[2]);
-    if (!payload || !signature) return null;
-
-    const valid = await crypto.subtle.verify(
-      'HMAC',
-      await keyPromise,
-      signature,
-      encoder.encode(`${parts[0]}.${parts[1]}`),
-    );
-    if (!valid) return null;
-    try {
-      return JSON.parse(decoder.decode(payload));
-    } catch {
-      return null;
-    }
   }
 }

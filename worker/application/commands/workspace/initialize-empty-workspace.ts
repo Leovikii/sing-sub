@@ -1,5 +1,5 @@
 import {
-  persistedWorkspaceSnapshotSchema,
+  currentWorkspaceSnapshotSchema,
   type WorkspaceSnapshot,
 } from '../../../../shared';
 import type { WorkspaceStore } from '../../ports/workspace-store';
@@ -15,8 +15,8 @@ export function initializeEmptyWorkspace(
   store: WorkspaceStore<WorkspaceSnapshot>,
   command: InitializeEmptyWorkspaceCommand,
 ) {
-  const snapshot = persistedWorkspaceSnapshotSchema.parse({
-    schemaVersion: 4,
+  const snapshot = currentWorkspaceSnapshotSchema.parse({
+    schemaVersion: 5,
     workspaceId: command.workspaceId,
     revisionId: command.revisionId,
     previousRevisionId: null,
@@ -24,16 +24,13 @@ export function initializeEmptyWorkspace(
     settings: {
       userLogin: 'Administrator',
       userAvatar: '',
-      authVersion: 1,
       tokenVersion: 1,
     },
     profiles: [],
     assets: {
       nodes: {},
       templates: {},
-      rulesets: {},
     },
-    builds: {},
     metadata: { schemaVersion: 1, entities: {} },
     sync: { status: 'never' },
   });

@@ -2,7 +2,6 @@ import {
   privateCredentialsSchema,
   type GithubSyncConnectionRequest,
   type GithubSyncConnectionResult,
-  type PrivateCredentials,
 } from '../../../shared';
 import { WorkspaceConflictError } from '../errors/workspace-conflict';
 import type { PrivateMetadataStore } from '../ports/private-metadata-store';
@@ -20,15 +19,6 @@ function publicConnection(
     defaultBranch: connection.defaultBranch,
     updatedAt,
   } : { connected: false, updatedAt };
-}
-
-function sameRepository(
-  current: PrivateCredentials['github'],
-  next: SyncRepositoryConnection,
-): boolean {
-  return Boolean(current && current.owner.toLowerCase() === next.owner.toLowerCase() &&
-    current.repo.toLowerCase() === next.repo.toLowerCase() &&
-    current.defaultBranch === next.defaultBranch);
 }
 
 export async function readGithubSyncConnection(
@@ -53,23 +43,10 @@ export async function connectGithubSync(
   for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
     const current = await store.read(workspaceId);
     const updatedAt = new Date().toISOString();
-    const preserveCompiler = sameRepository(current?.credentials.github, connection);
     const next = privateCredentialsSchema.parse({
       schemaVersion: 1,
       workspaceId,
       github: connection,
-      ...(preserveCompiler && current?.credentials.srsCompiler
-        ? { srsCompiler: current.credentials.srsCompiler }
-        : current?.credentials.srsCompiler
-          ? {
-              srsCompiler: {
-                enabled: false,
-                status: 'disabled',
-                workflowVersion: 1,
-                updatedAt,
-              },
-            }
-          : {}),
       updatedAt,
     });
     try {
@@ -92,16 +69,8 @@ export async function disconnectGithubSync(
     if (!current) return { connected: false };
     const updatedAt = new Date().toISOString();
     const next = privateCredentialsSchema.parse({
-      ...current.credentials,
-      github: undefined,
-      ...(current.credentials.srsCompiler ? {
-        srsCompiler: {
-          enabled: false,
-          status: 'disabled',
-          workflowVersion: 1,
-          updatedAt,
-        },
-      } : {}),
+      schemaVersion: 1,
+      workspaceId,
       updatedAt,
     });
     try {

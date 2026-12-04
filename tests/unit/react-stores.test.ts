@@ -20,14 +20,12 @@ describe('React application stores', () => {
       },
       state: { profiles: [] },
       revision: 'revision-1',
-      setupRequired: false,
     });
 
-    await bootstrapApplication(true);
+    await bootstrapApplication();
 
     expect(useSessionStore.getState()).toMatchObject({
       initializationStatus: 'ready',
-      setupRequired: false,
       settings: { userLogin: 'admin' },
     });
     expect(useWorkspaceStore.getState()).toMatchObject({
@@ -39,7 +37,7 @@ describe('React application stores', () => {
 
   it('clears all cross-page state on logout or unauthorized responses', () => {
     useWorkspaceStore.getState().replace({ profiles: [] }, 'revision-2');
-    useAssetsStore.getState().replace({ nodes: [], templates: [], rulesets: [] });
+    useAssetsStore.getState().replace({ nodes: [], templates: [] });
 
     clearApplicationSession();
 
