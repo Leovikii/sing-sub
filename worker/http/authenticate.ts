@@ -2,8 +2,9 @@ import type { WorkspaceSnapshot } from '../../shared';
 import type { WorkspaceRead } from '../application/ports/workspace-store';
 import { createPrimaryWorkspaceStore } from '../composition/primary-workspace-services';
 import { PRIMARY_WORKSPACE_ID } from '../domain/workspace/primary-workspace';
-import { verifyCloudflareAccess } from '../infrastructure/security/cloudflare-access';
+import { cloudflareAccessFailure } from '../infrastructure/security/cloudflare-access';
 import type { Env } from '../types';
+import { requestIdFor } from '../lib/logging';
 import { errorResponse } from '../lib/security';
 
 export async function requireAccess(request: Request, env: Env): Promise<Response | null> {
@@ -13,8 +14,9 @@ export async function requireAccess(request: Request, env: Env): Promise<Respons
       return errorResponse('Cross-origin write rejected', 403, 'FORBIDDEN');
     }
   }
-  if (await verifyCloudflareAccess(request, env.ACCESS_ISSUER, env.ACCESS_AUDIENCE)) return null;
-  return errorResponse('Cloudflare Access required', 401, 'NOT_AUTHENTICATED');
+  const reason = await cloudflareAccessFailure(request, env.ACCESS_ISSUER, env.ACCESS_AUDIENCE);
+  if (!reason) return null;
+  return errorResponse('Cloudflare Access required', 401, 'NOT_AUTHENTICATED', requestIdFor(request), { reason });
 }
 
 export async function requirePrimaryWorkspaceAuth(
