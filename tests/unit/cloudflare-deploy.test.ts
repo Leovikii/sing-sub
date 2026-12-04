@@ -28,7 +28,7 @@ const missing = () => Response.json({ success: false, errors: [{ code: 10007 }] 
 const wrangler = (code = 0, stdout = '', stderr = '') => ({ code, stdout, stderr });
 const listSecrets = (current: string[]) => wrangler(0, JSON.stringify(current.map(name => ({ name }))));
 
-function fixture(options: { existing?: boolean; existingSecret?: boolean; conflictingApp?: boolean; forbidden?: boolean; probeFails?: boolean; legacyApp?: boolean; wrongAdmin?: boolean; retryPasskey?: boolean; reusablePolicy?: boolean } = {}) {
+function fixture(options: { existing?: boolean; existingSecret?: boolean; conflictingApp?: boolean; forbidden?: boolean; probeFailures?: number; legacyApp?: boolean; wrongAdmin?: boolean; retryPasskey?: boolean; reusablePolicy?: boolean } = {}) {
   let installed = Boolean(options.existing);
   let bucketExists = installed;
   let organizationExists = installed;
@@ -39,6 +39,7 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
   let policy: unknown[] = [];
   const providers = options.legacyApp ? [...loginProviders, { id: 'other-idp', type: 'google' }] : [];
   let failPasskeyCreation = options.retryPasskey;
+  let probeAttempts = 0;
   if (options.legacyApp) {
     app = { id: 'managed-app', aud: audience, name: 'Sing Sub · sing-sub', type: 'self_hosted',
       destinations: [destination], session_duration: '12h' };
@@ -53,7 +54,8 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
     const method = init?.method ?? 'GET';
     calls.push(method + ' ' + url.pathname);
     if (url.origin === origin) {
-      if (options.probeFails) return Response.json({});
+      if (url.pathname === '/') probeAttempts++;
+      if (probeAttempts <= (options.probeFailures ?? 0)) return Response.json({});
       if (url.pathname.startsWith('/sub/')) {
         expect(new Headers(init?.headers).get('User-Agent')).toContain('sing-box');
         return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
@@ -257,10 +259,17 @@ describe('Cloudflare deployment', () => {
     }
   });
 
-  it('fails verification rather than accepting a public management route', async () => {
-    const f = fixture({ probeFails: true });
-    await expect(deployCloudflare(f.args)).rejects.toThrow('Access verification failed');
-    expect(f.calls.filter(call => call === 'GET /api/bootstrap')).toHaveLength(6);
+  it('waits for Access propagation beyond the original six attempts', async () => {
+    const f = fixture({ probeFailures: 6 });
+    await expect(deployCloudflare(f.args)).resolves.toMatchObject({ configuredAccess: true });
+    expect(f.calls.filter(call => call === 'GET /api/bootstrap')).toHaveLength(7);
+    expect(f.calls.filter(call => call.startsWith('wrangler deploy '))).toHaveLength(1);
+  });
+
+  it('reports the failing routes rather than accepting a public management route', async () => {
+    const f = fixture({ probeFailures: Infinity });
+    await expect(deployCloudflare(f.args)).rejects.toThrow(/Access verification failed.*\/api\/bootstrap: HTTP 200.*\/sub\/\*\/\*\.json: HTTP 200/);
+    expect(f.calls.filter(call => call === 'GET /api/bootstrap')).toHaveLength(13);
   });
 
   it('removes the private temporary bindings file after deploying', async () => {

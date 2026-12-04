@@ -22,6 +22,8 @@
 
 首次安装使用独立的 `SING_SUB_ACCESS_API_TOKEN` 配置 Access。Worker、R2 和账号查询沿用 Wrangler 的部署授权。Access Token 不进入 Wrangler 子进程或 Worker 运行时。
 
+Worker 优先校验 Access 注入的 JWT 请求头。请求头缺失时，可以校验浏览器的 Cloudflare `CF_Authorization` Cookie。两种来源都必须通过同样的签名、签发方、应用和有效期校验。
+
 后台登录使用 Cloudflare 原生邮箱验证码和 Passkey。安装器创建或复用团队级提供方，并为 Sing-Sub 应用明确指定这两种登录方式和单一管理员邮箱。已有受管应用更新登录方式时保留应用 ID、AUD、访问策略和订阅例外。注册 Passkey 由用户在 Access 登录页完成。
 
 新建 Zero Trust 组织时，安装器使用 Sing Sub 品牌名称、公开 Logo 和后台暗色主题配色设置组织的 Access 登录页。复用组织时保留现有的共用登录页。登录表单沿用 Cloudflare 原生组件。

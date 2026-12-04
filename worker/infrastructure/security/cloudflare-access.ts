@@ -53,10 +53,17 @@ async function verificationKeys(issuer: string): Promise<Map<string, CryptoKey>>
   }
 }
 
+function accessCookie(request: Request): string | undefined {
+  const prefix = 'CF_Authorization=';
+  const matches = request.headers.get('Cookie')?.split(';').map(cookie => cookie.trim())
+    .filter(cookie => cookie.startsWith(prefix));
+  if (matches?.length === 1) return matches[0].slice(prefix.length);
+}
+
 export async function verifyCloudflareAccess(request: Request, issuer?: string, audience?: string): Promise<boolean> {
   if (!issuer || !/^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.cloudflareaccess\.com$/.test(issuer) ||
       !audience || !/^[a-f0-9]{64}$/.test(audience)) return false;
-  const token = request.headers.get('Cf-Access-Jwt-Assertion');
+  const token = request.headers.get('Cf-Access-Jwt-Assertion') ?? accessCookie(request);
   if (!token || token.length > 16_384) return false;
   const parts = token.split('.');
   if (parts.length !== 3) return false;

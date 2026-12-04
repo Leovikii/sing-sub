@@ -23,4 +23,19 @@ describe('Cloudflare Access assertion', () => {
     parts[2] = `${parts[2][0] === 'A' ? 'B' : 'A'}${parts[2].slice(1)}`;
     expect(await check(parts.join('.'))).toBe(false);
   });
+
+  it('validates the browser cookie when Access does not forward the assertion header', async () => {
+    stubAccessKeys();
+    const valid = await accessAssertion();
+    const checkHeaders = (headers: HeadersInit) => verifyCloudflareAccess(
+      new Request('https://example.test/api/bootstrap', { headers }),
+      accessBindings.ACCESS_ISSUER, accessBindings.ACCESS_AUDIENCE,
+    );
+    const cookie = `theme=dark; CF_Authorization=${valid}`;
+    expect(await checkHeaders({ Cookie: cookie })).toBe(true);
+    expect(await checkHeaders({ Cookie: `CF_Authorization=${await accessAssertion({ aud: ['other'] })}` })).toBe(false);
+    expect(await checkHeaders({ Cookie: `CF_Authorization=${await accessAssertion({ exp: 1 })}` })).toBe(false);
+    expect(await checkHeaders({ Cookie: `${cookie}; CF_Authorization=${valid}` })).toBe(false);
+    expect(await checkHeaders({ Cookie: cookie, 'Cf-Access-Jwt-Assertion': 'invalid' })).toBe(false);
+  });
 });
