@@ -74,9 +74,8 @@ export async function readAccountId(api, configuredId) {
   throw new Error('Set CLOUDFLARE_ACCOUNT_ID to select the deployment account');
 }
 
-export async function prepareAccessAccount(api, accountId, preferredSubdomain) {
-  const account = `/accounts/${accountId}`;
-  const organizationPath = `${account}/access/organizations`;
+export async function prepareAccessOrganization(api, accountId) {
+  const organizationPath = `/accounts/${accountId}/access/organizations`;
   const getOrganization = () => api(organizationPath, { missing: true });
   let organization = await getOrganization();
   if (!organization) {
@@ -91,8 +90,11 @@ export async function prepareAccessAccount(api, accountId, preferredSubdomain) {
   if (typeof authDomain !== 'string' || !/^(?:https:\/\/)?[a-z0-9-]+\.cloudflareaccess\.com$/.test(authDomain)) {
     throw new Error('Cloudflare did not return a Zero Trust team domain');
   }
-  const issuer = authDomain.startsWith('https://') ? authDomain : `https://${authDomain}`;
-  const subdomainPath = `${account}/workers/subdomain`;
+  return authDomain.startsWith('https://') ? authDomain : `https://${authDomain}`;
+}
+
+export async function prepareWorkerSubdomain(api, accountId, preferredSubdomain) {
+  const subdomainPath = `/accounts/${accountId}/workers/subdomain`;
   let subdomain = (await api(subdomainPath, { missing: true }))?.result?.subdomain;
   if (!subdomain) {
     const requested = preferredSubdomain || `sing-sub-${accountId.slice(0, 12).toLowerCase()}`;
@@ -105,7 +107,7 @@ export async function prepareAccessAccount(api, accountId, preferredSubdomain) {
     }
   }
   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(subdomain)) throw new Error('Cloudflare did not return a workers.dev subdomain');
-  return { issuer, subdomain };
+  return subdomain;
 }
 
 export async function workerCustomOrigins(api, accountId, name) {

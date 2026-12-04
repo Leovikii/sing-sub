@@ -10,14 +10,16 @@
 | 邮箱验证码和 Passkey | IN_PROGRESS | 自动配置和本地验证完成，等待隔离账号验收两种登录方式 |
 | 连接与登录页设计 | IN_PROGRESS | 「设置 → 连接」与新组织深色品牌配置已实现并通过本地验证，真实 Access 登录页预览待验收 |
 | 自动化部署 | IN_PROGRESS | 安装器、配置复用、冲突保护和部署探针已本地验证。等待真实 Cloudflare 初装、重跑及原订阅刷新 |
+| 拆分部署权限 | IN_PROGRESS | 实现及本地验证通过，待使用独立 Zero Trust Token 进行实际部署验收 |
 | 下个测试版兼容退场 | TODO | 核对已迁移实例的 current、previous 和 sync base，再删除离线工具、旧快照读取、旧同步投影及专属测试。`alpha.1` 保留升级工具 |
 
 ## Alpha 验收
 
 - 已验证迁移候选的原 hash、head ETag、重跑、保留字段顺序和遮蔽旧规则凭据。GitHub 网关测试覆盖旧规则文件和 workflow 不出现在删除列表；旧基线重建要求明确选择同步方向。
 - 隔离 Wrangler 实际加载 SPA 和图标，未配置 Access 时管理 API 返回 401，退场端点和无效订阅返回 JSON 404。测试签名的旧版订阅链接仍有效，轮换后按既有协议失效。
-- `npm run verify`、`npm run worker:dry-run` 通过。最新单元回归 114 项，集成 52 项，生产构建端到端 67 项（含 Firefox）。客户端 JS 合计 388.18 KiB gzip。
+- `npm run verify`、`npm run worker:dry-run` 通过。最新单元回归 116 项，集成 52 项，生产构建端到端 67 项（含 Firefox）。客户端 JS 合计 388.18 KiB gzip。
 - 连接页验证涵盖双语菜单、响应式布局、键盘导航、订阅 Token 重置和仓库连接。旧订阅与仓库设置地址已移除。部署模拟验证创建组织时提交品牌配置，并在复用组织时保留既有外观。公开 Logo 返回 HTTP 200。
-- 部署套件 9 项通过，覆盖首次安装、重跑、创建邮箱提供方后中断、应用配置后发布前中断、既有内联和可复用策略升级，以及在应用或管理员邮箱冲突时停止。现有应用 ID、AUD、管理员策略、订阅路径例外和订阅签名 Secret 的复用已在本地验证。
+- 部署套件 11 项通过，覆盖首次安装、重跑、中断恢复、既有策略升级及冲突保护。测试确认 Access 与 Worker 请求各用对应的 Token，临时 Access Token 不会传给 Wrangler。现有应用 ID、AUD、管理员策略、订阅路径例外和订阅签名 Secret 的复用已在本地验证。
 - 下一测试版删除 `scripts/prepare-workspace-upgrade.mjs`、`worker/compat/v3.2.0`、v3/v4 存储读取及旧同步投影。旧 `authVersion`、规则集和 SRS 元数据仍位于历史读取契约，随对应兼容删除。先完成 [3.1.6 兼容检查](./3.2.0-alpha-plan.md#既有-316-兼容退场清单)。
 - 隔离账号验收待执行。需验证验证码收信并登录、注册 Passkey 后在新会话用其登录、其他邮箱受拒、有效旧订阅按原 URL 刷新、无效订阅失败，以及重跑保留既有策略和订阅凭据。
+- 中英文 README 已补充 Workers Builds 面板初装与日常自动更新步骤。生产构建已验证能执行安装脚本，首次 Access 初始化成功仍待实际验收。

@@ -20,6 +20,8 @@
 
 首次部署由 Node 脚本通过 Cloudflare API 取得 Worker ID、配置 Access，再使用 Wrangler 发布版本。新装先创建 Worker 记录，Access 应用生效后才上传并发布代码。普通更新继续用 Workers Builds 复用应用配置和订阅 Secret。配置复用、权限和账号开户前置条件以隔离部署验证为准。
 
+首次安装使用独立的 `SING_SUB_ACCESS_API_TOKEN` 配置 Access。Worker、R2 和账号查询沿用 Wrangler 的部署授权。Access Token 不进入 Wrangler 子进程或 Worker 运行时。
+
 后台登录使用 Cloudflare 原生邮箱验证码和 Passkey。安装器创建或复用团队级提供方，并为 Sing-Sub 应用明确指定这两种登录方式和单一管理员邮箱。已有受管应用更新登录方式时保留应用 ID、AUD、访问策略和订阅例外。注册 Passkey 由用户在 Access 登录页完成。
 
 新建 Zero Trust 组织时，安装器使用 Sing Sub 品牌名称、公开 Logo 和后台暗色主题配色设置组织的 Access 登录页。复用组织时保留现有的共用登录页。登录表单沿用 Cloudflare 原生组件。
