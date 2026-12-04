@@ -1,24 +1,23 @@
 import {
-  ActionIcon, Button, Center, Code, EmptyState, Group, Loader,
-  Menu, Modal, ScrollArea, SegmentedControl, Stack, Text, Tooltip,
+  Button, Center, Code, EmptyState, Group, Loader,
+  Menu, Modal, ScrollArea, SegmentedControl, Stack, Text,
 } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
-import { Boxes, MoreHorizontal, Pencil, Plus, Save, Trash2 } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Boxes, Plus, Save, Trash2 } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EntityMetadata, AssetSummary, StateData } from '../../../shared';
 import { api } from '../../../src/api/endpoints';
 import { ApiClientError } from '../../../src/api/client';
 import { useSessionStore } from '../../stores/session';
-import { EntityCard, EntityList } from '../../components/EntityList';
+import { EntityCard, EntityCardActions, EntityList } from '../../components/EntityList';
 import { LegacyOrderImport } from '../../components/LegacyOrderImport';
 import { EntityEditorHeader } from '../../components/EntityEditorChrome';
 import { useAssetsStore } from '../../stores/assets';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { ResourceTime } from './ResourceTime';
-import { useResourceClock } from './use-resource-clock';
 
 const CodeEditor = lazy(() => import('../../components/CodeEditor/CodeEditor'));
 
@@ -35,6 +34,7 @@ const emptyKeyByType: Record<ResourceType, string> = {
 };
 
 interface EditorState {
+  requestId: number;
   file: AssetSummary & { isNew?: boolean };
   name: string;
   note: string;
@@ -55,64 +55,80 @@ function initialContent() {
 }
 
 export function ResourcesPage({ type }: { type: ResourceType }) {
-  const now = useResourceClock();
   const { t } = useTranslation();
   const mobile = useMediaQuery('(max-width: 48em)');
   const assets = useAssetsStore((state) => state.items);
   const loaded = useAssetsStore((state) => state.loaded);
   const loading = useAssetsStore((state) => state.loading);
   const replaceAssets = useAssetsStore((state) => state.replace);
-  const setAssetsLoading = useAssetsStore((state) => state.setLoading);
+  const loadAssets = useAssetsStore((state) => state.load);
   const revision = useWorkspaceStore((state) => state.revision);
-  const workspaceState = useWorkspaceStore((state) => state.state);
-  const replaceWorkspace = useWorkspaceStore((state) => state.replace);
+  const acceptWorkspace = useWorkspaceStore((state) => state.accept);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [saving, setSaving] = useState(false);
+  const editorRequest = useRef(0);
+  const writePending = useRef(false);
   const files = assets[directoryByType[type]];
   const userLogin = useSessionStore(state => state.settings?.userLogin ?? '');
-  const paths = files.map(file => file.path);
+  const paths = useMemo(() => files.map(file => file.path), [files]);
+  const filesByPath = useMemo(() => new Map(files.map(file => [file.path, file])), [files]);
   const saveOrder = async (paths: string[]) => {
-    if (!revision) return false;
+    if (!revision || writePending.current) return false;
+    writePending.current = true;
     try {
       const result = await api.saveMetadata({ operation: 'order', kind: directoryByType[type], paths, expectedRevision: revision });
-      replaceWorkspace(workspaceState, result.revision);
-      replaceAssets({ ...assets, [directoryByType[type]]: paths.map((path, order) => ({ ...files.find(file => file.path === path)!, order })) });
+      if (acceptWorkspace(revision, result.revision)) {
+        replaceAssets({ ...useAssetsStore.getState().items, [directoryByType[type]]: paths.map((path, order) => ({ ...filesByPath.get(path)!, order })) });
+      }
       return true;
     } catch (error) {
       if (error instanceof ApiClientError && error.status === 409) modals.openConfirmModal({
         title: t('common.conflictTitle'), children: <Text size="sm">{t('common.conflictMessage')}</Text>,
         labels: { confirm: t('common.reload'), cancel: t('common.cancel') },
-        onConfirm: async () => { const state = await api.getState(); replaceWorkspace(state.state, state.revision); await refresh(); },
+        onConfirm: () => void reloadWorkspace(),
       });
       else notifications.show({ color: 'red', message: t('sorting.saveFailed') });
       return false;
-    }
+    } finally { writePending.current = false; }
   };
 
-  const refresh = useCallback(async () => {
-    setAssetsLoading(true);
+  const refresh = useCallback(async (force = true) => {
     try {
-      replaceAssets(await api.getAssets());
+      await loadAssets(force);
     } catch {
-      setAssetsLoading(false);
       notifications.show({ color: 'red', message: t('assets.loadFailed') });
     }
-  }, [replaceAssets, setAssetsLoading, t]);
+  }, [loadAssets, t]);
+
+  const reloadWorkspace = async () => {
+    const expected = useWorkspaceStore.getState().revision;
+    if (!expected) return;
+    try {
+      const latest = await api.getState();
+      acceptWorkspace(expected, latest.revision, latest.state);
+    } catch {
+      notifications.show({ color: 'red', message: t('workspace.saveFailed') });
+    }
+    await refresh();
+  };
 
   useEffect(() => {
-    if (!loaded) void refresh();
+    if (!loaded) void refresh(false);
   }, [loaded, refresh]);
+  useEffect(() => () => { editorRequest.current += 1; }, []);
 
   const openFile = async (file: AssetSummary, mode: 'edit' | 'preview' = 'edit') => {
-    setEditor({ file, name: basename(file.path), note: file.note, content: '', originalContent: '', originalNote: file.note, sha: null, mode });
+    const requestId = ++editorRequest.current;
+    setEditor({ requestId, file, name: basename(file.path), note: file.note, content: '', originalContent: '', originalNote: file.note, sha: null, mode });
     try {
       const data = await api.getFile(file.path);
       const note = data.metadata?.note ?? file.note;
-      setEditor((current) => current?.file.path === file.path ? {
+      setEditor((current) => current?.requestId === requestId ? {
         ...current, metadata: data.metadata, content: data.content, originalContent: data.content, note, originalNote: note, sha: data.sha,
       } : current);
     } catch (error) {
-      setEditor(null);
+      if (editorRequest.current !== requestId) return;
+      setEditor((current) => current?.requestId === requestId ? null : current);
       if (error instanceof ApiClientError && error.status === 404) void refresh();
       notifications.show({ color: 'red', message: t('assets.loadFailed') });
     }
@@ -121,6 +137,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
   const createFile = () => {
     const content = initialContent();
     setEditor({
+      requestId: ++editorRequest.current,
       file: { path: `sing-sub/${directoryByType[type]}/untitled.json`, note: '', isNew: true },
       name: '', note: '', content, originalContent: content, originalNote: '', sha: null, mode: 'edit',
     });
@@ -130,13 +147,17 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     editor.content !== editor.originalContent || editor.note !== editor.originalNote
     || (editor.file.isNew ? editor.name !== '' : editor.name !== basename(editor.file.path))
   ));
-  const valid = useMemo(() => {
-    if (!editor || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(editor.name)) return false;
-    try { JSON.parse(editor.content); return true; } catch { return false; }
-  }, [editor]);
+  const content = editor?.content;
+  const hasValidJson = useMemo(() => {
+    if (!content) return false;
+    try { JSON.parse(content); return true; } catch { return false; }
+  }, [content]);
+  const valid = hasValidJson && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(editor?.name ?? '');
+  const opening = Boolean(editor && !editor.file.isNew && !editor.sha);
 
-  const closeEditor = () => setEditor(null);
+  const closeEditor = () => { editorRequest.current += 1; setEditor(null); };
   const requestClose = () => {
+    if (writePending.current) return;
     if (!dirty) return closeEditor();
     modals.openConfirmModal({
       title: t('common.unsavedTitle'),
@@ -147,11 +168,13 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
   };
 
   const save = async () => {
-    if (!editor || !valid) return;
-    if (!revision && !editor.sha) {
+    if (!editor || !valid || opening || writePending.current) return;
+    const expected = editor.sha ?? revision;
+    if (!expected) {
       notifications.show({ color: 'red', message: t('workspace.revisionMissing') });
       return;
     }
+    writePending.current = true;
     setSaving(true);
     try {
       const document = JSON.parse(editor.content) as Record<string, unknown>;
@@ -160,27 +183,29 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
       const rename = !editor.file.isNew && path !== editor.file.path;
       const result = await api.putFile({
         metadata: { note: editor.note, editor: editor.metadata?.editor },
-        path, content, expectedRevision: editor.sha ?? revision as string,
+        path, content, expectedRevision: expected,
         sha: rename ? null : editor.sha,
         oldPath: rename ? editor.file.path : undefined,
         message: `${editor.file.isNew ? 'Create' : rename ? 'Rename' : 'Update'} ${editor.name}.json`,
       });
-      replaceWorkspace(workspaceState, result.revision);
-      await refresh();
-      closeEditor();
+      const accepted = acceptWorkspace(expected, result.revision);
+      if (editorRequest.current === editor.requestId) closeEditor();
       notifications.show({ color: result.warning ? 'yellow' : 'green', message: result.warning ?? t('assets.saved') });
+      if (accepted) await refresh();
+      else await reloadWorkspace();
     } catch (error) {
       if (error instanceof ApiClientError && error.status === 409) {
         modals.openConfirmModal({
           title: t('common.conflictTitle'),
           children: <Text size="sm">{t('common.conflictMessage')}</Text>,
           labels: { confirm: t('common.reload'), cancel: t('common.cancel') },
-          onConfirm: () => editor && void openFile(editor.file),
+          onConfirm: () => editor.file.isNew ? void reloadWorkspace() : void openFile(editor.file),
         });
       } else {
         notifications.show({ color: 'red', message: t('assets.saveFailed') });
       }
     } finally {
+      writePending.current = false;
       setSaving(false);
     }
   };
@@ -191,24 +216,53 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     labels: { confirm: t('common.delete'), cancel: t('common.cancel') },
     confirmProps: { color: 'red' }, centered: true,
     onConfirm: async () => {
-      if (!revision) return;
-      try {
-        const deleted = await api.deleteFile(file.path, revision);
-        let nextRevision = deleted.revision;
-        const nextState: StateData | null = workspaceState ? structuredClone(workspaceState) : null;
-        if (nextState) {
-          let changed = false;
-          for (const profile of nextState.profiles) {
-            if (type === 'node' && profile.nodesPath === file.path) { profile.nodesPath = ''; changed = true; }
-            if (type === 'template' && profile.templateUrl === file.path) { profile.templateUrl = ''; changed = true; }
-          }
-          if (changed) nextRevision = (await api.saveState(nextState, nextRevision)).revision;
+      if (!revision || writePending.current) return;
+      writePending.current = true;
+      let deleted = false;
+      const clearReferences = async (current: StateData | null, expected: string) => {
+        if (!current) return;
+        const nextState = structuredClone(current);
+        let changed = false;
+        for (const profile of nextState.profiles) {
+          if (type === 'node' && profile.nodesPath === file.path) { profile.nodesPath = ''; changed = true; }
+          if (type === 'template' && profile.templateUrl === file.path) { profile.templateUrl = ''; changed = true; }
         }
-        replaceWorkspace(nextState, nextRevision);
-        await refresh();
+        if (!changed) return;
+        const saved = await api.saveState(nextState, expected);
+        acceptWorkspace(expected, saved.revision, saved.state ?? nextState);
+      };
+      try {
+        const current = useWorkspaceStore.getState();
+        const result = await api.deleteFile(file.path, revision);
+        deleted = true;
+        if (acceptWorkspace(revision, result.revision)) await clearReferences(current.state, result.revision);
+        else throw new Error('Workspace changed during deletion');
         notifications.show({ color: 'green', message: t('common.delete') });
       } catch {
-        notifications.show({ color: 'red', message: t('workspace.deleteFailed', { paths: file.path }) });
+        if (!deleted) {
+          notifications.show({ color: 'red', message: t('workspace.deleteFailed', { paths: file.path }) });
+          return;
+        }
+        modals.openConfirmModal({
+          title: t('assets.cleanupTitle'), children: <Text size="sm">{t('assets.cleanupHint')}</Text>,
+          labels: { confirm: t('common.reload'), cancel: t('common.cancel') },
+          onConfirm: async () => {
+            const expected = useWorkspaceStore.getState().revision;
+            if (!expected) return;
+            try {
+              const latest = await api.getState();
+              await loadAssets(true);
+              if (!acceptWorkspace(expected, latest.revision, latest.state)) return;
+              if (useAssetsStore.getState().items[directoryByType[type]].some(item => item.path === file.path)) return;
+              await clearReferences(latest.state, latest.revision);
+            } catch {
+              notifications.show({ color: 'red', message: t('assets.cleanupFailed') });
+            }
+          },
+        });
+      } finally {
+        if (deleted) await refresh();
+        writePending.current = false;
       }
     },
   });
@@ -221,17 +275,14 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
           <EmptyState.Actions><Button onClick={createFile}>{t('assets.newFile')}</Button></EmptyState.Actions>
         </EmptyState>}>
         {path => {
-          const file = files.find(item => item.path === path)!;
-          return <EntityCard id={file.path} name={basename(file.path)} note={file.note}
+          const file = filesByPath.get(path)!;
+          const name = basename(file.path);
+          return <EntityCard id={file.path} name={name} note={file.note}
             onPreview={() => void openFile(file, 'preview')} previewLabel={t('assets.previewFile', { name: basename(file.path) })}
-            actions={<>
-              <Tooltip label={t('common.edit')}><ActionIcon size={44} variant="subtle" aria-label={t('common.edit')} onClick={() => void openFile(file)}><Pencil size={18} /></ActionIcon></Tooltip>
-              <Menu position="bottom-end" shadow="md" transitionProps={{ transition: 'pop', duration: 120 }}>
-                <Menu.Target><ActionIcon size={44} variant="subtle" aria-label={t('common.moreActions')}><MoreHorizontal size={18} /></ActionIcon></Menu.Target>
-                <Menu.Dropdown><Menu.Item color="red" leftSection={<Trash2 size={16} />} onClick={() => remove(file)}>{t('assets.removeFile')}</Menu.Item></Menu.Dropdown>
-              </Menu>
-            </>}
-            footer={<ResourceTime value={file.updatedAt} now={now} compact />} />;
+            actions={<EntityCardActions onEdit={() => void openFile(file)}>
+              <Menu.Item color="red" leftSection={<Trash2 size={16} />} onClick={() => remove(file)}>{t('assets.removeFile')}</Menu.Item>
+            </EntityCardActions>}
+            footer={<ResourceTime value={file.updatedAt} compact />} />;
         }}
       </EntityList>
 
@@ -245,7 +296,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
           {editor && (
             <>
               <EntityEditorHeader
-                mode={editor.mode} kind={t(titleKeyByType[type])}
+                mode={opening ? 'preview' : editor.mode} kind={t(titleKeyByType[type])}
                 name={editor.name || t(editor.file.isNew ? 'assets.newFile' : 'common.untitled')}
                 note={editor.note} nameLabel={t('common.name')} noteLabel={t('common.note')}
                 closeLabel={t('common.close')}
@@ -261,14 +312,15 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
               />
               <Modal.Body>
                 <Stack gap="md">
-                  {!editor.file.isNew && <ResourceTime value={editor.file.updatedAt} now={now} full />}
+                  {!editor.file.isNew && <ResourceTime value={editor.file.updatedAt} full />}
                   <SegmentedControl
                     fullWidth data-testid="resource-mode-control"
                     value={editor.mode}
+                    disabled={opening || saving}
                     onChange={(mode) => setEditor({ ...editor, mode: mode as 'edit' | 'preview' })}
                     data={[{ value: 'edit', label: t('common.edit') }, { value: 'preview', label: t('common.preview') }]}
                   />
-                  {editor.mode === 'edit' ? (
+                  {opening ? <Center h="52dvh" role="status" aria-label={t('common.loading')}><Loader /></Center> : editor.mode === 'edit' ? (
                     <Suspense fallback={<Center h="52dvh" role="status" aria-label={t('common.loading')}><Loader /></Center>}>
                       <CodeEditor
                         ariaLabel={t('assets.jsonEditor')} value={editor.content}
@@ -283,7 +335,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                       {t(editor.mode === 'preview' ? 'common.done' : 'common.cancel')}
                     </Button>
                     {editor.mode === 'edit' && (
-                      <Button leftSection={<Save size={17} />} loading={saving} disabled={!dirty || !valid} onClick={() => void save()}>{t('common.save')}</Button>
+                      <Button leftSection={<Save size={17} />} loading={saving} disabled={opening || !dirty || !valid} onClick={() => void save()}>{t('common.save')}</Button>
                     )}
                   </Group>
                 </Stack>

@@ -8,9 +8,9 @@ import { useMediaQuery } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import {
-  Check, Copy, FileCog, Link2, MoreHorizontal, Pencil, Plus, Save, Trash2,
+  Check, Copy, FileCog, Link2, Plus, Save, Trash2,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { zod4Resolver } from 'mantine-form-zod-resolver';
 import { profileSchema, type EntityMetadata, type FilterAction, type Profile, type StateData } from '../../../shared';
@@ -21,9 +21,10 @@ import { useAssetsStore } from '../../stores/assets';
 import { useSessionStore } from '../../stores/session';
 import { useWorkspaceStore } from '../../stores/workspace';
 import classes from './ProfilesPage.module.css';
-import { EntityCard, EntityList } from '../../components/EntityList';
+import { EntityCard, EntityCardActions, EntityList } from '../../components/EntityList';
 import { reconcileOrder } from '../../components/entity-order';
 import { LegacyOrderImport } from '../../components/LegacyOrderImport';
+import { applyProfileChange, type ProfileChange } from './profile-changes';
 
 interface JsonNode {
   tag?: string;
@@ -82,9 +83,7 @@ interface EditorState {
 }
 
 interface ConflictState {
-  state: StateData;
-  profileName?: string;
-  oldProfileName?: string;
+  change: ProfileChange;
   closeEditor: boolean;
 }
 
@@ -216,7 +215,7 @@ function OutboundFilterList({ groups, path, preferenceKey, metadata, onDirtyChan
     if (!workspace.revision) return false;
     try {
       const result = await api.saveMetadata({ operation: 'display', path, outboundOrder, expectedRevision: workspace.revision });
-      workspace.replace(workspace.state, result.revision);
+      workspace.accept(workspace.revision, result.revision);
       setOrder(outboundOrder);
       return true;
     } catch (error) {
@@ -249,7 +248,7 @@ function ProfileEditorModal({
   const [mode, setMode] = useState<'edit' | 'preview'>(editor.initialMode);
   const [filterOrderDirty, setFilterOrderDirty] = useState(false);
   const userLogin = useSessionStore(state => state.settings?.userLogin ?? '');
-  const [loadedTemplate, setLoadedTemplate] = useState<{ path: string; data: Record<string, unknown>; metadata?: EntityMetadata } | null>(null);
+  const [loadedTemplate, setLoadedTemplate] = useState<{ path: string; data: Record<string, unknown> | null; metadata?: EntityMetadata } | null>(null);
   const [loadedNodes, setLoadedNodes] = useState<{ path: string; data: Record<string, unknown> } | null>(null);
   const [preview, setPreview] = useState('');
   const [previewLoading, setPreviewLoading] = useState(editor.initialMode === 'preview');
@@ -260,6 +259,7 @@ function ProfileEditorModal({
   });
 
   const template = loadedTemplate?.path === form.values.templateUrl ? loadedTemplate.data : null;
+  const templateReady = !form.values.templateUrl || template !== null;
   const nodes = loadedNodes?.path === form.values.nodesPath ? loadedNodes.data : null;
   const selectorGroups = useMemo(() => {
     const outbounds = Array.isArray(template?.outbounds) ? template.outbounds as JsonNode[] : [];
@@ -272,11 +272,14 @@ function ProfileEditorModal({
     let active = true;
     if (form.values.templateUrl) {
       void api.getTemplate(form.values.templateUrl).then((result) => {
-        if (active && result.content && typeof result.content === 'object') {
-          setLoadedTemplate({ path: form.values.templateUrl, data: result.content as Record<string, unknown>, metadata: result.metadata });
-        }
+        if (!active) return;
+        if (!result.content || typeof result.content !== 'object' || Array.isArray(result.content)) throw new Error('Invalid template');
+        setLoadedTemplate({ path: form.values.templateUrl, data: result.content as Record<string, unknown>, metadata: result.metadata });
       }).catch(() => {
-        if (active) notifications.show({ color: 'red', message: t('profiles.templateFailed') });
+        if (active) {
+          setLoadedTemplate({ path: form.values.templateUrl, data: null });
+          notifications.show({ color: 'red', message: t('profiles.templateFailed') });
+        }
       });
     }
     return () => { active = false; };
@@ -319,6 +322,7 @@ function ProfileEditorModal({
   };
 
   const requestClose = () => {
+    if (saving) return;
     if (!form.isDirty() && !filterOrderDirty) return onClose();
     modals.openConfirmModal({
       title: t('common.unsavedTitle'),
@@ -340,7 +344,7 @@ function ProfileEditorModal({
   };
 
   const handleValidSubmit = async (values: Profile) => {
-    if (filterOrderDirty) return;
+    if (filterOrderDirty || !templateReady) return;
     if (existingNames.some((name) => name === values.name && name !== editor.oldName)) {
       form.setFieldError('name', t('profiles.duplicateName'));
       return;
@@ -397,8 +401,11 @@ function ProfileEditorModal({
                         disabled={filterOrderDirty} label={t('profiles.template')} placeholder={t('profiles.chooseTemplate')} searchable clearable
                         data={assets.templates.map((item) => ({ value: item.path, label: basename(item.path) }))}
                         value={form.values.templateUrl || null}
-                        error={form.errors.templateUrl}
-                        onChange={(value) => form.setFieldValue('templateUrl', value ?? '')}
+                        error={form.errors.templateUrl ?? (loadedTemplate?.path === form.values.templateUrl && !template ? t('profiles.templateFailed') : undefined)}
+                        onChange={(value) => {
+                          setLoadedTemplate(null);
+                          form.setFieldValue('templateUrl', value ?? '');
+                        }}
                       />
                       <Select
                         label={t('profiles.nodeSet')} placeholder={t('profiles.chooseNodeSet')} searchable clearable
@@ -443,7 +450,7 @@ function ProfileEditorModal({
                   {t(mode === 'preview' ? 'common.done' : 'common.cancel')}
                 </Button>
                 {mode === 'edit' && (
-                  <Button type="submit" leftSection={<Save size={17} />} loading={saving} disabled={filterOrderDirty}>{t('common.save')}</Button>
+                  <Button type="submit" leftSection={<Save size={17} />} loading={saving} disabled={filterOrderDirty || !templateReady}>{t('common.save')}</Button>
                 )}
               </Group>
             </Stack>
@@ -461,77 +468,85 @@ function ProfileCard({ profile, subscriptionUrl, onOpen, onDuplicate, onRemove }
   const { t } = useTranslation();
   return <EntityCard id={profile.name} name={profile.name} note={profile.note}
     onPreview={() => onOpen('preview')} previewLabel={t('profiles.previewProfile', { name: profile.name })}
-    actions={<>
-      <Tooltip label={t('common.edit')}><ActionIcon size={44} variant="subtle" aria-label={t('common.edit')} onClick={() => onOpen('edit')}><Pencil size={18} /></ActionIcon></Tooltip>
-      <Menu position="bottom-end" shadow="md" transitionProps={{ transition: 'pop', duration: 120 }}>
-        <Menu.Target><ActionIcon size={44} variant="subtle" aria-label={t('common.moreActions')}><MoreHorizontal size={18} /></ActionIcon></Menu.Target>
-        <Menu.Dropdown>
-          <Menu.Item leftSection={<Copy size={16} />} onClick={onDuplicate}>{t('profiles.duplicate')}</Menu.Item>
-          <Menu.Item color="red" leftSection={<Trash2 size={16} />} onClick={onRemove}>{t('profiles.remove')}</Menu.Item>
-        </Menu.Dropdown>
-      </Menu>
-    </>}
-    footer={<Group justify="flex-end"><CopyButton value={subscriptionUrl} timeout={1800}>
+    actions={<EntityCardActions onEdit={() => onOpen('edit')}>
+      <Menu.Item leftSection={<Copy size={16} />} onClick={onDuplicate}>{t('profiles.duplicate')}</Menu.Item>
+      <Menu.Item color="red" leftSection={<Trash2 size={16} />} onClick={onRemove}>{t('profiles.remove')}</Menu.Item>
+    </EntityCardActions>}
+    footerAction={<CopyButton value={subscriptionUrl} timeout={1800}>
       {({ copied, copy }) => <Button variant="light" color={copied ? 'teal' : 'brand'} h={44}
         leftSection={copied ? <Check size={17} /> : <Link2 size={17} />} onClick={copy}>
         {copied ? t('common.copied') : t('profiles.subscription')}
       </Button>}
-    </CopyButton></Group>} />;
+    </CopyButton>} />;
 }
 
 export function ProfilesPage() {
   const { t } = useTranslation();
   const workspaceState = useWorkspaceStore((state) => state.state);
   const revision = useWorkspaceStore((state) => state.revision);
-  const replaceWorkspace = useWorkspaceStore((state) => state.replace);
+  const acceptWorkspace = useWorkspaceStore((state) => state.accept);
   const settings = useSessionStore((state) => state.settings);
-  const assetsLoaded = useAssetsStore((state) => state.loaded);
-  const setAssetsLoading = useAssetsStore((state) => state.setLoading);
-  const replaceAssets = useAssetsStore((state) => state.replace);
-  const [profiles, setProfiles] = useState<Profile[]>(() => workspaceState?.profiles ?? []);
+  const loadAssets = useAssetsStore((state) => state.load);
+  const profiles = workspaceState?.profiles;
+  const profilesByName = useMemo(() => new Map(profiles?.map(profile => [profile.name, profile])), [profiles]);
+  const names = useMemo(() => [...profilesByName.keys()], [profilesByName]);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
+  const [orderReset, setOrderReset] = useState(0);
+  const writePending = useRef(false);
+  const editorBase = useRef<{ state: StateData | null; revision: string | null } | null>(null);
 
   useEffect(() => {
-    if (assetsLoaded) return;
-    setAssetsLoading(true);
-    void api.getAssets().then(replaceAssets).catch(() => {
-      setAssetsLoading(false);
-      notifications.show({ color: 'red', message: t('assets.loadFailed') });
-    });
-  }, [assetsLoaded, replaceAssets, setAssetsLoading, t]);
+    void loadAssets().catch(() => notifications.show({ color: 'red', message: t('assets.loadFailed') }));
+  }, [loadAssets, t]);
 
-  const acceptSave = useCallback((nextState: StateData, nextRevision: string, warning?: string, closeEditor = false) => {
-    replaceWorkspace(nextState, nextRevision);
-    setProfiles(nextState.profiles);
+  const acceptSave = (expected: string, nextState: StateData, nextRevision: string, warning?: string, closeEditor = false) => {
+    acceptWorkspace(expected, nextRevision, nextState);
     if (closeEditor) setEditor(null);
     notifications.show({ color: warning ? 'yellow' : 'green', message: warning ?? t('workspace.saved') });
-  }, [replaceWorkspace, t]);
+  };
 
-  const persist = useCallback(async (
-    nextState: StateData, profileName?: string, oldProfileName?: string, closeEditor = false,
-  ) => {
-    if (!revision) {
+  const persist = async (change: ProfileChange, closeEditor = false) => {
+    if (writePending.current) return false;
+    const base = closeEditor && editorBase.current?.state !== workspaceState ? editorBase.current : null;
+    const expected = base ? base.revision : revision;
+    const current = base ? base.state : workspaceState;
+    if (!expected || !current) {
       notifications.show({ color: 'red', message: t('workspace.revisionMissing') });
       return false;
     }
+    const nextState = applyProfileChange(current, change);
+    if (!nextState) {
+      notifications.show({ color: 'red', message: t('profiles.changeConflict') });
+      return false;
+    }
+    writePending.current = true;
     setSaving(true);
     try {
-      const result = await api.saveState(nextState, revision, profileName, oldProfileName);
-      acceptSave(result.state ?? nextState, result.revision, result.warning, closeEditor);
+      const result = await api.saveState(nextState, expected,
+        change.kind === 'save' ? change.profile.name : undefined,
+        change.kind === 'save' ? change.oldName : undefined);
+      acceptSave(expected, result.state ?? nextState, result.revision, result.warning, closeEditor);
       return true;
     } catch (error) {
       if (error instanceof ApiClientError && error.status === 409) {
-        setConflict({ state: nextState, profileName, oldProfileName, closeEditor });
+        setConflict({ change, closeEditor });
       } else {
         notifications.show({ color: 'red', message: error instanceof Error ? error.message : t('workspace.saveFailed') });
       }
       return false;
     } finally {
+      writePending.current = false;
       setSaving(false);
     }
-  }, [acceptSave, revision, t]);
+  };
+
+  const openEditor = (next: EditorState) => {
+    if (writePending.current) return;
+    editorBase.current = { state: workspaceState, revision };
+    setEditor(next);
+  };
 
   const createProfile = (source?: Profile) => {
     const now = Date.now();
@@ -539,76 +554,79 @@ export function ProfilesPage() {
       ...cloneProfile(source), name: `${source.name || 'untitled'}_copy`, created_at: now, updated_at: now,
     } : {
       name: '', note: '', templateUrl: '', nodesPath: '', rules: [], inboundRules: [],
-      created_at: now, updated_at: now, order: profiles.length,
+      created_at: now, updated_at: now, order: names.length,
     };
-    setEditor({ profile, oldName: undefined, isNew: true, initialMode: 'edit' });
+    openEditor({ profile, isNew: true, initialMode: 'edit' });
   };
 
-  const saveProfile = async (profile: Profile, oldName?: string) => {
-    const existingIndex = oldName ? profiles.findIndex((item) => item.name === oldName) : -1;
-    const nextProfiles = profiles.map(cloneProfile);
-    if (existingIndex >= 0) nextProfiles.splice(existingIndex, 1, profile);
-    else nextProfiles.push({ ...profile, order: nextProfiles.length });
-    nextProfiles.forEach((item, index) => { item.order = index; });
-    return persist({ profiles: nextProfiles }, profile.name, oldName, true);
-  };
+  const saveProfile = (profile: Profile, oldName?: string) => persist({ kind: 'save', profile, oldName }, true);
 
   const removeProfile = (profile: Profile) => modals.openConfirmModal({
     title: t('profiles.remove'),
     children: <Text size="sm">{t('profiles.removeConfirm', { name: profile.name })}</Text>,
     labels: { confirm: t('common.delete'), cancel: t('common.cancel') },
     confirmProps: { color: 'red' }, centered: true,
-    onConfirm: () => {
-      const next = profiles.filter((item) => item.name !== profile.name).map(cloneProfile);
-      next.forEach((item, index) => { item.order = index; });
-      void persist({ profiles: next });
-    },
+    onConfirm: () => void persist({ kind: 'remove', name: profile.name }),
   });
 
   const reloadConflict = async () => {
+    if (!revision || writePending.current) return;
+    writePending.current = true;
     setSaving(true);
     try {
       const latest = await api.getState();
-      replaceWorkspace(latest.state, latest.revision);
-      setProfiles(latest.state.profiles);
+      acceptWorkspace(revision, latest.revision, latest.state);
+      setOrderReset(current => current + 1);
       setConflict(null);
       setEditor(null);
       notifications.show({ color: 'yellow', message: t('workspace.reloadNotice') });
     } catch {
       notifications.show({ color: 'red', message: t('workspace.saveFailed') });
     } finally {
+      writePending.current = false;
       setSaving(false);
     }
   };
 
   const overwriteConflict = async () => {
-    if (!conflict) return;
+    if (!conflict || !revision || writePending.current) return;
+    writePending.current = true;
     setSaving(true);
     try {
       const latest = await api.getState();
-      const result = await api.saveState(conflict.state, latest.revision, conflict.profileName, conflict.oldProfileName);
-      acceptSave(result.state ?? conflict.state, result.revision, result.warning, conflict.closeEditor);
+      const { change } = conflict;
+      const nextState = applyProfileChange(latest.state, change);
+      if (!nextState) {
+        notifications.show({ color: 'red', message: t('profiles.changeConflict') });
+        return;
+      }
+      const result = await api.saveState(nextState, latest.revision,
+        change.kind === 'save' ? change.profile.name : undefined,
+        change.kind === 'save' ? change.oldName : undefined);
+      acceptSave(revision, result.state ?? nextState, result.revision, result.warning, conflict.closeEditor);
+      setOrderReset(current => current + 1);
       setConflict(null);
     } catch {
       notifications.show({ color: 'red', message: t('workspace.saveFailed') });
     } finally {
+      writePending.current = false;
       setSaving(false);
     }
   };
 
   return (
     <Container size="lg">
-      <EntityList key={revision} title={t('nav.profiles')} items={profiles.map(profile => profile.name)}
-        onSave={order => persist({ profiles: order.map((name, index) => ({ ...cloneProfile(profiles.find(profile => profile.name === name)!), order: index })) })}
+      <EntityList key={orderReset} title={t('nav.profiles')} items={names}
+        onSave={order => persist({ kind: 'order', names: order })}
         actions={<Button h={44} leftSection={<Plus size={17} />} onClick={() => createProfile()}>{t('profiles.newProfile')}</Button>}
         empty={<EmptyState icon={<FileCog />} title={t('profiles.empty')} variant="light" color="brand">
           <EmptyState.Actions><Button onClick={() => createProfile()}>{t('profiles.newProfile')}</Button></EmptyState.Actions>
         </EmptyState>}>
         {name => {
-          const profile = profiles.find(item => item.name === name)!;
+          const profile = profilesByName.get(name)!;
           return <ProfileCard profile={profile}
             subscriptionUrl={`${window.location.origin}/sub/${settings?.subToken ?? ''}/${profile.name}.json`}
-            onOpen={initialMode => setEditor({ profile: cloneProfile(profile), oldName: profile.name, isNew: false, initialMode })}
+            onOpen={initialMode => openEditor({ profile: cloneProfile(profile), oldName: profile.name, isNew: false, initialMode })}
             onDuplicate={() => createProfile(profile)} onRemove={() => removeProfile(profile)} />;
         }}
       </EntityList>
@@ -616,20 +634,20 @@ export function ProfilesPage() {
       {editor && (
         <ProfileEditorModal
           key={`${editor.oldName ?? 'new'}-${editor.profile.created_at}`}
-          editor={editor} existingNames={profiles.map((profile) => profile.name)} saving={saving}
+          editor={editor} existingNames={names} saving={saving}
           onClose={() => setEditor(null)} onSave={saveProfile}
         />
       )}
 
       <Modal
-        opened={Boolean(conflict)} onClose={() => setConflict(null)} title={t('common.conflictTitle')} centered
+        opened={Boolean(conflict)} onClose={() => { if (!writePending.current) setConflict(null); }} title={t('common.conflictTitle')} centered
         closeButtonProps={{ 'aria-label': t('common.close') }}
       >
         <Stack>
           <Text size="sm">{t('common.conflictMessage')}</Text>
           <Group justify="flex-end">
-            <Button variant="subtle" onClick={() => setConflict(null)}>{t('common.cancel')}</Button>
-            <Button variant="light" onClick={() => void reloadConflict()}>{t('common.reload')}</Button>
+            <Button variant="subtle" disabled={saving} onClick={() => setConflict(null)}>{t('common.cancel')}</Button>
+            <Button variant="light" disabled={saving} onClick={() => void reloadConflict()}>{t('common.reload')}</Button>
             <Button color="red" loading={saving} onClick={() => void overwriteConflict()}>{t('common.replace')}</Button>
           </Group>
         </Stack>

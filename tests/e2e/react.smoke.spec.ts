@@ -265,7 +265,7 @@ test('React entry bootstraps after Cloudflare Access', async ({ page }) => {
   expect(brandIconBox!.height).toBe(36);
   await page.goto('/#/settings/about');
   await expect(page).toHaveURL(/\/settings\/general$/);
-  await expect(page.getByRole('main').getByText('v3.2.0-alpha.1', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText('v3.2.0-alpha.2', { exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Leovikii/sing-sub');
 });
 
@@ -358,7 +358,7 @@ test('React resource tabs support keyboard, history, and responsive layouts', as
   await expect(routeSurface).toHaveCSS('transition-duration', '0.12s');
 
   const tabs = page.getByRole('tablist', { name: '资源' });
-  const nodes = tabs.getByRole('tab', { name: '节点集' });
+  const nodes = tabs.getByRole('tab', { name: '节点' });
   const templates = tabs.getByRole('tab', { name: '模板' });
   await expect(nodes).toHaveAttribute('aria-selected', 'true');
   await nodes.focus();
@@ -561,14 +561,14 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   await openApplication(page);
 
   await page.getByRole('link', { name: '资源', exact: true }).click();
-  await expect(page.getByRole('tabpanel', { name: '节点集' })).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: '节点' })).toBeVisible();
   await expect(page.getByTestId('code-editor-shell')).toHaveCount(0);
   const noNoteCard = page.getByRole('article', { name: 'client', exact: true });
   await noNoteCard.getByRole('button', { name: '预览 client', exact: true }).click();
   const noNoteDialog = page.getByRole('dialog');
   const noNoteHeader = noNoteDialog.getByTestId('entity-editor-header');
-  await expect(noNoteDialog).toHaveAccessibleName('节点集 client');
-  await expect(noNoteHeader.getByText('节点集', { exact: true })).toBeVisible();
+  await expect(noNoteDialog).toHaveAccessibleName('节点 client');
+  await expect(noNoteHeader.getByText('节点', { exact: true })).toBeVisible();
   await expect(noNoteHeader.getByText('client', { exact: true })).toBeVisible();
   await expect(noNoteHeader.getByRole('button', { name: '关闭', exact: true })).toBeVisible();
   await expect(noNoteDialog.getByText('client', { exact: true })).toHaveCount(1);
@@ -662,8 +662,8 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   await assetCard.getByRole('button', { name: '预览 edge-nodes', exact: true }).press('Enter');
   const previewDialog = page.getByRole('dialog');
   const previewHeader = previewDialog.getByTestId('entity-editor-header');
-  await expect(previewDialog).toHaveAccessibleName('节点集 edge-nodes');
-  await expect(previewHeader.getByText('节点集', { exact: true })).toBeVisible();
+  await expect(previewDialog).toHaveAccessibleName('节点 edge-nodes');
+  await expect(previewHeader.getByText('节点', { exact: true })).toBeVisible();
   await expect(previewHeader.getByText('edge-nodes', { exact: true })).toBeVisible();
   await expect(previewHeader.getByText('Edge nodes', { exact: true })).toBeVisible();
   await expect(previewHeader.getByRole('button', { name: '关闭', exact: true })).toBeVisible();
@@ -1116,7 +1116,7 @@ test('React shared card sorting saves workspace metadata, cancels, guards naviga
   await expect(page).toHaveURL(/resources\/nodes/);
   await resourceTabs.getByRole('tab', { name: '模板' }).click();
   await expect(confirm).toBeVisible();
-  await expect(resourceTabs.getByRole('tab', { name: '节点集' })).toHaveAttribute('aria-selected', 'true');
+  await expect(resourceTabs.getByRole('tab', { name: '节点' })).toHaveAttribute('aria-selected', 'true');
   await confirm.getByRole('button', { name: '取消', exact: true }).click();
   await expect(saveOrder).toBeEnabled();
   await resourceTabs.getByRole('tab', { name: '模板' }).click();
@@ -1233,6 +1233,121 @@ test('React profile order keeps revisions, retains failed drafts, and resolves c
   expect(state.stateRequests[0].postDataJSON()).toMatchObject({ expectedRevision: 'revision-1', state: { profiles: [{ name: 'beta', order: 0 }, { name: 'alpha', order: 1 }, { name: 'gamma', order: 2 }] } });
   await expect(page.getByRole('button', { name: '排序', exact: true })).toBeVisible();
   await page.reload(); await expect(page.getByRole('article').first()).toHaveAccessibleName('beta');
+});
+
+test('React profile save waits for the selected template and preserves rules', async ({ page }) => {
+  const state = await mockReactApi(page);
+  const template = 'sing-sub/templates/groups.json';
+  const rules = [{ group: 'proxy', filters: [{ action: 'include', keyword: 'edge' }] }];
+  state.templates = [{ path: template, note: '' }];
+  state.contents[template] = JSON.stringify({ outbounds: [{ type: 'selector', tag: 'proxy' }] });
+  state.profiles = [{ name: 'alpha', order: 0, note: '', templateUrl: template, nodesPath: '', rules, inboundRules: [] }];
+  const releaseTemplate = Promise.withResolvers<void>();
+  await page.route('**/api/template?*', async route => {
+    await releaseTemplate.promise;
+    await route.fallback();
+  });
+  await openApplication(page);
+  await page.getByRole('article', { name: 'alpha' }).getByRole('button', { name: '编辑' }).click();
+  const save = page.getByRole('dialog').getByRole('button', { name: '保存', exact: true });
+  await expect(save).toBeDisabled();
+  expect(state.stateRequests).toHaveLength(0);
+  releaseTemplate.resolve();
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect.poll(() => state.stateRequests.length).toBe(1);
+  expect(state.stateRequests[0].postDataJSON().state.profiles[0].rules).toEqual(rules);
+});
+
+test('React profile conflict reapplies order without replacing other administrators’ changes', async ({ page }) => {
+  const state = await mockReactApi(page);
+  const profile = (name: string, order: number, note = '') => ({ name, order, note, templateUrl: '', nodesPath: '', rules: [], inboundRules: [] });
+  state.profiles = [profile('alpha', 0), profile('beta', 1)];
+  await openApplication(page);
+  await page.getByRole('button', { name: '排序', exact: true }).click();
+  await page.getByRole('button', { name: '下移 alpha', exact: true }).click();
+  state.profiles = [profile('alpha', 0, 'updated in another session'), profile('charlie', 1), profile('beta', 2)];
+  state.revision = 2;
+  await page.route('**/api/state', async route => {
+    const request = route.request();
+    if (request.method() === 'PUT' && request.postDataJSON().expectedRevision === 'revision-1') {
+      return route.fulfill({ status: 409, json: { error: { code: 'REVISION_CONFLICT' } } });
+    }
+    await route.fallback();
+  });
+  await page.getByRole('button', { name: '保存顺序', exact: true }).click();
+  const conflict = page.getByRole('dialog', { name: '内容已被修改' });
+  await conflict.getByRole('button', { name: '覆盖', exact: true }).click();
+  await expect.poll(() => state.stateRequests.length).toBe(1);
+  expect(state.stateRequests[0].postDataJSON().state.profiles).toEqual([
+    profile('beta', 0), profile('charlie', 1), profile('alpha', 2, 'updated in another session'),
+  ]);
+});
+
+test('React resource ignores a late missing file after the editor was closed and replaced', async ({ page }) => {
+  const state = await mockReactApi(page);
+  const path = 'sing-sub/nodes/edge.json';
+  state.assets = [{ path, note: '' }];
+  const requested = Promise.withResolvers<void>();
+  const releaseResponse = Promise.withResolvers<void>();
+  await page.route('**/api/file?*', async route => {
+    requested.resolve();
+    await releaseResponse.promise;
+    await route.fulfill({ status: 404, json: { error: { code: 'ASSET_NOT_FOUND' } } });
+  });
+  await page.goto('/#/resources/nodes');
+  await page.getByRole('article', { name: 'edge' }).getByRole('button', { name: '编辑' }).click();
+  await requested.promise;
+  await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click();
+  await page.getByRole('button', { name: '新建', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  const response = page.waitForResponse(result => result.url().includes('/api/file?') && result.status() === 404);
+  releaseResponse.resolve();
+  await (await response).finished();
+  await dialog.getByRole('textbox', { name: '名称', exact: true }).fill('new-node');
+  await expect(dialog).toBeVisible();
+});
+
+test('React resource tabs share card text and footer alignment with profiles', async ({ page }) => {
+  const state = await mockReactApi(page);
+  const name = 'a-long-name-for-the-same-entity-card';
+  const note = '一段足够长的备注，用来确认资源卡片和配置卡片使用相同的换行与高度。'.repeat(3);
+  state.assets = [{ path: `sing-sub/nodes/${name}.json`, note, updatedAt: '2020-01-01T00:00:00.000Z' }];
+  state.templates = [{ path: `sing-sub/templates/${name}.json`, note }];
+  state.profiles = [{ name, order: 0, note, templateUrl: '', nodesPath: '', rules: [], inboundRules: [] }];
+  const card = page.getByRole('article', { name, exact: true });
+  const readLayout = async (footer: string) => {
+    await expect(card).toBeVisible();
+    return card.evaluate((root, { name, note, footer }) => {
+      const bounds = root.getBoundingClientRect();
+      const text = (value: string) => [...root.querySelectorAll('p')].find(item => item.textContent === value)!;
+      const title = text(name).getBoundingClientRect();
+      const summary = text(note).getBoundingClientRect();
+      const end = root.querySelector(footer)!.getBoundingClientRect();
+      return {
+        textStart: Math.round(title.left - bounds.left),
+        titleTop: Math.round(title.top - bounds.top),
+        noteTop: Math.round(summary.top - bounds.top),
+        noteHeight: Math.round(summary.height),
+        footerMiddle: Math.round(end.top + end.height / 2 - bounds.top),
+        cardHeight: Math.round(bounds.height),
+      };
+    }, { name, note, footer });
+  };
+  await openApplication(page);
+  const { footerMiddle, ...profile } = await readLayout('button[data-variant="light"]');
+  const expectSharedLayout = async (footer: string) => {
+    const { footerMiddle: middle, ...layout } = await readLayout(footer);
+    expect(layout).toEqual(profile);
+    expect(Math.abs(middle - footerMiddle)).toBeLessThanOrEqual(1);
+  };
+  await page.goto('/#/resources/nodes');
+  await expect(page.getByRole('tab', { name: '节点', exact: true })).toBeVisible();
+  await expectSharedLayout('time');
+  await page.getByRole('tab', { name: '模板', exact: true }).click();
+  await expect(card.getByText('时间未记录', { exact: true })).toBeVisible();
+  await expectSharedLayout('p:last-child');
 });
 
 test('React outbound display order persists without rewriting filter semantics and guards editor close', async ({ page }) => {

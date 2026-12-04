@@ -1,15 +1,31 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 
-export function useResourceClock() {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const refresh = () => { if (!document.hidden) setNow(Date.now()); };
-    const timer = window.setInterval(refresh, 60_000);
+const listeners = new Set<() => void>();
+let now = Date.now();
+let timer: number;
+
+function refresh() {
+  if (document.hidden) return;
+  now = Date.now();
+  listeners.forEach(listener => listener());
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  if (listeners.size === 1) {
+    timer = window.setInterval(refresh, 60_000);
     document.addEventListener('visibilitychange', refresh);
-    return () => {
+    refresh();
+  }
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
-    };
-  }, []);
-  return now;
+    }
+  };
+}
+
+export function useResourceClock() {
+  return useSyncExternalStore(subscribe, () => now);
 }

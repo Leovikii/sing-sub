@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type {
   GithubSyncConnectionRequest,
+  GithubSyncConnectionResult,
   SyncOperationRequest,
   SyncOperationResult,
   SyncStatusResult,
@@ -12,13 +13,36 @@ interface SyncStore {
   loading: boolean;
   operating: boolean;
   load: (force?: boolean) => Promise<SyncStatusResult>;
-  connect: (request: GithubSyncConnectionRequest) => Promise<SyncStatusResult>;
-  disconnect: () => Promise<SyncStatusResult>;
+  connect: (request: GithubSyncConnectionRequest) => Promise<GithubSyncConnectionResult>;
+  disconnect: () => Promise<GithubSyncConnectionResult>;
   run: (direction: 'push' | 'pull', request: SyncOperationRequest) => Promise<SyncOperationResult>;
   reset: () => void;
 }
 
-let loadPromise: Promise<SyncStatusResult> | null = null;
+let loadPromise: Promise<SyncStatusResult> | undefined;
+let activeOperation: symbol | undefined;
+
+function invalidateStatus() {
+  loadPromise = undefined;
+  useSyncStore.setState({ status: null, loading: false });
+}
+
+async function mutate<T>(operation: () => Promise<T>): Promise<T> {
+  if (activeOperation) throw new Error('Sync operation already in progress');
+  const token = Symbol();
+  activeOperation = token;
+  useSyncStore.setState({ operating: true });
+  try {
+    const result = await operation();
+    if (activeOperation === token) invalidateStatus();
+    return result;
+  } finally {
+    if (activeOperation === token) {
+      activeOperation = undefined;
+      useSyncStore.setState({ operating: false });
+    }
+  }
+}
 
 export const useSyncStore = create<SyncStore>((set, get) => ({
   status: null,
@@ -27,52 +51,35 @@ export const useSyncStore = create<SyncStore>((set, get) => ({
 
   async load(force = false) {
     if (!force && loadPromise) return loadPromise;
-    if (!force && get().status) return get().status as SyncStatusResult;
-    set({ loading: true });
-    loadPromise = api.getGithubSync()
+    const cached = get().status;
+    if (!force && cached) return cached;
+    const request = api.getGithubSync()
       .then((status) => {
-        set({ status });
+        if (loadPromise === request) set({ status });
         return status;
       })
       .finally(() => {
-        set({ loading: false });
-        loadPromise = null;
+        if (loadPromise === request) {
+          loadPromise = undefined;
+          set({ loading: false });
+        }
       });
-    return loadPromise;
+    loadPromise = request;
+    set({ loading: true });
+    return request;
   },
 
-  async connect(request) {
-    set({ operating: true });
-    try {
-      await api.connectGithubSync(request);
-      return await get().load(true);
-    } finally {
-      set({ operating: false });
-    }
-  },
+  connect: request => mutate(() => api.connectGithubSync(request)),
 
-  async disconnect() {
-    set({ operating: true });
-    try {
-      await api.disconnectGithubSync();
-      return await get().load(true);
-    } finally {
-      set({ operating: false });
-    }
-  },
+  disconnect: () => mutate(() => api.disconnectGithubSync()),
 
-  async run(direction, request) {
-    set({ operating: true });
-    try {
-      const result = direction === 'push'
-        ? await api.pushGithubSync(request)
-        : await api.pullGithubSync(request);
-      await get().load(true);
-      return result;
-    } finally {
-      set({ operating: false });
-    }
-  },
+  run: (direction, request) => mutate(() => direction === 'push'
+    ? api.pushGithubSync(request)
+    : api.pullGithubSync(request)),
 
-  reset: () => set({ status: null, loading: false, operating: false }),
+  reset() {
+    loadPromise = undefined;
+    activeOperation = undefined;
+    set({ status: null, loading: false, operating: false });
+  },
 }));

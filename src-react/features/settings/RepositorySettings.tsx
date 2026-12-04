@@ -56,6 +56,7 @@ export function RepositorySettings() {
       form.reset();
       setEditing(false);
       notifications.show({ color: 'green', message: t('repository.connected') });
+      await load().catch(() => notifications.show({ color: 'yellow', message: t('sync.refreshFailedAfterWrite') }));
     } catch {
       notifications.show({ color: 'red', message: t('errors.generic') });
     }
@@ -70,6 +71,7 @@ export function RepositorySettings() {
     onConfirm: async () => {
       try {
         await disconnect();
+        await load().catch(() => notifications.show({ color: 'yellow', message: t('sync.refreshFailedAfterWrite') }));
       } catch {
         notifications.show({ color: 'red', message: t('errors.generic') });
       }
