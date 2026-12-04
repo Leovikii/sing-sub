@@ -1314,7 +1314,10 @@ test('React resource tabs share card text and footer alignment with profiles', a
   const name = 'a-long-name-for-the-same-entity-card';
   const note = '一段足够长的备注，用来确认资源卡片和配置卡片使用相同的换行与高度。'.repeat(3);
   state.assets = [{ path: `sing-sub/nodes/${name}.json`, note, updatedAt: '2020-01-01T00:00:00.000Z' }];
-  state.templates = [{ path: `sing-sub/templates/${name}.json`, note }];
+  state.templates = [
+    { path: `sing-sub/templates/${name}.json`, note },
+    { path: 'sing-sub/templates/another-template.json', note: '' },
+  ];
   state.profiles = [{ name, order: 0, note, templateUrl: '', nodesPath: '', rules: [], inboundRules: [] }];
   const card = page.getByRole('article', { name, exact: true });
   const readLayout = async (footer: string) => {
@@ -1328,6 +1331,7 @@ test('React resource tabs share card text and footer alignment with profiles', a
       return {
         textStart: Math.round(title.left - bounds.left),
         titleTop: Math.round(title.top - bounds.top),
+        noteStart: Math.round(summary.left - bounds.left),
         noteTop: Math.round(summary.top - bounds.top),
         noteHeight: Math.round(summary.height),
         footerMiddle: Math.round(end.top + end.height / 2 - bounds.top),
@@ -1344,10 +1348,17 @@ test('React resource tabs share card text and footer alignment with profiles', a
   };
   await page.goto('/#/resources/nodes');
   await expect(page.getByRole('tab', { name: '节点', exact: true })).toBeVisible();
+  await expect(card.getByRole('button', { name: /调整.*顺序/ })).toHaveCount(0);
   await expectSharedLayout('time');
+  const nodeTime = await card.locator('time').boundingBox();
+  const nodeCard = await card.boundingBox();
   await page.getByRole('tab', { name: '模板', exact: true }).click();
   await expect(card.getByText('时间未记录', { exact: true })).toBeVisible();
   await expectSharedLayout('p:last-child');
+  expect(profile.textStart).toBe(49);
+  const templateTime = await card.getByText('时间未记录', { exact: true }).boundingBox();
+  const templateCard = await card.boundingBox();
+  expect(nodeTime!.x - nodeCard!.x).toBeCloseTo(templateTime!.x - templateCard!.x);
 });
 
 test('React outbound display order persists without rewriting filter semantics and guards editor close', async ({ page }) => {

@@ -132,7 +132,7 @@ export function EntityCard({ id, name, note, actions, footer, footerAction, onPr
   const index = positions.get(id) ?? -1;
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id, disabled: !canSort || saving });
   return <Card ref={setNodeRef} role="article" aria-label={name} withBorder radius="lg" pos="relative"
-    className={[classes.card, !canSort && classes.single, sorting && classes.sorting, children && classes.formCard, isDragging && classes.dragging].filter(Boolean).join(' ')}
+    className={[classes.card, sorting && classes.sorting, children && classes.formCard, isDragging && classes.dragging].filter(Boolean).join(' ')}
     style={{ transform: CSS.Transform.toString(transform), transition }}>
     {onPreview && <UnstyledButton className={classes.preview} disabled={sorting} onClick={onPreview} aria-label={previewLabel} />}
     {canSort && <Tooltip label={t('sorting.handle', { name })} events={{ hover: true, focus: true, touch: false }}>
