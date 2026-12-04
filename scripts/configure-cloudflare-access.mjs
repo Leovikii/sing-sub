@@ -264,7 +264,9 @@ export async function configureWorkerAccess(api, accountId, workerId, name, emai
 }
 
 export async function verifyPublicAccess(origin, issuer, request, wait) {
-  for (let attempt = 0; attempt < 6; attempt++) {
+  const attempts = 13;
+  let failure = '';
+  for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       const probe = (path, subscription = false) => request(`${origin}${path}`, {
         redirect: 'manual', signal: AbortSignal.timeout(5000),
@@ -282,11 +284,19 @@ export async function verifyPublicAccess(origin, issuer, request, wait) {
         return target.origin === issuer &&
           /^\/cdn-cgi\/access\/login(?:\/|$)/.test(target.pathname);
       };
-      if ([page, asset, api].every(accessRedirect) && sub.status === 404 && (await sub.json())?.error?.code === 'NOT_FOUND') return;
+      const checks = [
+        ['/', page, accessRedirect(page)],
+        ['/favicon.svg', asset, accessRedirect(asset)],
+        ['/api/bootstrap', api, accessRedirect(api)],
+        [SUBSCRIPTION_PATH, sub, sub.status === 404 && (await sub.json().catch(() => null))?.error?.code === 'NOT_FOUND'],
+      ];
+      const failed = checks.filter(([, , passed]) => !passed);
+      if (failed.length === 0) return;
+      failure = failed.map(([path, response]) => `${path}: HTTP ${response.status}`).join(', ');
     } catch {
-      // The deployment and Access rule can take a moment to become visible together.
+      failure = 'probe request or redirect could not be read';
     }
-    if (attempt < 5) await wait(2000);
+    if (attempt + 1 < attempts) await wait(5000);
   }
-  throw new Error(`Access verification failed for ${origin}; check the Worker application and its subscription path override`);
+  throw new Error(`Access verification failed for ${origin} after ${attempts} attempts (${failure})`);
 }
