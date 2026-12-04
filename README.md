@@ -10,12 +10,20 @@ Sing Sub is a self-hosted web app for editing and distributing [sing-box](https:
 
 ## Deployment
 
-1. Enable R2 on your Cloudflare account. Set the scoped `CLOUDFLARE_API_TOKEN` and your `SING_SUB_ADMIN_EMAIL` in the shell.
-2. Run `npm ci` and `npm run deploy`. The installer enables email one-time PIN and Passkey for Sing-Sub in Cloudflare Access and grants access to the configured email address. This address can sign in without Cloudflare account membership.
-3. Open the URL printed by the installer to sign in with an email code or enroll a Passkey on the Access login page. For an existing Sing-Sub Access installation, rerun `npm run deploy` with the original administrator email to enable both methods.
-4. For automatic code updates, connect your fork under **Settings → Builds**. Set the build and deploy commands to `npm run build` and `npm run deploy:cloudflare`.
+1. Fork this repository and enable R2 in Cloudflare. Under **Workers & Pages → Create application → GitHub**, select your fork and name the Worker `sing-sub`.
+2. Select `main` as the production branch. Set the build command to `npm run build` and the deploy command to `npm run deploy:cloudflare`.
+3. Keep the default Workers Builds deployment authorization. Add the installation settings under **Cloudflare dashboard → Workers & Pages → sing-sub → Settings → Build → Build variables and secrets**.
 
-See the [deployment guide](docs/operations/release-and-recovery.md) for token permissions and the [upgrade guide](docs/operations/workspace-upgrade.md) for existing installations.
+   | Name | Type | Value |
+   | --- | --- | --- |
+   | `CLOUDFLARE_ACCOUNT_ID` | Variable | Optional. Set your account ID if the installer cannot select an account automatically |
+   | `SING_SUB_ADMIN_EMAIL` | Secret | An administrator email you can access |
+   | `SING_SUB_ACCESS_API_TOKEN` | Secret | [A temporary token with Zero Trust Write for your account](docs/operations/release-and-recovery.md#首次安装) |
+
+4. Deploy and open the Worker URL. Sign in with an email code, then enroll a Passkey from the Access login page if desired.
+5. After verifying sign-in, remove the two setup secrets from the build settings and revoke the temporary Zero Trust token. Future pushes to `main` deploy automatically.
+
+Already running Sing Sub? See the [upgrade guide](docs/operations/workspace-upgrade.md) before deploying.
 
 ## Usage
 

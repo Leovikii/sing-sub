@@ -4,10 +4,13 @@
 
 ## 首次安装
 
-1. 启用账号的 R2。已有 Zero Trust 组织会复用。账号具备开通条件时安装器会创建组织；如果 Cloudflare 要求开通订阅或完善账单资料，先在 Cloudflare 完成该步骤。
-2. 为部署使用限定账号的 API Token。需要 Workers Scripts 和 Workers R2 Storage 的写入权限，以及 Access 组织和应用策略的读写权限。可用 `Zero Trust Write`，或组合 `Access: Organizations, Identity Providers, and Groups Write` 和 `Access: Apps and Policies Write`。使用 `CLOUDFLARE_ACCOUNT_ID` 直接选账号。省略时安装器会尝试列出账号，只有一个账号时自动选用。
-3. 设置 `CLOUDFLARE_API_TOKEN` 和 `SING_SUB_ADMIN_EMAIL`，执行 `npm ci`、`npm run deploy`。已有 `workers.dev` 子域名会复用。新账号可用 `SING_SUB_WORKERS_SUBDOMAIN` 指定，省略时按账号生成默认值。
-4. 用获准邮箱登录输出的站点。首次成功打开后台时创建空工作区。自带规则链接已在 3.2 退场，模板可继续使用外部 sing-box 规则源。
+按 [README 的面板步骤](../../README_zh-CN.md#部署)配置 Workers Builds。已有实例在 **Cloudflare 控制台 → Workers & Pages → sing-sub → Settings → Build → Build variables and secrets** 填写初装配置，再到 **Deployments → View build history** 重试构建。**Settings → Variables and Secrets** 是 Worker 的运行时设置，部署脚本使用 **Build variables and secrets**。
+
+Workers Builds 的部署 Token 默认由 Cloudflare 创建，继续用于 Worker 和 R2。另建一个只授权目标账号的临时 Token，授予 `Zero Trust Write`，将它保存为构建 Secret `SING_SUB_ACCESS_API_TOKEN`，并将管理员邮箱保存为构建 Secret `SING_SUB_ADMIN_EMAIL`。也可以用 `Access: Organizations, Identity Providers, and Groups Write` 与 `Access: Apps and Policies Write` 代替 `Zero Trust Write`。如果面板里已有手动添加的 `CLOUDFLARE_API_TOKEN` 安装 Secret，请移除它，以便继续使用 Workers Builds 原有授权。安装器无法自动选定账号时，再添加 `CLOUDFLARE_ACCOUNT_ID` 构建变量。[Cloudflare 构建配置](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
+
+已有 `workers.dev` 子域名和 Zero Trust 组织会复用。新账号可用 `SING_SUB_WORKERS_SUBDOMAIN` 指定子域名，省略时由安装器生成。如果 Cloudflare 要求开通 Zero Trust 或完善账单资料，先在面板完成。首次成功登录后会创建空工作区。
+
+从本地安装时，先运行 `npm ci`，再执行 `npx wrangler login` 或通过 `CLOUDFLARE_API_TOKEN` 提供 Worker 和 R2 部署授权。设置上面的两个初装变量后，运行 `npm run deploy`。
 
 安装器先确保私有桶及 Worker 记录存在，再为 Worker 绑定 Access 应用。它自动创建或复用团队级 One-time PIN 和 Passkeys 提供方，Sing-Sub 仅启用这两种登录方式并仅授权 `SING_SUB_ADMIN_EMAIL`。通常无需在控制台手动配置登录方式。团队中设为接受所有身份提供方的其他 Access 应用，也可能显示此次新增的登录方式。
 
@@ -23,7 +26,7 @@
 
 ## 日常更新
 
-在 Workers Builds 授权连接 fork，选择要部署的分支，构建命令为 `npm run build`，部署命令为 `npm run deploy:cloudflare`。普通更新复用 `ACCESS_ISSUER`、`ACCESS_AUDIENCE` 和 `SUBSCRIPTION_SIGNING_SECRET`，无需在构建环境填写 `SING_SUB_ADMIN_EMAIL` 或初装所用的 Access 写入令牌。更新保留生产预览入口关闭的设置。
+首次登录验收通过后，移除安装用的两个构建 Secret 并撤销安装 Token。后续推送生产分支时，Workers Builds 使用日常部署授权，并复用 Worker 的 `ACCESS_ISSUER`、`ACCESS_AUDIENCE` 和 `SUBSCRIPTION_SIGNING_SECRET`。
 
 ## 恢复与回滚
 

@@ -9,7 +9,13 @@ const audience = 'a'.repeat(64);
 const origin = 'https://sing-sub.team.workers.dev';
 const issuer = 'https://identity.cloudflareaccess.com';
 const scope = '/client/v4/accounts/' + accountId;
-const environment = { CLOUDFLARE_API_TOKEN: 'test-api-token', SING_SUB_ADMIN_EMAIL: 'ADMIN@example.com' };
+const workerToken = 'test-worker-token';
+const accessToken = 'test-access-token';
+const environment = {
+  CLOUDFLARE_API_TOKEN: workerToken,
+  SING_SUB_ACCESS_API_TOKEN: accessToken,
+  SING_SUB_ADMIN_EMAIL: 'ADMIN@example.com',
+};
 const names = ['ACCESS_ISSUER', 'ACCESS_AUDIENCE', 'SUBSCRIPTION_SIGNING_SECRET'];
 const loginProviders = [{ id: 'email-idp', type: 'onetimepin' }, { id: 'passkey-idp', type: 'passkeys' }];
 const loginIds = loginProviders.map(provider => provider.id);
@@ -55,7 +61,8 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
       return new Response(null, { status: 302, headers: { Location: issuer + '/cdn-cgi/access/login/sing-sub' } });
     }
 
-    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test-api-token');
+    const token = url.pathname.startsWith(scope + '/access/') ? accessToken : workerToken;
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer ' + token);
     const body = init?.body ? JSON.parse(String(init.body)) : null;
     switch (url.pathname) {
       case '/client/v4/accounts':
@@ -129,7 +136,10 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
   });
 
   const run = vi.fn(async (args: string[], config?: { environment?: Record<string, string> }) => {
+    expect(config?.environment).not.toHaveProperty('SING_SUB_ACCESS_API_TOKEN');
+    if (args[0] === 'auth') return wrangler(0, JSON.stringify({ type: 'oauth', token: workerToken }));
     expect(config?.environment?.CLOUDFLARE_ACCOUNT_ID).toBe(accountId);
+    expect(config?.environment?.CLOUDFLARE_API_TOKEN).not.toBe(accessToken);
     calls.push('wrangler ' + args.join(' '));
     if (args[0] === 'secret') return listSecrets(options.existingSecret === false ? [] : names);
     if (args[0] === 'r2' && args[2] === 'info' && !bucketExists) return wrangler(1, '', '[code: 10006]');
@@ -176,6 +186,26 @@ describe('Cloudflare deployment', () => {
     expect(f.calls.filter(call => call === 'POST ' + scope + '/access/organizations')).toHaveLength(1);
     expect(f.calls.filter(call => call === 'POST ' + scope + '/access/identity_providers')).toHaveLength(2);
     expect(f.uploaded[1]).toEqual({ ACCESS_ISSUER: issuer, ACCESS_AUDIENCE: audience });
+    expect(f.run.mock.calls.every(([, config]) => config?.environment?.CLOUDFLARE_API_TOKEN === workerToken)).toBe(true);
+  });
+
+  it('reuses Wrangler authentication when the deployment token is not set in the environment', async () => {
+    const f = fixture({ existing: true, legacyApp: true });
+    await expect(deployCloudflare({ ...f.args, environment: {
+      CLOUDFLARE_ACCOUNT_ID: accountId, SING_SUB_ADMIN_EMAIL: environment.SING_SUB_ADMIN_EMAIL,
+      SING_SUB_ACCESS_API_TOKEN: accessToken,
+    } })).resolves.toMatchObject({ configuredAccess: true });
+    expect(f.run.mock.calls[0][0]).toEqual(['auth', 'token', '--json']);
+    expect(f.run.mock.calls.at(-1)?.[1]?.environment?.CLOUDFLARE_API_TOKEN).toBeUndefined();
+  });
+
+  it('requires the dedicated Access token before making changes', async () => {
+    const f = fixture();
+    await expect(deployCloudflare({ ...f.args, environment: {
+      CLOUDFLARE_API_TOKEN: workerToken, SING_SUB_ADMIN_EMAIL: environment.SING_SUB_ADMIN_EMAIL,
+    } })).rejects.toThrow('SING_SUB_ACCESS_API_TOKEN');
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.run).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('upgrades in place and reuses both providers (reusable policy: %s)', async (reusablePolicy) => {
