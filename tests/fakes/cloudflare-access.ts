@@ -16,9 +16,11 @@ export async function accessAssertion(overrides: Record<string, unknown> = {}): 
 }
 
 export function stubAccessKeys(otherFetch: typeof fetch = globalThis.fetch) {
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+  const fetchKeys = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input) !== endpoint) return otherFetch(input, init);
     const jwk = await crypto.subtle.exportKey('jwk', (await keyPair).publicKey);
     return Response.json({ keys: [{ ...jwk, kid: 'test-key', alg: 'RS256', use: 'sig' }] });
   });
+  vi.stubGlobal('fetch', fetchKeys);
+  return fetchKeys;
 }
