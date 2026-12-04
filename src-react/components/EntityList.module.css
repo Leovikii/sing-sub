@@ -31,7 +31,6 @@
 }
 .handle:active { cursor: grabbing; }
 .card:hover .handle, .card:focus-within .handle, .sorting .handle { opacity: 1; }
-.single { padding-left: 16px; }
 .preview { position: absolute; inset: 0; z-index: 1; border-radius: inherit; }
 .action { position: relative; z-index: 2; }
 .note { min-height: 2.9em; overflow-wrap: anywhere; }
