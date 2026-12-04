@@ -14,7 +14,7 @@
 | 自动化部署 | IN_PROGRESS | 安装器、配置复用、冲突保护和部署探针已本地验证。等待真实 Cloudflare 初装、重跑及原订阅刷新 |
 | 拆分部署权限 | DONE | 生产已用独立 Zero Trust Token 配置 Access，并由 Workers Builds 发布 Worker |
 | Alpha.2 前端修复 | DONE | 节点文案和共享卡片、配置冲突、请求时序及大列表性能 |
-| Alpha.2 部署指南 | DONE | 按面板操作记录首次安装、验证、更新和添加管理员 |
+| Alpha.2 部署指南 | DONE | 中英文根 README 均列出首次安装、登录验收、日常更新和添加管理员的面板步骤，运维指南补充本地部署和故障排查 |
 | 下个测试版兼容退场 | TODO | 核对已迁移实例的 current、previous 和 sync base，再删除离线工具、旧快照读取、旧同步投影及专属测试。`alpha.1` 保留升级工具 |
 
 ## Alpha 验收
