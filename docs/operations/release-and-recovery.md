@@ -6,6 +6,8 @@
 
 按 [README 的面板步骤](../../README_zh-CN.md#部署)配置 Workers Builds。已有实例在 **Cloudflare 控制台 → Workers & Pages → sing-sub → Settings → Build → Build variables and secrets** 填写初装配置，再到 **Deployments → View build history** 重试构建。**Settings → Variables and Secrets** 是 Worker 的运行时设置，部署脚本使用 **Build variables and secrets**。
 
+如果日志显示 `Install Access first by setting SING_SUB_ADMIN_EMAIL`，先确认邮箱和临时 Token 均已保存到生产分支的构建设置。带有「保存版本」和「部署」按钮的密钥弹窗属于 Worker 运行时设置。
+
 Workers Builds 的部署 Token 默认由 Cloudflare 创建，继续用于 Worker 和 R2。另建一个只授权目标账号的临时 Token，授予 `Zero Trust Write`，将它保存为构建 Secret `SING_SUB_ACCESS_API_TOKEN`，并将管理员邮箱保存为构建 Secret `SING_SUB_ADMIN_EMAIL`。也可以用 `Access: Organizations, Identity Providers, and Groups Write` 与 `Access: Apps and Policies Write` 代替 `Zero Trust Write`。如果面板里已有手动添加的 `CLOUDFLARE_API_TOKEN` 安装 Secret，请移除它，以便继续使用 Workers Builds 原有授权。安装器无法自动选定账号时，再添加 `CLOUDFLARE_ACCOUNT_ID` 构建变量。[Cloudflare 构建配置](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
 
 已有 `workers.dev` 子域名和 Zero Trust 组织会复用。新账号可用 `SING_SUB_WORKERS_SUBDOMAIN` 指定子域名，省略时由安装器生成。如果 Cloudflare 要求开通 Zero Trust 或完善账单资料，先在面板完成。首次成功登录后会创建空工作区。
