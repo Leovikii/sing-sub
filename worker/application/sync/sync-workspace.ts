@@ -14,11 +14,6 @@ import {
   type SyncTreeState,
 } from '../../domain/sync/sync-state';
 import {
-  createCompilerSource,
-  createSrsJobId,
-  SRS_COMPILER_VERSION,
-} from '../../domain/rulesets/compiler-source';
-import {
   exportSyncBusinessFiles,
   exportWorkspaceForSync,
   hashSyncFiles,
@@ -60,6 +55,7 @@ interface LoadedSyncContext {
   remote: SyncTreeState;
   importedRemote: ImportedSyncTree;
   base: SyncBaseState | null;
+  requiresNewBase: boolean;
   analysis: ReturnType<typeof analyzeSyncState>;
 }
 
@@ -96,7 +92,7 @@ async function loadSyncContext(
   };
   let importedRemote: ImportedSyncTree;
   try {
-    importedRemote = await importSyncTree(download.files, { requireMetadata: current.snapshot.sync.baseFormatVersion === 3, manifestContent: download.manifestContent });
+    importedRemote = await importSyncTree(download.files, { requireMetadata: (current.snapshot.sync.baseFormatVersion ?? 2) >= 3, manifestContent: download.manifestContent });
   } catch (error) {
     if (!(error instanceof SyncTreeValidationError)) throw error;
     throw new InvalidRemoteSyncTreeError(current, local, {
@@ -115,10 +111,12 @@ async function loadSyncContext(
   const sync = current.snapshot.sync;
   const expectedRepository = repositoryName(dependencies.connection).toLowerCase();
   let base: SyncBaseState | null = null;
+  const storedBase = sync.baseRepository?.toLowerCase() === expectedRepository;
+  const requiresNewBase = storedBase && sync.baseFormatVersion !== 4;
   if (sync.baseWorkspaceRevision && sync.baseRemoteRevision && sync.baseContentHash &&
-      sync.baseRepository?.toLowerCase() === expectedRepository) {
+      storedBase && !requiresNewBase) {
     const baseSnapshot = await dependencies.workspaceStore.readRevision(workspaceId, sync.baseWorkspaceRevision);
-    const baseBusiness = await exportSyncBusinessFiles(baseSnapshot, sync.baseFormatVersion ?? 2);
+    const baseBusiness = await exportSyncBusinessFiles(baseSnapshot);
     if (baseBusiness.contentHash !== (sync.baseWorkspaceContentHash ?? sync.baseContentHash)) throw new SyncBaseInvalidError();
     base = {
       revision: sync.baseWorkspaceRevision,
@@ -129,14 +127,15 @@ async function loadSyncContext(
       files: baseBusiness.files,
     };
   }
-  return {
-    current,
-    local,
-    remote,
-    importedRemote,
-    base,
-    analysis: analyzeSyncState(base, local, remote),
-  };
+  const analysis = analyzeSyncState(base, local, remote);
+  if (requiresNewBase) {
+    analysis.canPush = false;
+    analysis.canPull = false;
+    analysis.requiresResolution = true;
+    analysis.localChanges = diffSyncFiles(remote.files, local.files);
+    analysis.remoteChanges = diffSyncFiles(local.files, remote.files);
+  }
+  return { current, local, remote, importedRemote, base, requiresNewBase, analysis };
 }
 
 export async function getWorkspaceSyncStatus(
@@ -249,7 +248,7 @@ function syncedMetadata(
     baseWorkspaceRevision,
     baseRemoteRevision,
     baseContentHash,
-    baseFormatVersion: 3,
+    baseFormatVersion: 4,
     baseRepository: repositoryName(connection),
     updatedAt,
   };
@@ -363,7 +362,10 @@ export async function pushWorkspaceToGithub(
   if (context.current.revision !== command.expectedRevision) {
     throw new WorkspaceConflictError(command.expectedRevision, context.current.revision);
   }
-  if (context.analysis.sameContent && context.local.serializedHash === context.remote.serializedHash) {
+  if (context.requiresNewBase && !command.overwrite) {
+    throw new SyncConflictError(context.analysis.status, 'push');
+  }
+  if (!context.importedRemote.needsFormatUpgrade && context.analysis.sameContent && context.local.serializedHash === context.remote.serializedHash) {
     if (context.base?.remoteRevision === context.remote.revision &&
         context.base.contentHash === context.local.contentHash) {
       return {
@@ -414,39 +416,6 @@ export async function pushWorkspaceToGithub(
   };
 }
 
-async function pulledBuilds(
-  current: WorkspaceSnapshot,
-  imported: ImportedSyncTree,
-  revisionId: string,
-  createdAt: string,
-): Promise<WorkspaceSnapshot['builds']> {
-  const builds: WorkspaceSnapshot['builds'] = {};
-  for (const [rulesetId, asset] of Object.entries(imported.assets.rulesets)) {
-    const source = await createCompilerSource(asset.content);
-    const previous = current.builds[rulesetId];
-    if (previous?.sourceHash === source.sourceHash) {
-      builds[rulesetId] = previous;
-      continue;
-    }
-    builds[rulesetId] = {
-      jobId: await createSrsJobId({
-        workspaceId: current.workspaceId,
-        rulesetId,
-        sourceRevision: revisionId,
-        sourceHash: source.sourceHash,
-        compilerVersion: SRS_COMPILER_VERSION,
-      }),
-      rulesetId,
-      sourceHash: source.sourceHash,
-      compilerVersion: SRS_COMPILER_VERSION,
-      status: 'none',
-      ...(previous?.activeArtifact ? { activeArtifact: previous.activeArtifact } : {}),
-      updatedAt: createdAt,
-    };
-  }
-  return builds;
-}
-
 export async function pullWorkspaceFromGithub(
   dependencies: SyncWorkspaceDependencies,
   command: { workspaceId: string; expectedRevision: string; overwrite: boolean },
@@ -460,6 +429,9 @@ export async function pullWorkspaceFromGithub(
   }
   if (context.current.revision !== command.expectedRevision) {
     throw new WorkspaceConflictError(command.expectedRevision, context.current.revision);
+  }
+  if (context.requiresNewBase && !command.overwrite) {
+    throw new SyncConflictError(context.analysis.status, 'pull');
   }
   if (context.analysis.sameContent && context.local.serializedHash === context.remote.serializedHash) {
     if (context.base?.remoteRevision === context.remote.revision &&
@@ -488,7 +460,6 @@ export async function pullWorkspaceFromGithub(
   }
   const createdAt = new Date().toISOString();
   const revisionId = crypto.randomUUID();
-  const builds = await pulledBuilds(context.current.snapshot, context.importedRemote, revisionId, createdAt);
   const importedProjection = await exportSyncBusinessFiles(context.importedRemote);
   const result = await dependencies.workspaceStore.publish({
     workspaceId: command.workspaceId,
@@ -501,7 +472,6 @@ export async function pullWorkspaceFromGithub(
       profiles: context.importedRemote.profiles,
       assets: context.importedRemote.assets,
       metadata: context.importedRemote.metadata,
-      builds,
       sync: { ...syncedMetadata(
         dependencies.connection, revisionId, context.remote.revision, context.remote.contentHash, createdAt,
         importedProjection.contentHash === context.remote.contentHash ? 'synced' : 'local-ahead',

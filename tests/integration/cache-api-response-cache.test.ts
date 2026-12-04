@@ -9,7 +9,6 @@ import { InMemoryCacheApi } from '../fakes/in-memory-cache-api';
 const identity: RevisionedCacheIdentity = {
   workspaceId: 'workspace-1',
   revision: 'revision-1',
-  resource: 'subscription-json',
   entityId: 'profile-1',
 };
 
@@ -32,13 +31,6 @@ describe('CacheApiResponseCache', () => {
 
     await expect(cache.get({ ...identity, revision: 'revision-2' })).resolves.toBeNull();
     await expect(cache.get(identity)).resolves.toMatchObject({ body: new Uint8Array([1]) });
-  });
-
-  it('separates subscription and SRS resources', () => {
-    const subscriptionUrl = revisionedCacheRequest(identity).url;
-    const srsUrl = revisionedCacheRequest({ ...identity, resource: 'srs' }).url;
-
-    expect(subscriptionUrl).not.toBe(srsUrl);
   });
 
   it('treats eviction as a cache miss', async () => {

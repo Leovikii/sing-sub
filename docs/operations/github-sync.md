@@ -1,6 +1,6 @@
 # GitHub 可编辑同步
 
-GitHub 是可选的站外备份和 IDE 编辑介质，R2 `primary` workspace 始终是在线唯一真相来源。未连接 GitHub 时，登录、CRUD、配置订阅、ruleset JSON 和未启用 SRS 的全部功能保持可用。
+GitHub 是可选的站外备份和 IDE 编辑介质，R2 `primary` workspace 始终是在线唯一真相来源。未连接 GitHub 时仍可管理工作区和使用配置订阅。
 
 ## 受管范围
 
@@ -10,14 +10,13 @@ Worker 只管理以下路径：
 sing-sub/configs/*.json
 sing-sub/nodes/*.json
 sing-sub/templates/*.json
-sing-sub/rulesets/*.json
 sing-sub/metadata.json
 sing-sub/manifest.json
 ```
 
-editable-sync manifest 使用 schema v3，metadata 使用 schema v1；正文位于 configs、nodes、templates、rulesets，备注、排序和时间等位于 metadata。metadata 缺失、损坏或缺少现存实体记录时会阻止拉取。旧 adapters/patches 目录不参与同步，可自行删除。旧 v2 工作区须先通过 3.1.2 [完成升级](./workspace-upgrade.md)。
+3.2 的 editable-sync manifest 使用 schema v4，metadata 使用 schema v1。正文位于 configs、nodes 和 templates，备注、排序和时间位于 metadata。metadata 缺失、损坏或缺少现存实体记录时会阻止拉取。旧 v2 工作区须先通过 3.1.2 [完成升级](./workspace-upgrade.md)。
 
-`.github/workflows/compile-srs.yml` 只由 SRS provisioner 管理。README、源码、其他 workflow 和任意非受管路径在同步 push 中通过 Git base tree 原样保留。SRS 二进制、build/job 状态、PAT、Cookie、订阅 Token 和短期 ticket 不进入同步树。
+旧 `sing-sub/rulesets/`、编译 workflow 和其他非受管文件在 push 时保留。首次从旧同步基线升级时，先核对差异并确认同步方向。PAT 和订阅凭据仅保存在部署内。
 
 业务 JSON 保留对象字段与数组顺序，使用两空格缩进、LF 和单个末尾换行。远端文件在比较前先解析并重新规范化，因此只修改缩进或 key 顺序不会产生业务冲突。
 
@@ -32,9 +31,7 @@ editable-sync manifest 使用 schema v3，metadata 使用 schema v1；正文位�
 - Metadata：read-only，GitHub 自动授予。
 - Contents：read and write。
 
-额外启用 SRS 时还需要 Workflows 与 Actions 的 read and write。同步连接不会自动启用 SRS；SRS 开关继续使用独立 `/api/srs-compiler` 命令。
-
-`DELETE /api/github-sync/connection` 停止后续 GitHub 访问并禁用 SRS dispatch，但不会删除 R2 数据、GitHub 文件、历史 commit 或已安装 workflow。
+`DELETE /api/github-sync/connection` 停止后续 GitHub 访问。断开连接后，R2 数据、GitHub 文件与历史 commit 仍可用于恢复。
 
 ## 状态与方向
 
@@ -65,9 +62,7 @@ POST /api/github-sync/pull { expectedRevision, resolution: "safe" }
 - Pull 固定一个 remote commit，完整下载并校验路径、UTF-8、数量、大小、JSON schema、文件名和引用后，才以 expected R2 revision 发布完整 workspace。验证失败不会产生部分可见数据。
 - Push 覆盖后可从 Git commit history 恢复；Pull 覆盖前的 R2 revision 仍在 retention 历史中，sync base revision 始终受保护。
 - 空 private repository 可由首次 overwrite push 直接建立默认分支，不要求用户先手工创建 README commit。
-- bucket/account 级恢复先用管理员口令创建空 workspace，再在仓库设置中连接 private repository 并执行显式 pull。pull 固定 remote commit、执行同一结构校验，并把新的 R2 revision 与 GitHub commit 登记为 sync base。
-
-Pull 改变 ruleset source 且 SRS 已启用时，会调用既有 reconcile/dispatch 流程。同步成功不依赖编译成功；编译补建失败通过 `SRS_RECONCILE_FAILED` warning 暴露，JSON ruleset 与已拉取的 R2 数据仍保持有效。
+- bucket/account 级恢复先通过 Cloudflare Access 打开后台初始化空工作区，再连接私有仓库并明确执行 pull。pull 固定远端 commit，完成结构校验后登记同步基准。
 
 ## API 清单
 
@@ -79,4 +74,4 @@ POST   /api/github-sync/push
 POST   /api/github-sync/pull
 ```
 
-所有接口要求管理员 signed Cookie。浏览器通过 framework-neutral typed API client 调用这些接口，不直接接触 GitHub credential 或存储实现。
+所有接口需要 Cloudflare Access。浏览器通过 typed API client 调用，GitHub 凭据保存在 Worker 的私有存储内。

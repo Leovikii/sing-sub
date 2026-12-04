@@ -1,5 +1,4 @@
 import {
-  Alert,
   Badge,
   Button,
   Code,
@@ -7,7 +6,6 @@ import {
   Paper,
   PasswordInput,
   Stack,
-  Switch,
   Text,
   TextInput,
 } from '@mantine/core';
@@ -20,22 +18,16 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 import { useSyncStore } from '../../stores/sync';
-import { useWorkspaceStore } from '../../stores/workspace';
 
 export function RepositorySettings() {
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
   const status = useSyncStore((state) => state.status);
-  const compiler = useSyncStore((state) => state.compiler);
   const loading = useSyncStore((state) => state.loading);
   const operating = useSyncStore((state) => state.operating);
   const load = useSyncStore((state) => state.load);
-  const loadCompiler = useSyncStore((state) => state.loadCompiler);
   const connect = useSyncStore((state) => state.connect);
   const disconnect = useSyncStore((state) => state.disconnect);
-  const setCompiler = useSyncStore((state) => state.setCompiler);
-  const replaceWorkspace = useWorkspaceStore((state) => state.replace);
-  const workspaceState = useWorkspaceStore((state) => state.state);
 
   const form = useForm({
     mode: 'controlled',
@@ -47,10 +39,10 @@ export function RepositorySettings() {
   });
 
   useEffect(() => {
-    void Promise.all([load(), loadCompiler()]).catch(() => {
+    void load().catch(() => {
       notifications.show({ color: 'red', message: t('errors.generic') });
     });
-  }, [load, loadCompiler, t]);
+  }, [load, t]);
 
   const beginEdit = () => {
     form.setValues({ ownerRepo: status?.repository ?? '', pat: '' });
@@ -61,7 +53,6 @@ export function RepositorySettings() {
     const [owner, repo] = ownerRepo.trim().split('/');
     try {
       await connect({ owner, repo, pat });
-      await loadCompiler();
       form.reset();
       setEditing(false);
       notifications.show({ color: 'green', message: t('repository.connected') });
@@ -79,27 +70,11 @@ export function RepositorySettings() {
     onConfirm: async () => {
       try {
         await disconnect();
-        await loadCompiler();
       } catch {
         notifications.show({ color: 'red', message: t('errors.generic') });
       }
     },
   });
-
-  const toggleCompiler = async (enabled: boolean) => {
-    try {
-      const result = await setCompiler(enabled);
-      if (result.reconcile?.revision) replaceWorkspace(workspaceState, result.reconcile.revision);
-      notifications.show({ color: 'green', message: t('repository.srsCompiler') });
-    } catch {
-      notifications.show({ color: 'red', message: t('repository.compilerError') });
-    }
-  };
-
-  const changingRepository = Boolean(
-    status?.repository && form.values.ownerRepo
-    && status.repository.toLowerCase() !== form.values.ownerRepo.toLowerCase(),
-  );
 
   return (
     <Stack gap="lg">
@@ -146,7 +121,6 @@ export function RepositorySettings() {
                     {...form.getInputProps('pat')}
                   />
                 </Group>
-                {changingRepository && <Alert color="yellow">{t('repository.differentRepositoryWarning')}</Alert>}
                 <Group justify="flex-end">
                   {status?.connected && (
                     <Button type="button" variant="subtle" onClick={() => setEditing(false)}>{t('common.cancel')}</Button>
@@ -161,26 +135,6 @@ export function RepositorySettings() {
         </Stack>
       </Paper>
 
-      <Paper withBorder radius="lg" p="lg">
-        <Group justify="space-between" align="center" wrap="wrap">
-          <div>
-            <Text fw={600}>{t('repository.srsCompiler')}</Text>
-            <Text c="dimmed" size="sm">{t('repository.srsHint')}</Text>
-          </div>
-          <Group>
-            <Badge color={compiler?.status === 'error' ? 'red' : compiler?.enabled ? 'teal' : 'gray'}>
-              {operating ? t('common.loading') : t(compiler?.enabled ? 'common.enabled' : 'common.disabled')}
-            </Badge>
-            <Switch
-              aria-label={t('repository.srsCompiler')}
-              checked={compiler?.enabled ?? false}
-              disabled={operating || !status?.connected}
-              onChange={(event) => void toggleCompiler(event.currentTarget.checked)}
-            />
-          </Group>
-        </Group>
-        {compiler?.errorCode && <Alert color="red" mt="md">{t('repository.compilerError')}</Alert>}
-      </Paper>
     </Stack>
   );
 }

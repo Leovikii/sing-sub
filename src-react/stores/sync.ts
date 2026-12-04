@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import type {
   GithubSyncConnectionRequest,
-  SrsCompilerStatusResult,
   SyncOperationRequest,
   SyncOperationResult,
   SyncStatusResult,
@@ -10,14 +9,11 @@ import { api } from '../../src/api/endpoints';
 
 interface SyncStore {
   status: SyncStatusResult | null;
-  compiler: SrsCompilerStatusResult | null;
   loading: boolean;
   operating: boolean;
   load: (force?: boolean) => Promise<SyncStatusResult>;
-  loadCompiler: () => Promise<SrsCompilerStatusResult>;
   connect: (request: GithubSyncConnectionRequest) => Promise<SyncStatusResult>;
   disconnect: () => Promise<SyncStatusResult>;
-  setCompiler: (enabled: boolean) => Promise<SrsCompilerStatusResult>;
   run: (direction: 'push' | 'pull', request: SyncOperationRequest) => Promise<SyncOperationResult>;
   reset: () => void;
 }
@@ -26,7 +22,6 @@ let loadPromise: Promise<SyncStatusResult> | null = null;
 
 export const useSyncStore = create<SyncStore>((set, get) => ({
   status: null,
-  compiler: null,
   loading: false,
   operating: false,
 
@@ -44,12 +39,6 @@ export const useSyncStore = create<SyncStore>((set, get) => ({
         loadPromise = null;
       });
     return loadPromise;
-  },
-
-  async loadCompiler() {
-    const compiler = await api.getSrsCompiler();
-    set({ compiler });
-    return compiler;
   },
 
   async connect(request) {
@@ -72,17 +61,6 @@ export const useSyncStore = create<SyncStore>((set, get) => ({
     }
   },
 
-  async setCompiler(enabled) {
-    set({ operating: true });
-    try {
-      const compiler = await api.setSrsCompiler(enabled);
-      set({ compiler });
-      return compiler;
-    } finally {
-      set({ operating: false });
-    }
-  },
-
   async run(direction, request) {
     set({ operating: true });
     try {
@@ -96,5 +74,5 @@ export const useSyncStore = create<SyncStore>((set, get) => ({
     }
   },
 
-  reset: () => set({ status: null, compiler: null, loading: false, operating: false }),
+  reset: () => set({ status: null, loading: false, operating: false }),
 }));

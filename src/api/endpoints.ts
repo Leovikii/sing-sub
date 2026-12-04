@@ -2,16 +2,13 @@ import type {
   AssetSnapshot, EntityMetadata, MetadataCommand,
   BootstrapResult,
   FileContent,
-  LoginResult,
+  WorkspaceSettingsResult,
   PreviewResult,
   Profile,
   PublicUserSettings,
   PutFileRequest,
   PutFileResult,
-  RulesetBuildStatusResult,
-  SrsCompilerStatusResult,
   SaveResult,
-  SetupData,
   StateData,
   StateResult,
   UpdateSettingsRequest,
@@ -24,11 +21,9 @@ import type {
 import { apiRequest } from './client';
 
 export const api = {
-  login: (data: SetupData) => apiRequest<LoginResult>('/api/login', { method: 'POST', body: JSON.stringify(data) }),
-  logout: () => apiRequest<{ ok: true }>('/api/logout', { method: 'POST' }),
   bootstrap: () => apiRequest<BootstrapResult>('/api/bootstrap'),
-  getSettings: () => apiRequest<PublicUserSettings | null>('/api/settings'),
-  saveSettings: (data: UpdateSettingsRequest) => apiRequest<LoginResult>('/api/settings', { method: 'PUT', body: JSON.stringify(data) }),
+  getSettings: () => apiRequest<PublicUserSettings>('/api/settings'),
+  saveSettings: (data: UpdateSettingsRequest) => apiRequest<WorkspaceSettingsResult>('/api/settings', { method: 'PUT', body: JSON.stringify(data) }),
   getState: () => apiRequest<StateResult>('/api/state'),
   saveState: (state: StateData, expectedRevision: string, profileName?: string, oldProfileName?: string) =>
     apiRequest<SaveResult>('/api/state', {
@@ -45,18 +40,6 @@ export const api = {
   deleteFile: (path: string, expectedRevision: string) => apiRequest<{ success: true; revision: string }>(
     `/api/file?path=${encodeURIComponent(path)}&expectedRevision=${encodeURIComponent(expectedRevision)}`,
     { method: 'DELETE' },
-  ),
-  getRulesetBuild: (rulesetId: string) => apiRequest<RulesetBuildStatusResult>(
-    `/api/rulesets/${encodeURIComponent(rulesetId)}/build`,
-  ),
-  retryRulesetBuild: (rulesetId: string) => apiRequest<{ accepted: true; jobId: string }>(
-    `/api/rulesets/${encodeURIComponent(rulesetId)}/build`,
-    { method: 'POST' },
-  ),
-  getSrsCompiler: () => apiRequest<SrsCompilerStatusResult>('/api/srs-compiler'),
-  setSrsCompiler: (enabled: boolean) => apiRequest<SrsCompilerStatusResult>(
-    '/api/srs-compiler',
-    { method: 'PUT', body: JSON.stringify({ enabled }) },
   ),
   getGithubSync: () => apiRequest<SyncStatusResult>('/api/github-sync'),
   connectGithubSync: (data: GithubSyncConnectionRequest) => apiRequest<GithubSyncConnectionResult>(

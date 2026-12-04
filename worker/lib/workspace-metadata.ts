@@ -1,6 +1,6 @@
 import {
-  persistedWorkspaceSnapshotSchema,
-  type EntityMetadata, type JsonAsset, type PersistedWorkspaceSnapshot, type Profile,
+  currentWorkspaceSnapshotSchema, persistedWorkspaceSnapshotSchema,
+  type CurrentWorkspaceSnapshot, type EntityMetadata, type JsonAsset, type PersistedWorkspaceSnapshot, type Profile,
   type ProfileDefinition, type WorkspaceMetadata, type WorkspaceSnapshot,
 } from '../../shared';
 import { splitLegacyAsset as splitAsset } from '../compat/v3.1.6/legacy-metadata';
@@ -56,11 +56,27 @@ export function separateWorkspace(source: Pick<WorkspaceSnapshot, 'profiles' | '
   return { profiles, assets, metadata };
 }
 export function persistWorkspace(source: WorkspaceSnapshot): PersistedWorkspaceSnapshot {
-  const result = { ...source, schemaVersion: 4 as const, ...separateWorkspace(source) };
+  const result = { ...source, schemaVersion: 4 as const, settings: { ...source.settings, authVersion: source.settings.authVersion ?? 1 }, ...separateWorkspace(source) };
   persistedWorkspaceSnapshotSchema.parse(result);
   return result;
 }
-export function projectWorkspace(source: PersistedWorkspaceSnapshot): WorkspaceSnapshot {
+export function persistCurrentWorkspace(source: WorkspaceSnapshot): CurrentWorkspaceSnapshot {
+  const separated = separateWorkspace({ ...source, assets: { ...source.assets, rulesets: {} } });
+  const { workspaceId, revisionId, previousRevisionId, createdAt, sync, migration } = source;
+  const settings = { ...source.settings };
+  delete settings.authVersion;
+  const result = {
+    schemaVersion: 5 as const, workspaceId, revisionId, previousRevisionId, createdAt, settings, sync,
+    ...(migration ? { migration } : {}),
+    profiles: separated.profiles,
+    assets: { nodes: separated.assets.nodes, templates: separated.assets.templates },
+    metadata: separated.metadata,
+  };
+  currentWorkspaceSnapshotSchema.parse(result);
+  return result;
+}
+
+export function projectWorkspace(source: PersistedWorkspaceSnapshot | CurrentWorkspaceSnapshot): WorkspaceSnapshot {
   const profiles = source.profiles.map(profile => projectProfile(profile, source.metadata.entities[profilePath(profile.name)]));
   const assets = Object.fromEntries(Object.entries(source.assets).map(([kind, collection]) => [kind, Object.fromEntries(Object.entries(collection).map(([id, asset]) => [id, { ...asset }]))])) as WorkspaceSnapshot['assets'];
   for (const collection of Object.values(assets)) for (const asset of Object.values(collection)) {
@@ -68,10 +84,11 @@ export function projectWorkspace(source: PersistedWorkspaceSnapshot): WorkspaceS
     if (metadata.note !== undefined) asset.note = metadata.note;
     if (metadata.updatedAt) asset.updatedAt = metadata.updatedAt;
   }
-  return { ...source, profiles, assets };
+  assets.rulesets ??= {};
+  return { ...source, profiles, assets, builds: source.schemaVersion === 4 ? source.builds : {} };
 }
 export function normalizeWorkspace(source: WorkspaceSnapshot): WorkspaceSnapshot {
-  return source.schemaVersion === 4 && source.metadata ? source : projectWorkspace(persistWorkspace(source));
+  return source.schemaVersion >= 4 && source.metadata ? source : projectWorkspace(persistWorkspace(source));
 }
 export function nextOrder(snapshot: WorkspaceSnapshot, kind: string): number {
   const values = Object.entries(snapshot.metadata?.entities ?? {}).filter(([path]) => path.startsWith(`sing-sub/${kind}/`));

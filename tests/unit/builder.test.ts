@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { buildProfile } from '../../worker/lib/builder';
-import { normalizeLegacyRulesetUrls } from '../../worker/lib/workspace-builder';
 import type { Profile } from '../../shared';
 
 const profile: Profile = {
@@ -93,28 +92,7 @@ describe('profile builder', () => {
     expect(nodes.outbounds).toHaveLength(2);
   });
 
-  it('normalizes only same-origin legacy tokenized ruleset URLs', () => {
-    const config = JSON.stringify({
-      route: {
-        rule_set: [
-          { tag: 'direct', url: 'https://ss.example.com/rules/old-token/direct.srs' },
-          { tag: 'source', url: '/rules/old-token/source.json' },
-          { tag: 'current', url: 'https://ss.example.com/rules/current.srs' },
-          { tag: 'external', url: 'https://other.example.com/rules/token/external.srs' },
-        ],
-      },
-    });
 
-    const normalized = JSON.parse(normalizeLegacyRulesetUrls(config, 'https://ss.example.com'));
-
-    expect(normalized.route.rule_set).toEqual([
-      { tag: 'direct', url: 'https://ss.example.com/rules/direct.srs' },
-      { tag: 'source', url: 'https://ss.example.com/rules/source.json' },
-      { tag: 'current', url: 'https://ss.example.com/rules/current.srs' },
-      { tag: 'external', url: 'https://other.example.com/rules/token/external.srs' },
-    ]);
-    expect(JSON.stringify(normalized)).not.toContain('old-token');
-  });
 });
 
 

@@ -38,19 +38,27 @@ export async function hashSyncFiles(files: SyncFile[]): Promise<string> {
   return sha256Hex(canonicalJson(descriptors));
 }
 
-export async function exportSyncBusinessFiles(source: SyncBusinessSource, formatVersion: 2 | 3 = 3): Promise<{
+export async function exportSyncBusinessFiles(source: SyncBusinessSource, formatVersion: 2 | 3 | 4 = 4): Promise<{
   files: SyncFile[];
   contentHash: string;
   serializedHash: string;
 }> {
-  const pure = formatVersion === 3 ? separateWorkspace(source) : source;
+  const pure = formatVersion >= 3 ? separateWorkspace(formatVersion === 4
+    ? { ...source, assets: { ...source.assets, rulesets: {} } }
+    : source) : source;
   const entries: { path: string; value: unknown }[] = [];
   for (const profile of pure.profiles) {
     entries.push({ path: encodeSyncPath('configs', profile.name), value: profile });
   }
-  for (const kind of ['nodes', 'templates', 'rulesets'] as const) {
+  for (const kind of ['nodes', 'templates'] as const) {
     for (const [entityId, asset] of Object.entries(pure.assets[kind])) {
       entries.push({ path: encodeSyncPath(kind, entityId), value: asset.content });
+    }
+  }
+  if (formatVersion < 4) {
+    for (const [entityId, asset] of Object.entries(pure.assets.rulesets)) {
+      const path = encodeSyncPath('templates', entityId).replace('/templates/', '/rulesets/');
+      entries.push({ path, value: asset.content });
     }
   }
   entries.sort((left, right) => left.path.localeCompare(right.path));
@@ -70,7 +78,7 @@ export async function exportSyncBusinessFiles(source: SyncBusinessSource, format
       contentHash: await sha256Hex(canonicalPrettyJson(entry.value)),
     });
   }
-  if (formatVersion === 3) {
+  if (formatVersion >= 3) {
     const entities: Record<string, unknown> = {};
     for (const file of businessFiles) entities[file.path] = {
       ...pure.metadata?.entities[file.path],
@@ -98,7 +106,7 @@ export async function exportWorkspaceForSync(
 ): Promise<WorkspaceSyncExport> {
   const business = await exportSyncBusinessFiles(snapshot);
   const manifest = syncManifestSchema.parse({
-    schemaVersion: 3,
+    schemaVersion: 4,
     format: 'sing-sub-editable-sync',
     workspaceId: snapshot.workspaceId,
     workspaceRevision: snapshot.revisionId,

@@ -9,7 +9,6 @@ export interface AssetSummary {
 export interface AssetSnapshot {
   nodes: AssetSummary[];
   templates: AssetSummary[];
-  rulesets: AssetSummary[];
 }
 
 export interface FileContent {

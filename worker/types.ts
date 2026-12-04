@@ -2,7 +2,7 @@ import type { R2Bucket } from '@cloudflare/workers-types';
 
 export interface Env {
   WORKSPACE_BUCKET: R2Bucket;
-  ADMIN_PASSWORD: string;
-  SESSION_SIGNING_SECRET: string;
+  ACCESS_ISSUER?: string;
+  ACCESS_AUDIENCE?: string;
   SUBSCRIPTION_SIGNING_SECRET: string;
 }

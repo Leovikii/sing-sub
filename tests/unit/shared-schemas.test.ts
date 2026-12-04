@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  loginRequestSchema,
   profileSchema,
   putStateRequestSchema,
   stateDataSchema,
@@ -48,9 +47,4 @@ describe('shared request schemas', () => {
     }).success).toBe(false);
   });
 
-  it('accepts only password-based login', () => {
-    expect(loginRequestSchema.safeParse({ adminPassword: 'password' }).success).toBe(true);
-    expect(loginRequestSchema.safeParse({ adminPassword: 'password', owner: 'owner', repo: 'repo', pat: 'token' }).success).toBe(false);
-    expect(loginRequestSchema.safeParse({ adminPassword: 'password', owner: 'owner' }).success).toBe(false);
-  });
 });

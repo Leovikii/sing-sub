@@ -6,12 +6,11 @@ import { useSyncStore } from '../stores/sync';
 import { useWorkspaceStore } from '../stores/workspace';
 
 function applyBootstrap(result: BootstrapResult) {
-  useWorkspaceStore.getState().replace(result.state ?? null, result.revision ?? null);
-  if (!result.state) useAssetsStore.getState().reset();
+  useWorkspaceStore.getState().replace(result.state, result.revision);
 }
 
-export async function bootstrapApplication(force = false): Promise<BootstrapResult> {
-  const result = await useSessionStore.getState().bootstrap(force);
+export async function bootstrapApplication(): Promise<BootstrapResult> {
+  const result = await useSessionStore.getState().bootstrap();
   applyBootstrap(result);
   return result;
 }

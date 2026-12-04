@@ -1,9 +1,6 @@
-export type CachedResourceKind = 'subscription-json' | 'ruleset-json' | 'srs';
-
 export interface RevisionedCacheIdentity {
   workspaceId: string;
   revision: string;
-  resource: CachedResourceKind;
   entityId: string;
 }
 

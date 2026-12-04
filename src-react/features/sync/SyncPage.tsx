@@ -107,7 +107,7 @@ export function SyncPage() {
         <Stack gap="lg">
           <Title order={1}>{t('nav.sync')}</Title>
           <Alert color="blue" title={t('sync.connectFirst')}>
-            <Button mt="md" variant="light" onClick={() => navigate('/settings/repository')}>{t('sync.openRepositorySettings')}</Button>
+            <Button mt="md" variant="light" onClick={() => navigate('/settings/connections')}>{t('sync.openRepositorySettings')}</Button>
           </Alert>
         </Stack>
       </Container>

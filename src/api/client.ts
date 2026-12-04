@@ -44,12 +44,17 @@ function isSuccess<T>(value: unknown): value is ApiSuccess<T> {
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
     ...options,
+    redirect: 'manual',
     headers: { 'Content-Type': 'application/json', ...options.headers },
   });
+  if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400 && response.headers.has('Location'))) {
+    for (const handler of unauthorizedHandlers) handler();
+    throw new ApiClientError('Cloudflare Access required', 401, 'NOT_AUTHENTICATED');
+  }
   const payload = await response.json().catch(() => null) as unknown;
 
   if (!response.ok) {
-    if (response.status === 401) {
+    if (response.status === 401 || (response.status === 403 && response.headers.get('Content-Type')?.includes('text/html'))) {
       for (const handler of unauthorizedHandlers) handler();
     }
     if (isFailure(payload)) {

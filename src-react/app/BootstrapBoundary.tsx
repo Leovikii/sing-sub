@@ -10,7 +10,7 @@ export function BootstrapBoundary() {
   const status = useSessionStore((state) => state.initializationStatus);
 
   useEffect(() => {
-    if (status === 'idle') void bootstrapApplication();
+    if (status === 'idle') void bootstrapApplication().catch(() => undefined);
   }, [status]);
 
   if (status === 'idle' || status === 'loading') {
@@ -28,7 +28,7 @@ export function BootstrapBoundary() {
     return (
       <Center mih="100dvh" p="md">
         <Alert color="red" title={t('auth.initializeFailed')} maw={440}>
-          <Button mt="md" variant="light" onClick={() => void bootstrapApplication(true)}>
+          <Button mt="md" variant="light" onClick={() => window.location.reload()}>
             {t('auth.retryInitialize')}
           </Button>
         </Alert>

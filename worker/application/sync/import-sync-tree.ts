@@ -8,7 +8,6 @@ import {
 } from '../../../shared';
 import type { SyncFile } from '../ports/sync-gateway';
 import { parseSyncPath } from '../../domain/sync/sync-path';
-import { parseRulesetImportUrl, validateRulesetSource } from '../../lib/rulesets';
 import { normalizeWorkspace, projectProfile, splitAsset } from '../../lib/workspace-metadata';
 import { parseStrictJson } from '../../lib/strict-json';
 import { canonicalPrettyJson, orderedPrettyJson, sha256Hex } from '../../domain/revisions/canonical-json';
@@ -42,7 +41,8 @@ export class SyncTreeValidationError extends Error {
 export interface ImportedSyncTree {
   profiles: Profile[];
   metadata: WorkspaceMetadata;
-  formatVersion: 2 | 3;
+  formatVersion: 2 | 3 | 4;
+  needsFormatUpgrade: boolean;
   warnings: string[];
   assets: WorkspaceSnapshot['assets'];
   files: SyncFile[];
@@ -70,23 +70,27 @@ function parseJson(file: SyncFile): unknown {
 }
 
 export async function importSyncTree(input: SyncFile[], options: { requireMetadata?: boolean; manifestContent?: string } = {}): Promise<ImportedSyncTree> {
+  input = input.filter(file => !file.path.startsWith('sing-sub/rulesets/'));
   const sidecar = input.find(file => file.path === SYNC_METADATA_PATH);
   const manifestFile = input.find(file => file.path === SYNC_MANIFEST_PATH);
-  let manifestV3 = false;
+  let manifestVersion: number | undefined;
   if (options.manifestContent || manifestFile) {
-    try { manifestV3 = (parseStrictJson(options.manifestContent ?? manifestFile!.content) as { schemaVersion?: number }).schemaVersion === 3; }
+    try { manifestVersion = (parseStrictJson(options.manifestContent ?? manifestFile!.content) as { schemaVersion?: number }).schemaVersion; }
     catch { throw new SyncTreeValidationError('INVALID_JSON', SYNC_MANIFEST_PATH, 'Invalid sync manifest'); }
   }
-  const formatVersion = sidecar || manifestV3 || options.requireMetadata ? 3 : 2;
-  if (formatVersion === 3 && !sidecar) throw new SyncTreeValidationError('INVALID_SCHEMA', SYNC_METADATA_PATH, 'Restore required metadata.json before importing');
+  const formatVersion = manifestVersion === 4 ? 4 : sidecar || manifestVersion === 3 || options.requireMetadata ? 3 : 2;
+  if (formatVersion >= 3 && !sidecar) throw new SyncTreeValidationError('INVALID_SCHEMA', SYNC_METADATA_PATH, 'Restore required metadata.json before importing');
+  let needsFormatUpgrade = manifestVersion === 2 || manifestVersion === 3;
   let portable: PortableMetadata | undefined;
   if (sidecar) {
     const parsed = portableMetadataSchema.safeParse(parseJson(sidecar));
     if (!parsed.success) throw new SyncTreeValidationError('INVALID_SCHEMA', sidecar.path, 'Invalid metadata document');
     portable = parsed.data;
-    for (const [path, entry] of Object.entries(portable.entities)) {
-      try { entry.editor?.ruleset?.sources.forEach(source => parseRulesetImportUrl(source.url)); }
-      catch { throw new SyncTreeValidationError('INVALID_SCHEMA', path, 'Invalid ruleset source URL'); }
+    for (const path of Object.keys(portable.entities)) {
+      if (!path.startsWith('sing-sub/rulesets/')) continue;
+      if (formatVersion === 4) throw new SyncTreeValidationError('INVALID_SCHEMA', path, 'Retired rule set metadata is outside the current format');
+      delete portable.entities[path];
+      needsFormatUpgrade = true;
     }
   }
   const metadata: WorkspaceMetadata = { schemaVersion: 1, entities: {} };
@@ -131,25 +135,20 @@ export async function importSyncTree(input: SyncFile[], options: { requireMetada
       metadata.entities[file.path] = structuredClone(entry);
     }
     if (managed.kind === 'configs') {
-      const parsed = (formatVersion === 3 ? profileDefinitionSchema : profileSchema).safeParse(json);
+      const parsed = (formatVersion >= 3 ? profileDefinitionSchema : profileSchema).safeParse(json);
       if (!parsed.success) {
         throw new SyncTreeValidationError('INVALID_SCHEMA', file.path, 'Profile schema is invalid');
       }
       if (parsed.data.name !== managed.entityId) {
         throw new SyncTreeValidationError('NAME_MISMATCH', file.path, 'Profile name does not match its filename');
       }
-      profiles.push(formatVersion === 3 ? projectProfile(json as Profile, metadata.entities[file.path]) : json as Profile);
+      profiles.push(formatVersion >= 3 ? projectProfile(json as Profile, metadata.entities[file.path]) : json as Profile);
       continue;
     }
 
     if (!json || typeof json !== 'object' ||
-        ((managed.kind === 'templates' || managed.kind === 'rulesets') &&
-          Array.isArray(json))) {
+        (managed.kind === 'templates' && Array.isArray(json))) {
       throw new SyncTreeValidationError('INVALID_SCHEMA', file.path, 'Asset JSON root is invalid');
-    }
-    if (managed.kind === 'rulesets' && formatVersion === 2) {
-      const rulesetError = validateRulesetSource(file.content);
-      if (rulesetError) throw new SyncTreeValidationError('INVALID_SCHEMA', file.path, rulesetError);
     }
     const candidate = {
       path: file.path,
@@ -160,7 +159,7 @@ export async function importSyncTree(input: SyncFile[], options: { requireMetada
     if (!asset.success) {
       throw new SyncTreeValidationError('INVALID_SCHEMA', file.path, 'Asset schema is invalid');
     }
-    if (formatVersion === 3) {
+    if (formatVersion >= 3) {
       try {
         const split = splitAsset(candidate as JsonAsset, metadata.entities[file.path]);
         if (JSON.stringify(split.asset.content) !== JSON.stringify(json)) throw new Error('Management fields must be in metadata.json');
@@ -197,13 +196,13 @@ export async function importSyncTree(input: SyncFile[], options: { requireMetada
   const rawFiles: SyncFile[] = [];
   const semanticFiles: SyncFile[] = [];
   for (const file of input.filter(file => file.path !== SYNC_MANIFEST_PATH)) {
-    const value = parseJson(file);
+    const value = file.path === SYNC_METADATA_PATH ? portable : parseJson(file);
     const content = file.path === SYNC_METADATA_PATH ? canonicalPrettyJson(value) : orderedPrettyJson(value);
     rawFiles.push({ path: file.path, content, contentHash: await sha256Hex(content) });
     semanticFiles.push({ path: file.path, content: '', contentHash: await sha256Hex(canonicalPrettyJson(value)) });
   }
   if (portable) {
-    const semantic = structuredClone(parseJson(sidecar!) as PortableMetadata);
+    const semantic = structuredClone(portable);
     for (const file of rawFiles) if (file.path !== SYNC_METADATA_PATH) {
       const entry = semantic.entities[file.path];
       if (entry) entry.contentHash = semanticFiles.find(item => item.path === file.path)!.contentHash;
@@ -220,6 +219,6 @@ export async function importSyncTree(input: SyncFile[], options: { requireMetada
       projected = { profiles: converted.profiles, assets: converted.assets, metadata: converted.metadata! };
     } catch (error) { throw new SyncTreeValidationError('INVALID_SCHEMA', '$', error instanceof Error ? error.message : 'Legacy metadata migration failed'); }
   }
-  return { ...projected, formatVersion, warnings, files: rawFiles,
+  return { ...projected, formatVersion, needsFormatUpgrade, warnings, files: rawFiles,
     contentHash: await hashSyncFiles(semanticFiles), serializedHash: await hashSyncFiles(rawFiles) };
 }

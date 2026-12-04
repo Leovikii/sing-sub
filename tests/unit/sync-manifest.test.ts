@@ -54,9 +54,10 @@ function snapshot(): WorkspaceSnapshot {
 
 describe('sync path codec', () => {
   it('roundtrips canonical paths and rejects traversal or nested paths', () => {
-    expect(parseSyncPath(encodeSyncPath('rulesets', 'private.domains'))).toEqual({
-      kind: 'rulesets', entityId: 'private.domains',
+    expect(parseSyncPath(encodeSyncPath('nodes', 'private.domains'))).toEqual({
+      kind: 'nodes', entityId: 'private.domains',
     });
+    expect(parseSyncPath('sing-sub/rulesets/private.json')).toBeNull();
     expect(parseSyncPath('sing-sub/rulesets/../private.json')).toBeNull();
     expect(parseSyncPath('sing-sub/rulesets/nested/private.json')).toBeNull();
     expect(() => encodeSyncPath('configs', '../private')).toThrow('Invalid sync entity ID');
@@ -73,12 +74,12 @@ describe('workspace sync export', () => {
     expect(first.files.map(file => file.path)).toEqual([
       'sing-sub/configs/default.json',
       'sing-sub/metadata.json',
-      'sing-sub/rulesets/direct.json',
       'sing-sub/templates/default.json',
       SYNC_MANIFEST_PATH,
     ]);
     expect(syncManifestSchema.parse(first.manifest)).toEqual(first.manifest);
-    expect(first.manifest.files).toHaveLength(4);
+    expect(first.manifest.schemaVersion).toBe(4);
+    expect(first.manifest.files).toHaveLength(3);
     expect(first.manifest.contentHash).toBe(first.serializedHash);
     for (const file of first.businessFiles) {
       expect(file.contentHash).toBe(await sha256Hex(file.content));
@@ -111,7 +112,7 @@ describe('workspace sync export', () => {
     const initialHashes = Object.fromEntries(initial.files.map(file => [file.path, file.contentHash]));
     const changedHashes = Object.fromEntries(changed.files.map(file => [file.path, file.contentHash]));
     expect(changedHashes['sing-sub/configs/default.json']).toBe(initialHashes['sing-sub/configs/default.json']);
-    expect(changedHashes['sing-sub/rulesets/direct.json']).toBe(initialHashes['sing-sub/rulesets/direct.json']);
+    expect(changedHashes).not.toHaveProperty(['sing-sub/rulesets/direct.json']);
     expect(changedHashes['sing-sub/templates/default.json']).not.toBe(initialHashes['sing-sub/templates/default.json']);
     expect(changed.manifestHash).not.toBe(initial.manifestHash);
   });

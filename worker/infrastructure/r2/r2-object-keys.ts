@@ -16,12 +16,4 @@ export const r2ObjectKeys = {
   revision: (workspaceId: string, revisionId: string) =>
     `${workspacePrefix(workspaceId)}/revisions/${segment(revisionId, 'revision ID')}.json`,
   privateCredentials: (workspaceId: string) => `${workspacePrefix(workspaceId)}/private/credentials.json`,
-  jobPrefix: (workspaceId: string) => `${workspacePrefix(workspaceId)}/jobs/`,
-  job: (workspaceId: string, jobId: string) =>
-    `${workspacePrefix(workspaceId)}/jobs/${segment(jobId, 'job ID')}.json`,
-  artifactPrefix: (workspaceId: string, rulesetId?: string) => rulesetId
-    ? `${workspacePrefix(workspaceId)}/artifacts/srs/${segment(rulesetId, 'ruleset ID')}/`
-    : `${workspacePrefix(workspaceId)}/artifacts/srs/`,
-  srsArtifact: (workspaceId: string, rulesetId: string, sourceHash: string) =>
-    `${workspacePrefix(workspaceId)}/artifacts/srs/${segment(rulesetId, 'ruleset ID')}/${segment(sourceHash, 'source hash')}.srs`,
 };

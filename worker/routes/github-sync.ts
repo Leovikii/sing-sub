@@ -1,7 +1,6 @@
 import {
   githubSyncConnectionRequestSchema,
   syncOperationRequestSchema,
-  type SyncOperationResult,
 } from '../../shared';
 import {
   connectGithubSync,
@@ -14,18 +13,9 @@ import {
   pullWorkspaceFromGithub,
   pushWorkspaceToGithub,
 } from '../application/sync/sync-workspace';
-import { recordSrsCompilerDispatchFailure } from '../application/srs/manage-srs-compiler';
-import { dispatchSrsBuildBatch, reconcileSrsBuilds } from '../application/srs/reconcile-srs-builds';
 import { createGithubSyncServices } from '../composition/github-sync-services';
-import {
-  createOptionalCompilerDispatcher,
-  createSrsBuildStores,
-  createSrsCompilerManagementServices,
-  createSrsJobTicketService,
-} from '../composition/srs-compiler-services';
 import { requirePrimaryWorkspaceAuth } from '../http/authenticate';
 import { errorResponse, jsonResponse } from '../lib/security';
-import { logEvent, requestIdFor } from '../lib/logging';
 import type { Env } from '../types';
 
 async function connectedDependencies(env: Env, workspaceId: string) {
@@ -95,59 +85,9 @@ export async function handlePushGithubSync(request: Request, env: Env): Promise<
   }));
 }
 
-async function reconcilePulledRulesets(
-  request: Request,
-  env: Env,
-  workspaceId: string,
-  result: SyncOperationResult,
-  context?: Pick<ExecutionContext, 'waitUntil'>,
-): Promise<SyncOperationResult> {
-  if (result.action !== 'pulled') return result;
-  const compiler = await createOptionalCompilerDispatcher(env, workspaceId);
-  if (!compiler) return result;
-  const stores = createSrsBuildStores(env);
-  let reconciled: Awaited<ReturnType<typeof reconcileSrsBuilds>>;
-  try {
-    reconciled = await reconcileSrsBuilds(stores, workspaceId);
-  } catch {
-    logEvent('error', { operation: 'sync.pull.srs-reconcile', requestId: requestIdFor(request), status: 'failed' });
-    return { ...result, warnings: ['SRS_RECONCILE_FAILED'] };
-  }
-  const reconciledResult = { ...result, revision: reconciled.revision };
-  const dispatch = dispatchSrsBuildBatch({
-    ...stores,
-    dispatcher: compiler,
-    ticketService: createSrsJobTicketService(env),
-    workerUrl: new URL(request.url).origin,
-  }, workspaceId, reconciled.dispatchJobIds).then(async results => {
-    const failed = Object.values(results).filter(status => status === 'failed').length;
-    if (failed > 0) {
-      await recordSrsCompilerDispatchFailure(
-        createSrsCompilerManagementServices(env).privateMetadataStore,
-        workspaceId,
-      );
-    }
-    logEvent('log', { operation: 'sync.pull.srs-dispatch', requestId: requestIdFor(request), jobs: Object.keys(results).length, failed });
-  });
-  if (context) {
-    context.waitUntil(dispatch.catch(() => {
-      logEvent('error', { operation: 'sync.pull.srs-dispatch', requestId: requestIdFor(request), status: 'failed' });
-    }));
-    return reconciledResult;
-  }
-  try {
-    await dispatch;
-    return reconciledResult;
-  } catch {
-    logEvent('error', { operation: 'sync.pull.srs-dispatch', requestId: requestIdFor(request), status: 'failed' });
-    return { ...reconciledResult, warnings: ['SRS_DISPATCH_FAILED'] };
-  }
-}
-
 export async function handlePullGithubSync(
   request: Request,
   env: Env,
-  context?: Pick<ExecutionContext, 'waitUntil'>,
 ): Promise<Response> {
   const auth = await requirePrimaryWorkspaceAuth(request, env);
   if (auth instanceof Response) return auth;
@@ -160,5 +100,5 @@ export async function handlePullGithubSync(
     expectedRevision: parsed.data.expectedRevision,
     overwrite: parsed.data.resolution === 'overwrite',
   });
-  return jsonResponse(await reconcilePulledRulesets(request, env, auth.workspaceId, result, context));
+  return jsonResponse(result);
 }

@@ -1,6 +1,6 @@
-# R2-only workspace 初始化
+# 3.1 历史 R2 迁移
 
-R2 Standard 是唯一在线主存储。新部署不通过登录 API 导入 GitHub/KV，也不要求数据仓库或 PAT。
+本文记录 3.1 的迁移和恢复入口。3.2 的初始化及升级见[部署指南](./release-and-recovery.md)和[升级指南](./workspace-upgrade.md)。
 
 ## 部署资源
 
@@ -26,7 +26,7 @@ R2 Standard 是唯一在线主存储。新部署不通过登录 API 导入 GitHu
 需要恢复或导入站外 editable tree 时：
 
 1. 先完成空 workspace 初始化并登录。
-2. 在设置/仓库中连接 private repository 和 fine-grained PAT。
+2. 在「设置 → 连接」中使用 fine-grained PAT 连接私有仓库。
 3. 打开同步页检查 remote diff。
 4. 显式执行 GitHub 覆盖 R2 的 pull；首次两侧内容不同必须确认 overwrite。
 

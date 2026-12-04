@@ -1,28 +1,26 @@
 import type { WorkspaceSnapshot } from '../../shared';
-import { authenticatePrimarySession } from '../application/auth/primary-workspace-auth';
 import type { WorkspaceRead } from '../application/ports/workspace-store';
-import { createPrimaryWorkspaceServices } from '../composition/primary-workspace-services';
-import { readSessionCookie } from '../infrastructure/security/session-cookie';
+import { createPrimaryWorkspaceStore } from '../composition/primary-workspace-services';
+import { PRIMARY_WORKSPACE_ID } from '../domain/workspace/primary-workspace';
+import { verifyCloudflareAccess } from '../infrastructure/security/cloudflare-access';
 import type { Env } from '../types';
 import { errorResponse } from '../lib/security';
 
-export async function getPrimaryWorkspaceAuth(
-  request: Request,
-  env: Env,
-): Promise<WorkspaceRead<WorkspaceSnapshot> | null> {
-  const token = readSessionCookie(request);
-  if (!token) return null;
-  try {
-    return await authenticatePrimarySession(token, createPrimaryWorkspaceServices(env));
-  } catch {
-    return null;
+export async function requireAccess(request: Request, env: Env): Promise<Response | null> {
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
+    const origin = request.headers.get('Origin');
+    if ((origin && origin !== new URL(request.url).origin) || request.headers.get('Sec-Fetch-Site') === 'cross-site') {
+      return errorResponse('Cross-origin write rejected', 403, 'FORBIDDEN');
+    }
   }
+  if (await verifyCloudflareAccess(request, env.ACCESS_ISSUER, env.ACCESS_AUDIENCE)) return null;
+  return errorResponse('Cloudflare Access required', 401, 'NOT_AUTHENTICATED');
 }
 
 export async function requirePrimaryWorkspaceAuth(
   request: Request,
   env: Env,
 ): Promise<WorkspaceRead<WorkspaceSnapshot> | Response> {
-  const authenticated = await getPrimaryWorkspaceAuth(request, env);
-  return authenticated || errorResponse('Not authenticated', 401, 'NOT_AUTHENTICATED');
+  const denied = await requireAccess(request, env);
+  return denied ?? createPrimaryWorkspaceStore(env).read(PRIMARY_WORKSPACE_ID);
 }

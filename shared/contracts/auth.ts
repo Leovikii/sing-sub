@@ -11,17 +11,16 @@ export interface UserSettings {
 export type PublicUserSettings = Omit<UserSettings, 'pat'>;
 
 export interface BootstrapResult {
-  settings: PublicUserSettings | null;
-  state?: import('./profiles').StateData;
-  revision?: string;
-  setupRequired: boolean;
+  settings: PublicUserSettings;
+  state: import('./profiles').StateData;
+  revision: string;
 }
 
-export type LoginResult = PublicUserSettings & { revision: string; warning?: string };
+export type WorkspaceSettingsResult = PublicUserSettings & { revision: string; warning?: string };
 
 export interface GithubUser {
   login: string;
   avatar_url: string;
 }
 
-export type { LoginRequest as SetupData, UpdateSettingsRequest } from '../schemas/auth.schema';
+export type { UpdateSettingsRequest } from '../schemas/auth.schema';

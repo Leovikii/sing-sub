@@ -1,5 +1,17 @@
 # 工作区升级与跨格式恢复
 
+## 3.2.0 首轮 Alpha：自建规则集退场
+
+给旧实例做隔离升级演练时，准备 `head.json`、对应的 `current.json`，以及 head 存在 previous 时的 `previous.json`。保存与导出时的 head ETag，并妥善保管包含私有配置的本地备份。
+
+```sh
+node scripts/prepare-workspace-upgrade.mjs <备份目录> <新输出目录> <head-etag> <原部署HTTPS地址> [其他旧HTTPS地址...]
+```
+
+先看 `report.json`，将模板内的 `/rules/` 引用替换为已验证的规则源。报告只列模板、字段位置和受影响 Profile。在旧版本完成修改后，重新备份并生成候选，再确认报告中的引用已经处理。旧构建产物与 GitHub 规则文件应留作备份。已安装的 `.github/workflows/compile-srs.yml` 可在迁移时由仓库维护者停用。
+
+应用候选时，先按报告将新 revision 写到测试桶的 revision 路径，使用 `If-None-Match: *` 并记录 `workspaceId`、`revisionId`、`createdAt`、`contentHash` 自定义元数据。再核对候选 hash 与当前 head，对 head 使用 `If-Match` 和报告中的原 ETag 执行原子切换。若 ETag 不匹配，以最新备份重新生成候选。GitHub 同步先核对差异，再确认方向建立新基线。若先拉取旧 GitHub 内容，在审核差异后再明确推送一次，把远端清单和元数据更新为新格式。验证通过前保留旧代码、原 head 和历史备份。
+
 ## 3.1.6：正文与元数据分离
 
 新安装直接写 workspace v4。已有 v3 安装可更新至 3.1.6：先校验原 schema、身份和 head hash，再在内存转换；登录/预览/订阅读取不会发布 revision 或改写历史。第一次明确保存以既有 head CAS 原子发布 v4，失败仍保留原 current。

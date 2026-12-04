@@ -1,23 +1,17 @@
-import { buildJobSchema, workspaceHeadSchema, workspaceSnapshotSchema, type WorkspaceSnapshot as RuntimeSnapshot } from '../../../shared';
+import { workspaceHeadSchema, workspaceSnapshotSchema } from '../../../shared';
 import { r2ObjectKeys } from './r2-object-keys';
 import { WorkspaceStorageCorruptError } from './r2-workspace-errors';
 import type { R2BucketPort } from './r2-workspace-store';
 
 const DEFAULT_ORPHAN_GRACE_SECONDS = 86400;
 
-type WorkspaceSnapshot = Omit<RuntimeSnapshot, 'profiles'> & { profiles: unknown[] };
-
 export interface R2RetentionPolicy {
   revisionLimit: number;
-  artifactHistoryLimit: number;
   orphanGraceSeconds?: number;
 }
 
 export interface R2RetentionReport {
   deletedRevisions: number;
-  deletedArtifacts: number;
-  deletedJobs: number;
-  skippedUnknown: number;
   dryRun: boolean;
 }
 
@@ -51,38 +45,24 @@ export class R2RetentionService {
     const cutoff = this.now().getTime() - graceSeconds * 1000;
     const initialHead = await this.readHead(workspaceId);
     const current = await this.readSnapshot(workspaceId, initialHead.document.currentRevision);
-    const previous = initialHead.document.previousRevision
-      ? await this.readSnapshot(workspaceId, initialHead.document.previousRevision)
-      : null;
-
     const revisionObjects = await this.listAll(r2ObjectKeys.revisionPrefix(workspaceId));
-    const artifactObjects = await this.listAll(r2ObjectKeys.artifactPrefix(workspaceId));
-    const jobObjects = await this.listAll(r2ObjectKeys.jobPrefix(workspaceId));
-
-    const revisionDeletes = this.planRevisionDeletes(initialHead.document, current, revisionObjects, policy, cutoff);
-    const artifactPlan = this.planArtifactDeletes(workspaceId, current, previous, artifactObjects, policy, cutoff);
-    const jobPlan = await this.planJobDeletes(workspaceId, current, jobObjects, cutoff);
-
+    const revisionDeletes = this.planRevisionDeletes(initialHead.document, current.sync.baseWorkspaceRevision, revisionObjects, policy, cutoff);
     const latestHead = await this.readHead(workspaceId);
     if (latestHead.etag !== initialHead.etag) throw new RetentionHeadChangedError();
 
     if (!dryRun) {
-      const keys = [...revisionDeletes, ...artifactPlan.keys, ...jobPlan.keys];
-      if (keys.length) await this.bucket.delete(keys);
+      if (revisionDeletes.length) await this.bucket.delete(revisionDeletes);
     }
 
     return {
       deletedRevisions: revisionDeletes.length,
-      deletedArtifacts: artifactPlan.keys.length,
-      deletedJobs: jobPlan.keys.length,
-      skippedUnknown: artifactPlan.skippedUnknown + jobPlan.skippedUnknown,
       dryRun,
     };
   }
 
   private planRevisionDeletes(
     head: { currentRevision: string; previousRevision: string | null },
-    current: WorkspaceSnapshot,
+    baseWorkspaceRevision: string | undefined,
     objects: ListedObject[],
     policy: R2RetentionPolicy,
     cutoff: number,
@@ -95,7 +75,7 @@ export class R2RetentionService {
     const protectedRevisions = new Set([
       head.currentRevision,
       ...(head.previousRevision ? [head.previousRevision] : []),
-      ...(current.sync.baseWorkspaceRevision ? [current.sync.baseWorkspaceRevision] : []),
+      ...(baseWorkspaceRevision ? [baseWorkspaceRevision] : []),
       ...ordered.slice(0, policy.revisionLimit).map(object => object.customMetadata?.revisionId).filter(Boolean) as string[],
     ]);
 
@@ -104,77 +84,6 @@ export class R2RetentionService {
       if (!revisionId) throw new WorkspaceStorageCorruptError('Revision retention metadata is incomplete');
       return !protectedRevisions.has(revisionId) && object.uploaded.getTime() <= cutoff;
     }).map(object => object.key);
-  }
-
-  private planArtifactDeletes(
-    workspaceId: string,
-    current: WorkspaceSnapshot,
-    previous: WorkspaceSnapshot | null,
-    objects: ListedObject[],
-    policy: R2RetentionPolicy,
-    cutoff: number,
-  ): { keys: string[]; skippedUnknown: number } {
-    const referenced = new Set<string>();
-    for (const snapshot of [current, previous]) {
-      if (!snapshot) continue;
-      for (const build of Object.values(snapshot.builds)) {
-        const artifact = build.activeArtifact;
-        if (artifact) referenced.add(r2ObjectKeys.srsArtifact(workspaceId, artifact.rulesetId, artifact.sourceHash));
-      }
-    }
-
-    const groups = new Map<string, ListedObject[]>();
-    let skippedUnknown = 0;
-    for (const object of objects) {
-      const rulesetId = object.customMetadata?.rulesetId;
-      if (!rulesetId) {
-        skippedUnknown += 1;
-        continue;
-      }
-      const group = groups.get(rulesetId) || [];
-      group.push(object);
-      groups.set(rulesetId, group);
-    }
-
-    const keys: string[] = [];
-    for (const group of groups.values()) {
-      const historical = group
-        .filter(object => !referenced.has(object.key))
-        .sort((left, right) => right.uploaded.getTime() - left.uploaded.getTime());
-      keys.push(...historical.slice(policy.artifactHistoryLimit)
-        .filter(object => object.uploaded.getTime() <= cutoff)
-        .map(object => object.key));
-    }
-    return { keys, skippedUnknown };
-  }
-
-  private async planJobDeletes(
-    workspaceId: string,
-    current: WorkspaceSnapshot,
-    objects: ListedObject[],
-    cutoff: number,
-  ): Promise<{ keys: string[]; skippedUnknown: number }> {
-    const referencedJobs = new Set(Object.values(current.builds).map(build => build.jobId));
-    const keys: string[] = [];
-    let skippedUnknown = 0;
-    for (const object of objects) {
-      const stored = await this.bucket.get(object.key);
-      if (!stored) continue;
-      let parsedJson: unknown;
-      try {
-        parsedJson = JSON.parse(await stored.text());
-      } catch {
-        skippedUnknown += 1;
-        continue;
-      }
-      const parsed = buildJobSchema.safeParse(parsedJson);
-      if (!parsed.success || parsed.data.workspaceId !== workspaceId) {
-        skippedUnknown += 1;
-        continue;
-      }
-      if (!referencedJobs.has(parsed.data.jobId) && Date.parse(parsed.data.updatedAt) <= cutoff) keys.push(object.key);
-    }
-    return { keys, skippedUnknown };
   }
 
   private async readHead(workspaceId: string) {
@@ -193,7 +102,7 @@ export class R2RetentionService {
     return { document: parsed.data, etag: object.etag };
   }
 
-  private async readSnapshot(workspaceId: string, revisionId: string): Promise<WorkspaceSnapshot> {
+  private async readSnapshot(workspaceId: string, revisionId: string) {
     const object = await this.bucket.get(r2ObjectKeys.revision(workspaceId, revisionId));
     if (!object) throw new WorkspaceStorageCorruptError('Protected workspace revision is missing');
     let json: unknown;
@@ -224,7 +133,6 @@ export class R2RetentionService {
   private validatePolicy(policy: R2RetentionPolicy): void {
     const grace = policy.orphanGraceSeconds ?? DEFAULT_ORPHAN_GRACE_SECONDS;
     if (!Number.isInteger(policy.revisionLimit) || policy.revisionLimit < 1 ||
-        !Number.isInteger(policy.artifactHistoryLimit) || policy.artifactHistoryLimit < 0 ||
         !Number.isInteger(grace) || grace < DEFAULT_ORPHAN_GRACE_SECONDS) {
       throw new Error('Invalid R2 retention policy');
     }

@@ -1,4 +1,4 @@
-import { normalizeWorkspace, persistWorkspace, projectWorkspace } from '../../lib/workspace-metadata';
+import { normalizeWorkspace, persistCurrentWorkspace, projectWorkspace } from '../../lib/workspace-metadata';
 import type { R2Bucket, R2PutOptions } from '@cloudflare/workers-types';
 import {
   workspaceHeadSchema,
@@ -98,12 +98,12 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
     if (hash !== head.document.contentHash) {
       throw new WorkspaceStorageCorruptError('Head content hash does not match current revision');
     }
-    return { workspaceId, revision: snapshot.revisionId, snapshot: snapshot.schemaVersion === 4 ? projectWorkspace(snapshot) : normalizeWorkspace(snapshot) };
+    return { workspaceId, revision: snapshot.revisionId, snapshot: snapshot.schemaVersion === 3 ? normalizeWorkspace(snapshot) : projectWorkspace(snapshot) };
   }
 
   async readRevision(workspaceId: string, revisionId: string): Promise<WorkspaceSnapshot> {
     const raw = this.parseSnapshot(await this.loadRevisionDocument(workspaceId, revisionId), workspaceId, revisionId);
-    return raw.schemaVersion === 4 ? projectWorkspace(raw) : raw;
+    return raw.schemaVersion === 3 ? raw : projectWorkspace(raw);
   }
 
   private async loadRevisionDocument(workspaceId: string, revisionId: string): Promise<unknown> {
@@ -220,7 +220,7 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
     source: WorkspaceSnapshot,
     previousRevisionId: string | null,
   ): StoredSnapshot {
-    const persisted = persistWorkspace(source);
+    const persisted = persistCurrentWorkspace(source);
     if (persisted.workspaceId !== workspaceId || persisted.previousRevisionId !== previousRevisionId) {
       throw new WorkspaceStorageCorruptError('Snapshot schema, workspace ID, or revision chain is invalid');
     }

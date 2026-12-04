@@ -1,180 +1,250 @@
 import { describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import {
-  ADMIN_PASSWORD_BUILD_SECRET,
-  createMissingSecrets,
-  deployCloudflare,
-  parseSecretNames,
-} from '../../scripts/deploy-cloudflare.mjs';
+import { deployCloudflare, parseSecretNames } from '../../scripts/deploy-cloudflare.mjs';
 
-interface CommandResult {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
+const accountId = '1'.repeat(32);
+const workerId = '2'.repeat(32);
+const audience = 'a'.repeat(64);
+const origin = 'https://sing-sub.team.workers.dev';
+const issuer = 'https://identity.cloudflareaccess.com';
+const scope = '/client/v4/accounts/' + accountId;
+const environment = { CLOUDFLARE_API_TOKEN: 'test-api-token', SING_SUB_ADMIN_EMAIL: 'ADMIN@example.com' };
+const names = ['ACCESS_ISSUER', 'ACCESS_AUDIENCE', 'SUBSCRIPTION_SIGNING_SECRET'];
+const loginProviders = [{ id: 'email-idp', type: 'onetimepin' }, { id: 'passkey-idp', type: 'passkeys' }];
+const loginIds = loginProviders.map(provider => provider.id);
+const legacyPolicy = { id: 'admin-policy', name: 'Sing Sub administrator', decision: 'allow',
+  include: [{ email: { email: 'admin@example.com' } }], session_duration: '6h', purpose_justification_required: true };
+const destination = { type: 'worker', worker_id: workerId,
+  overrides: [{ behavior: 'public', path_pattern: '/sub/*/*.json' }] };
+const success = (result: unknown) => Response.json({ success: true, result });
+const missing = () => Response.json({ success: false, errors: [{ code: 10007 }] }, { status: 404 });
+const wrangler = (code = 0, stdout = '', stderr = '') => ({ code, stdout, stderr });
+const listSecrets = (current: string[]) => wrangler(0, JSON.stringify(current.map(name => ({ name }))));
 
-function result(code = 0, stdout = '', stderr = ''): CommandResult {
-  return { code, stdout, stderr };
-}
+function fixture(options: { existing?: boolean; existingSecret?: boolean; conflictingApp?: boolean; forbidden?: boolean; probeFails?: boolean; legacyApp?: boolean; wrongAdmin?: boolean; retryPasskey?: boolean; reusablePolicy?: boolean } = {}) {
+  let installed = Boolean(options.existing);
+  let bucketExists = installed;
+  let organizationExists = installed;
+  let subdomainExists = installed;
+  let app: Record<string, unknown> | undefined = options.conflictingApp
+    ? { id: 'existing-app', name: 'unmanaged', type: 'self_hosted', destinations: [{ type: 'worker', worker_id: workerId }] }
+    : undefined;
+  let policy: unknown[] = [];
+  const providers = options.legacyApp ? [...loginProviders, { id: 'other-idp', type: 'google' }] : [];
+  let failPasskeyCreation = options.retryPasskey;
+  if (options.legacyApp) {
+    app = { id: 'managed-app', aud: audience, name: 'Sing Sub · sing-sub', type: 'self_hosted',
+      destinations: [destination], session_duration: '12h' };
+    policy = [options.wrongAdmin ? { ...legacyPolicy, include: [{ email: { email: 'other@example.com' } }] } : legacyPolicy];
+  }
+  let workerExists = installed || Boolean(options.conflictingApp);
+  const calls: string[] = [];
+  const uploaded: Record<string, string>[] = [];
 
-function secretList(names: string[]): string {
-  return JSON.stringify(names.map(name => ({ name, type: 'secret_text' })));
-}
+  const request = vi.fn(async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    const method = init?.method ?? 'GET';
+    calls.push(method + ' ' + url.pathname);
+    if (url.origin === origin) {
+      if (options.probeFails) return Response.json({});
+      if (url.pathname.startsWith('/sub/')) {
+        expect(new Headers(init?.headers).get('User-Agent')).toContain('sing-box');
+        return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+      }
+      return new Response(null, { status: 302, headers: { Location: issuer + '/cdn-cgi/access/login/sing-sub' } });
+    }
 
-describe('Cloudflare deployment initialization', () => {
-  it('parses only structured Wrangler secret lists', () => {
-    expect([...parseSecretNames(secretList(['ADMIN_PASSWORD']))]).toEqual(['ADMIN_PASSWORD']);
-    expect(() => parseSecretNames('{}')).toThrow('invalid Worker secret list');
-    expect(() => parseSecretNames('[{"type":"secret_text"}]')).toThrow('invalid Worker secret list');
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test-api-token');
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    switch (url.pathname) {
+      case '/client/v4/accounts':
+        return success([{ id: accountId }]);
+      case scope + '/workers/scripts/sing-sub/deployments':
+        return success({ deployments: installed ? [{ id: 'deployment' }] : [] });
+      case scope + '/workers/domains':
+        return success([]);
+      case scope + '/access/organizations':
+        if (options.forbidden) return Response.json({ success: false, errors: [{ code: 10000 }] }, { status: 403 });
+        if (method === 'POST') {
+          expect(body.login_design).toEqual({
+            header_text: 'Sing Sub', background_color: '#181825', text_color: '#cdd6f4',
+            logo_path: expect.stringMatching(/^https:\/\/raw\.githubusercontent\.com\/Leovikii\/sing-sub\/[a-f0-9]{40}\/public\/favicon\.svg$/),
+          });
+          organizationExists = true;
+        }
+        return organizationExists ? success({ auth_domain: issuer }) : missing();
+      case scope + '/workers/subdomain':
+        if (method === 'PUT') {
+          expect(body.subdomain).toBe('sing-sub-' + accountId.slice(0, 12));
+          subdomainExists = true;
+        }
+        return subdomainExists ? success({ subdomain: 'team' }) : missing();
+      case scope + '/workers/workers/sing-sub':
+        return workerExists ? success({ id: workerId }) : missing();
+      case scope + '/workers/workers':
+        expect(body).toEqual({ name: 'sing-sub' });
+        workerExists = true;
+        return success({ id: workerId });
+      case scope + '/access/identity_providers': {
+        if (method !== 'POST') return success(providers);
+        const provider = loginProviders.find(item => item.type === body.type)!;
+        expect(provider).toBeDefined();
+        expect(body.config).toEqual(body.type === 'passkeys' ? { login_page_auto_prompt: false } : {});
+        if (body.type === 'passkeys' && failPasskeyCreation) {
+          failPasskeyCreation = false;
+          return Response.json({ success: false }, { status: 503 });
+        }
+        providers.push(provider);
+        return success(provider);
+      }
+      case scope + '/access/apps':
+        if (method !== 'POST') return success(app ? [options.conflictingApp ? app : { id: app.id, name: app.name }] : []);
+        expect(workerExists).toBe(true);
+        expect(body.destinations).toEqual([destination]);
+        expect(body.allowed_idps).toEqual(loginIds);
+        expect(body.allow_authenticate_via_warp).toBe(false);
+        expect(body.auto_redirect_to_identity).toBe(false);
+        expect(body.policies).toMatchObject([{ decision: 'allow', include: [{ email: { email: 'admin@example.com' } }] }]);
+        policy = [{ ...body.policies[0], id: 'admin-policy' }];
+        app = { ...body, id: 'managed-app', aud: audience };
+        return success(app);
+      case scope + '/access/apps/managed-app':
+        if (method === 'PUT') {
+          expect(body.allowed_idps).toEqual(loginIds);
+          expect(body.destinations).toEqual([destination]);
+          expect(body.session_duration).toBe('12h');
+          expect(body.policies).toEqual([options.reusablePolicy ? { id: legacyPolicy.id } : legacyPolicy]);
+          app = { ...app, ...body };
+        }
+        return success(app);
+      case scope + '/access/apps/managed-app/policies':
+        return success(policy);
+      case scope + '/access/policies':
+        return success(options.reusablePolicy ? [legacyPolicy] : []);
+      case scope + '/access/apps/existing-app':
+        return success(app);
+      default: throw new Error('Unexpected Cloudflare API request ' + url.pathname);
+    }
   });
 
-  it('requires a strong build secret only when the runtime password is missing', () => {
-    expect(() => createMissingSecrets(new Set(), {}, () => 'random-secret'))
-      .toThrow(ADMIN_PASSWORD_BUILD_SECRET);
-    expect(() => createMissingSecrets(new Set(), {
-      [ADMIN_PASSWORD_BUILD_SECRET]: 'short',
-    }, () => 'random-secret')).toThrow('at least 12 bytes');
-
-    const generated = ['session-random', 'subscription-random'];
-    expect(createMissingSecrets(new Set(['ADMIN_PASSWORD']), {}, () => generated.shift()!))
-      .toEqual({
-        SESSION_SIGNING_SECRET: 'session-random',
-        SUBSCRIPTION_SIGNING_SECRET: 'subscription-random',
-      });
+  const run = vi.fn(async (args: string[], config?: { environment?: Record<string, string> }) => {
+    expect(config?.environment?.CLOUDFLARE_ACCOUNT_ID).toBe(accountId);
+    calls.push('wrangler ' + args.join(' '));
+    if (args[0] === 'secret') return listSecrets(options.existingSecret === false ? [] : names);
+    if (args[0] === 'r2' && args[2] === 'info' && !bucketExists) return wrangler(1, '', '[code: 10006]');
+    if (args[0] === 'r2' && args[2] === 'create') bucketExists = true;
+    if (args[0] === 'deploy') {
+      expect(app?.aud).toBe(audience);
+      installed = true;
+    }
+    return wrangler();
   });
 
-  it('reuses an existing bucket and all existing runtime secrets', async () => {
-    const calls: string[][] = [];
-    const run = vi.fn(async (args: string[]) => {
-      calls.push(args);
-      if (args[0] === 'secret') {
-        return result(0, secretList([
-          'ADMIN_PASSWORD',
-          'SESSION_SIGNING_SECRET',
-          'SUBSCRIPTION_SIGNING_SECRET',
-        ]));
-      }
-      return result();
-    });
-
-    const deployed = await deployCloudflare({ run, environment: {} });
-
-    expect(deployed).toEqual({ createdSecrets: [], createdBucket: false });
-    expect(calls).toEqual([
-      ['secret', 'list', '--format', 'json'],
-      ['r2', 'bucket', 'info', 'sing-sub-data', '--json'],
-      ['deploy'],
-    ]);
-  });
-
-  it('creates a fresh bucket and uploads three secrets in one deployment', async () => {
-    const calls: string[][] = [];
-    const uploaded: Record<string, string>[] = [];
-    const generated = ['session-random', 'subscription-random'];
-    const run = vi.fn(async (args: string[]) => {
-      calls.push(args);
-      if (args[0] === 'secret') {
-        return result(1, '', 'Worker "sing-sub" not found.');
-      }
-      if (args.slice(0, 3).join(' ') === 'r2 bucket info') {
-        return result(1, '', 'The specified bucket does not exist. [code: 10006]');
-      }
-      return result();
-    });
-    const withSecretFile = vi.fn(async (secrets: Record<string, string>, action: (path: string) => Promise<unknown>) => {
+  return { calls, uploaded, request, run, args: {
+    environment, request, run, wait: async () => undefined, generateSecret: () => 'new-subscription-secret',
+    withSecretFile: async (secrets: Record<string, string>, action: (path: string) => Promise<unknown>) => {
       uploaded.push(secrets);
       return action('temporary-secrets.json');
-    });
+    },
+  } };
+}
 
-    const deployed = await deployCloudflare({
-      run,
-      environment: { [ADMIN_PASSWORD_BUILD_SECRET]: 'strong-admin-password' },
-      generateSecret: () => generated.shift()!,
-      withSecretFile,
-    });
+describe('Cloudflare deployment', () => {
+  it('uses the preconfigured bindings for ordinary Workers Builds updates', async () => {
+    const run = vi.fn(async (args: string[]) => args[0] === 'secret' ? listSecrets(names) : wrangler());
+    const request = vi.fn();
+    expect(await deployCloudflare({ run, request, environment: {} })).toEqual({ configuredAccess: false });
+    expect(run.mock.calls.map(([args]) => args)).toEqual([['secret', 'list', '--format', 'json'], ['deploy']]);
+    expect(request).not.toHaveBeenCalled();
 
-    expect(deployed).toEqual({
-      createdSecrets: ['ADMIN_PASSWORD', 'SESSION_SIGNING_SECRET', 'SUBSCRIPTION_SIGNING_SECRET'],
-      createdBucket: true,
-    });
-    expect(uploaded).toEqual([{
-      ADMIN_PASSWORD: 'strong-admin-password',
-      SESSION_SIGNING_SECRET: 'session-random',
-      SUBSCRIPTION_SIGNING_SECRET: 'subscription-random',
-    }]);
-    expect(calls).toContainEqual(['r2', 'bucket', 'create', 'sing-sub-data']);
-    expect(calls.at(-1)).toEqual(['deploy', '--secrets-file', 'temporary-secrets.json']);
+    await expect(deployCloudflare({ run: async () => listSecrets(['SUBSCRIPTION_SIGNING_SECRET']), environment: {} }))
+      .rejects.toThrow('Install Access first');
+    expect(() => parseSecretNames('{}')).toThrow('invalid Worker secret list');
   });
 
-  it('does not rotate an existing secret when only one signing secret is missing', async () => {
-    const uploaded: Record<string, string>[] = [];
-    const run = vi.fn(async (args: string[]) => {
-      if (args[0] === 'secret') {
-        return result(0, secretList(['ADMIN_PASSWORD', 'SESSION_SIGNING_SECRET']));
-      }
-      return result();
-    });
-
-    await deployCloudflare({
-      run,
-      environment: { [ADMIN_PASSWORD_BUILD_SECRET]: 'ignored-build-password' },
-      generateSecret: () => 'new-subscription-secret',
-      withSecretFile: async (secrets: Record<string, string>, action: (path: string) => Promise<unknown>) => {
-        uploaded.push(secrets);
-        return action('temporary-secrets.json');
-      },
-    });
-
-    expect(uploaded).toEqual([{ SUBSCRIPTION_SIGNING_SECRET: 'new-subscription-secret' }]);
+  it('bootstraps a new account, installs Access before publishing and reuses it on retry', async () => {
+    const f = fixture();
+    expect(await deployCloudflare(f.args)).toEqual({ configuredAccess: true, createdBucket: true, origin });
+    expect(f.uploaded[0]).toEqual({ ACCESS_ISSUER: issuer, ACCESS_AUDIENCE: audience,
+      SUBSCRIPTION_SIGNING_SECRET: 'new-subscription-secret' });
+    expect(f.calls.indexOf('POST ' + scope + '/access/apps')).toBeLessThan(
+      f.calls.indexOf('wrangler deploy --secrets-file temporary-secrets.json'));
+    expect(f.calls).toContain('GET /sub/s2.AAAAAAAAAAAAAAAAAAAAAA/deployment-probe.json');
+    expect(await deployCloudflare(f.args)).toEqual({ configuredAccess: true, createdBucket: false, origin });
+    expect(f.calls.filter(call => call === 'POST ' + scope + '/access/apps')).toHaveLength(1);
+    expect(f.calls.filter(call => call === 'POST ' + scope + '/access/organizations')).toHaveLength(1);
+    expect(f.calls.filter(call => call === 'POST ' + scope + '/access/identity_providers')).toHaveLength(2);
+    expect(f.uploaded[1]).toEqual({ ACCESS_ISSUER: issuer, ACCESS_AUDIENCE: audience });
   });
 
-  it('removes the temporary secret file after deployment', async () => {
+  it.each([false, true])('upgrades in place and reuses both providers (reusable policy: %s)', async (reusablePolicy) => {
+    const f = fixture({ existing: true, legacyApp: true, reusablePolicy });
+    await deployCloudflare(f.args);
+    await deployCloudflare(f.args);
+    expect(f.calls.filter(call => call === 'PUT ' + scope + '/access/apps/managed-app')).toHaveLength(1);
+    expect(f.calls).not.toContain('POST ' + scope + '/access/identity_providers');
+    expect(f.calls).not.toContain('POST ' + scope + '/access/apps');
+    expect(f.calls.filter(call => call.endsWith('/access/organizations') && !call.startsWith('GET '))).toEqual([]);
+    expect(f.uploaded).toEqual(Array(2).fill({ ACCESS_ISSUER: issuer, ACCESS_AUDIENCE: audience }));
+  });
+
+  it('stops before publishing if permissions or an existing Access app need attention', async () => {
+    for (const options of [{ forbidden: true }, { conflictingApp: true }, { legacyApp: true, wrongAdmin: true }]) {
+      const f = fixture(options);
+      await expect(deployCloudflare(f.args)).rejects.toThrow(/(403|conflicts|administrator policy differs)/);
+      expect(f.calls.some(call => call.startsWith('wrangler deploy'))).toBe(false);
+      expect(f.calls).not.toContain('POST ' + scope + '/access/identity_providers');
+    }
+    const f = fixture({ existing: true, existingSecret: false });
+    await expect(deployCloudflare(f.args)).rejects.toThrow('Restore it before upgrading');
+    expect(f.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses the email provider when setup stops before creating Passkeys', async () => {
+    const f = fixture({ retryPasskey: true });
+    await expect(deployCloudflare(f.args)).rejects.toThrow('503');
+    expect(f.calls).not.toContain('POST ' + scope + '/access/apps');
+    await expect(deployCloudflare(f.args)).resolves.toMatchObject({ configuredAccess: true });
+    const types = f.request.mock.calls.filter(([url, init]) =>
+      url.endsWith('/access/identity_providers') && init?.method === 'POST')
+      .map(([, init]) => JSON.parse(String(init?.body)).type);
+    expect(types).toEqual(['onetimepin', 'passkeys', 'passkeys']);
+  });
+
+  it('resumes a first installation interrupted after provisioning but before publishing', async () => {
+    const f = fixture();
+    await expect(deployCloudflare({ ...f.args, run: async (...args: Parameters<typeof f.run>) => {
+      if (args[0][0] === 'deploy') throw new Error('Deployment interrupted');
+      return f.run(...args);
+    } })).rejects.toThrow('Deployment interrupted');
+    expect(f.calls).not.toContain('GET /api/bootstrap');
+
+    await expect(deployCloudflare(f.args)).resolves.toMatchObject({ configuredAccess: true, createdBucket: false });
+    for (const creation of ['POST ' + scope + '/access/apps', 'POST ' + scope + '/access/organizations',
+      'POST ' + scope + '/workers/workers', 'PUT ' + scope + '/workers/subdomain', 'wrangler r2 bucket create sing-sub-data']) {
+      expect(f.calls.filter(call => call === creation)).toHaveLength(1);
+    }
+  });
+
+  it('fails verification rather than accepting a public management route', async () => {
+    const f = fixture({ probeFails: true });
+    await expect(deployCloudflare(f.args)).rejects.toThrow('Access verification failed');
+    expect(f.calls.filter(call => call === 'GET /api/bootstrap')).toHaveLength(6);
+  });
+
+  it('removes the private temporary bindings file after deploying', async () => {
+    const f = fixture();
     let temporaryPath = '';
-    const run = vi.fn(async (args: string[]) => {
-      if (args[0] === 'secret') {
-        return result(0, secretList(['ADMIN_PASSWORD', 'SESSION_SIGNING_SECRET']));
-      }
+    await deployCloudflare({ ...f.args, withSecretFile: undefined, run: async (args: string[], config: Parameters<typeof f.run>[1]) => {
       if (args[0] === 'deploy') {
         temporaryPath = args[2];
         expect(existsSync(temporaryPath)).toBe(true);
         await expect(readFile(temporaryPath, 'utf8')).resolves.toContain('SUBSCRIPTION_SIGNING_SECRET');
       }
-      return result();
-    });
-
-    await deployCloudflare({
-      run,
-      environment: {},
-      generateSecret: () => 'new-subscription-secret',
-    });
-
+      return f.run(args, config);
+    } });
     expect(temporaryPath).not.toBe('');
     expect(existsSync(temporaryPath)).toBe(false);
-  });
-
-  it('stops on ambiguous inspection failures before mutating resources', async () => {
-    const run = vi.fn(async () => result(1, '', 'Network unavailable'));
-
-    await expect(deployCloudflare({ run, environment: {} }))
-      .rejects.toThrow('deployment stopped without changing secrets');
-    expect(run).toHaveBeenCalledTimes(1);
-  });
-
-  it('stops on ambiguous R2 failures instead of attempting creation', async () => {
-    const run = vi.fn(async (args: string[]) => {
-      if (args[0] === 'secret') {
-        return result(0, secretList([
-          'ADMIN_PASSWORD',
-          'SESSION_SIGNING_SECRET',
-          'SUBSCRIPTION_SIGNING_SECRET',
-        ]));
-      }
-      return result(1, '', 'Authentication failed');
-    });
-
-    await expect(deployCloudflare({ run, environment: {} }))
-      .rejects.toThrow('deployment stopped without creating resources');
-    expect(run).not.toHaveBeenCalledWith(['r2', 'bucket', 'create', 'sing-sub-data'], expect.anything());
   });
 });

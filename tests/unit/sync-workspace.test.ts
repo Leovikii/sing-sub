@@ -96,7 +96,7 @@ describe('safe directional GitHub sync', () => {
     });
     const imported = (await store.read('primary')).snapshot;
     expect(imported.assets.templates.default.updatedAt).toBe(modifiedAt);
-    expect(imported.assets.rulesets.manual.updatedAt).toBe(modifiedAt);
+    expect(imported.assets.rulesets).toEqual({});
     expect(imported.assets.nodes.legacy.updatedAt).toBeUndefined();
     expect(imported.assets.nodes.new.updatedAt).toBeUndefined();
     remote.assets.templates.default.content = { log: { level: 'info' }, route: {} };

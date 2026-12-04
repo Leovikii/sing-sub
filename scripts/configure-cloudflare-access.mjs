@@ -1,0 +1,290 @@
+const API = 'https://api.cloudflare.com/client/v4';
+const PAGE_SIZE = 50;
+export const SUBSCRIPTION_PATH = '/sub/*/*.json';
+const SING_SUB_LOGIN_DESIGN = {
+  header_text: 'Sing Sub',
+  background_color: '#181825',
+  text_color: '#cdd6f4',
+  // The logo must be reachable before Access authenticates the visitor.
+  logo_path: 'https://raw.githubusercontent.com/Leovikii/sing-sub/f244b5b4a6b16660ceb94ed1d958aefd2a58d50d/public/favicon.svg',
+};
+const LOGIN_PROVIDERS = [
+  { name: 'One-time PIN', type: 'onetimepin', config: {} },
+  { name: 'Passkeys', type: 'passkeys', config: { login_page_auto_prompt: false } },
+];
+const APPLICATION_SETTINGS = [
+  'domain', 'allow_iframe', 'app_launcher_visible', 'cors_headers', 'custom_deny_message',
+  'custom_deny_url', 'custom_non_identity_deny_url', 'custom_pages', 'eager_redirect_cookie_setting',
+  'enable_binding_cookie',
+  'http_only_cookie_attribute', 'logo_url', 'mfa_config', 'oauth_configuration', 'options_preflight_bypass',
+  'path_cookie_attribute', 'read_service_tokens_from_header', 'same_site_cookie_attribute',
+  'scim_config', 'service_auth_401_redirect', 'session_duration', 'skip_interstitial', 'tags',
+  'use_clientless_isolation_app_launcher_url',
+];
+const POLICY_SETTINGS = [
+  'id', 'name', 'decision', 'include', 'exclude', 'require', 'precedence', 'session_duration',
+  'approval_groups', 'approval_required', 'connection_rules', 'mfa_config', 'isolation_required',
+  'purpose_justification_prompt', 'purpose_justification_required',
+];
+
+function selectFields(record, keys) {
+  return Object.fromEntries(keys.filter(key => record[key] !== undefined && record[key] !== null)
+    .map(key => [key, record[key]]));
+}
+
+export function cloudflareApi(token, request) {
+  return async (path, { method = 'GET', body, missing = false } = {}) => {
+    const response = await request(`${API}${path}`, {
+      method, redirect: 'error', signal: AbortSignal.timeout(15_000),
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const envelope = await response.json().catch(() => null);
+    const errorCodes = Array.isArray(envelope?.errors) ? envelope.errors.map(error => error.code).filter(Number.isInteger) : [];
+    if (missing && (response.status === 404 ||
+        (/^\/accounts\/[^/]+\/workers\//.test(path) && errorCodes.some(code => code === 10007 || code === 10090)))) return null;
+    if (!response.ok || envelope?.success !== true) {
+      const codes = errorCodes.join(', ');
+      throw new Error(`Cloudflare API ${method} ${path.split('?')[0]} failed (${response.status}${codes ? `, ${codes}` : ''})`);
+    }
+    return envelope;
+  };
+}
+
+async function* list(api, path) {
+  for (let page = 1; ; page++) {
+    const { result, result_info: info } = await api(`${path}?page=${page}&per_page=${PAGE_SIZE}`);
+    if (!Array.isArray(result)) throw new Error(`Invalid Cloudflare list response for ${path}`);
+    yield* result;
+    if (typeof info?.total_pages === 'number' ? page >= info.total_pages : result.length < PAGE_SIZE) return;
+  }
+}
+
+export async function readAccountId(api, configuredId) {
+  if (configuredId) {
+    if (!/^[a-f0-9]{32}$/i.test(configuredId)) throw new Error('Invalid CLOUDFLARE_ACCOUNT_ID');
+    return configuredId;
+  }
+  const ids = [];
+  for await (const account of list(api, '/accounts')) {
+    ids.push(account.id);
+    if (ids.length > 1) break;
+  }
+  if (ids.length === 1 && /^[a-f0-9]{32}$/i.test(ids[0])) return ids[0];
+  throw new Error('Set CLOUDFLARE_ACCOUNT_ID to select the deployment account');
+}
+
+export async function prepareAccessAccount(api, accountId, preferredSubdomain) {
+  const account = `/accounts/${accountId}`;
+  const organizationPath = `${account}/access/organizations`;
+  const getOrganization = () => api(organizationPath, { missing: true });
+  let organization = await getOrganization();
+  if (!organization) {
+    try {
+      organization = await api(organizationPath, { method: 'POST', body: { login_design: SING_SUB_LOGIN_DESIGN } });
+    } catch (error) {
+      organization = await getOrganization();
+      if (!organization) throw error;
+    }
+  }
+  const authDomain = organization.result?.auth_domain;
+  if (typeof authDomain !== 'string' || !/^(?:https:\/\/)?[a-z0-9-]+\.cloudflareaccess\.com$/.test(authDomain)) {
+    throw new Error('Cloudflare did not return a Zero Trust team domain');
+  }
+  const issuer = authDomain.startsWith('https://') ? authDomain : `https://${authDomain}`;
+  const subdomainPath = `${account}/workers/subdomain`;
+  let subdomain = (await api(subdomainPath, { missing: true }))?.result?.subdomain;
+  if (!subdomain) {
+    const requested = preferredSubdomain || `sing-sub-${accountId.slice(0, 12).toLowerCase()}`;
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(requested)) throw new Error('Invalid SING_SUB_WORKERS_SUBDOMAIN');
+    try {
+      subdomain = (await api(subdomainPath, { method: 'PUT', body: { subdomain: requested } })).result?.subdomain;
+    } catch (error) {
+      subdomain = (await api(subdomainPath, { missing: true }))?.result?.subdomain;
+      if (!subdomain) throw error;
+    }
+  }
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(subdomain)) throw new Error('Cloudflare did not return a workers.dev subdomain');
+  return { issuer, subdomain };
+}
+
+export async function workerCustomOrigins(api, accountId, name) {
+  const { result } = await api(`/accounts/${accountId}/workers/domains?service=${encodeURIComponent(name)}&enabled=true`);
+  if (!Array.isArray(result)) throw new Error('Invalid Worker domains response');
+  return result.filter(domain => domain.service === name && (!domain.environment || domain.environment === 'production'))
+    .map(domain => {
+      if (typeof domain.hostname !== 'string' || !/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/i.test(domain.hostname)) {
+        throw new Error('Invalid Worker custom domain');
+      }
+      return `https://${domain.hostname}`;
+    });
+}
+
+export async function ensureWorker(api, accountId, name) {
+  const collection = `/accounts/${accountId}/workers/workers`;
+  const get = () => api(`${collection}/${encodeURIComponent(name)}`, { missing: true });
+  let worker = await get();
+  if (!worker) {
+    try {
+      worker = await api(collection, { method: 'POST', body: { name } });
+    } catch (error) {
+      worker = await get();
+      if (!worker) throw error;
+    }
+  }
+  const id = worker.result?.id;
+  if (typeof id !== 'string' || !id) throw new Error('Cloudflare did not return a Worker ID');
+  return id;
+}
+
+export async function hasDeployment(api, accountId, name) {
+  const envelope = await api(`/accounts/${accountId}/workers/scripts/${encodeURIComponent(name)}/deployments`, { missing: true });
+  if (!envelope) return false;
+  if (!Array.isArray(envelope.result?.deployments)) throw new Error('Invalid Worker deployments response');
+  return envelope.result.deployments.length > 0;
+}
+
+async function configureLoginProviders(api, accountId, currentIds = []) {
+  const path = `/accounts/${accountId}/access/identity_providers`;
+  const candidates = new Map(LOGIN_PROVIDERS.map(provider => [provider.type, []]));
+  for await (const provider of list(api, path)) candidates.get(provider.type)?.push(provider);
+
+  const existing = LOGIN_PROVIDERS.map(({ type, name }) => {
+    const matches = candidates.get(type);
+    if (matches.length < 2) return matches[0];
+    const linked = matches.filter(provider => currentIds.includes(provider.id));
+    if (linked.length === 1) return linked[0];
+    throw new Error(`Multiple ${name} providers found; select the intended provider on the Sing-Sub Access application`);
+  });
+
+  const ids = [];
+  for (const [index, configuration] of LOGIN_PROVIDERS.entries()) {
+    let provider = existing[index];
+    if (!provider) {
+      try {
+        provider = (await api(path, { method: 'POST', body: configuration })).result;
+      } catch (error) {
+        const matches = [];
+        for await (const item of list(api, path)) if (item.type === configuration.type) matches.push(item);
+        if (matches.length !== 1) throw error;
+        [provider] = matches;
+      }
+    }
+    if (provider?.type !== configuration.type || typeof provider.id !== 'string' || !provider.id) {
+      throw new Error(`Cloudflare did not return an ID for ${configuration.name}`);
+    }
+    ids.push(provider.id);
+  }
+  return ids;
+}
+
+function matchesWorkerApplication(app, name, workerId) {
+  const target = app?.destinations?.[0];
+  const route = target?.overrides?.[0];
+  return app?.name === name && app.type === 'self_hosted' && app.destinations?.length === 1 &&
+    target?.type === 'worker' && target.worker_id === workerId && target.overrides?.length === 1 &&
+    route?.path_pattern === SUBSCRIPTION_PATH && route.behavior === 'public';
+}
+
+async function readAdministratorPolicy(api, path, email) {
+  const policies = [];
+  for await (const policy of list(api, `${path}/policies`)) policies.push(policy);
+  const [policy] = policies;
+  if (policies.length !== 1 || typeof policy.id !== 'string' || !policy.id ||
+      policy.decision !== 'allow' || policy.include?.length !== 1 ||
+      policy.include[0]?.email?.email?.toLowerCase() !== email || policy.exclude?.length || policy.require?.length) {
+    throw new Error('Existing Access administrator policy differs; review it in Zero Trust');
+  }
+  return policy;
+}
+
+export async function configureWorkerAccess(api, accountId, workerId, name, email) {
+  const path = `/accounts/${accountId}/access/apps`;
+  const appName = `Sing Sub · ${name}`;
+  const destination = { type: 'worker', worker_id: workerId, overrides: [{ behavior: 'public', path_pattern: SUBSCRIPTION_PATH }] };
+  const policy = { name: 'Sing Sub administrator', decision: 'allow', include: [{ email: { email } }] };
+  const matching = [];
+  for await (const app of list(api, path)) {
+    if (app.name === appName || app.destinations?.some(target => target.worker_id === workerId && target.type === 'worker')) matching.push(app);
+  }
+  if (matching.length > 1) throw new Error('Multiple Access applications match this Worker');
+  const indexedApp = matching[0];
+  if (indexedApp && (typeof indexedApp.id !== 'string' || !indexedApp.id)) {
+    throw new Error('Existing Access application conflicts with the Sing Sub policy; review it in Zero Trust');
+  }
+  const appPath = indexedApp ? `${path}/${encodeURIComponent(indexedApp.id)}` : path;
+  const current = indexedApp ? (await api(appPath)).result : null;
+  const hasAudience = app => typeof app?.aud === 'string' && /^[a-f0-9]{64}$/.test(app.aud);
+  if (indexedApp && (!matchesWorkerApplication(current, appName, workerId) ||
+      current.id !== indexedApp.id || !hasAudience(current))) {
+    throw new Error('Existing Access application conflicts with the Sing Sub policy; review it in Zero Trust');
+  }
+
+  const existingPolicy = current ? await readAdministratorPolicy(api, appPath, email) : null;
+  const currentIds = Array.isArray(current?.allowed_idps) ? current.allowed_idps : [];
+  const allowedIdps = await configureLoginProviders(api, accountId, currentIds);
+  const hasExpectedLogins = app => Array.isArray(app?.allowed_idps) && app.allowed_idps.length === allowedIdps.length &&
+    allowedIdps.every(id => app.allowed_idps.includes(id)) &&
+    app.allow_authenticate_via_warp === false && app.auto_redirect_to_identity !== true;
+
+  let app = current;
+  if (!hasExpectedLogins(app)) {
+    let policyBody = policy;
+    if (existingPolicy) {
+      policyBody = selectFields(existingPolicy, POLICY_SETTINGS);
+      for await (const reusable of list(api, `/accounts/${accountId}/access/policies`)) {
+        if (reusable.id !== existingPolicy.id) continue;
+        policyBody = { id: reusable.id, precedence: existingPolicy.precedence };
+        break;
+      }
+    }
+    const body = {
+      ...(current ? selectFields(current, APPLICATION_SETTINGS) : {}),
+      name: appName, type: 'self_hosted', destinations: [destination],
+      allowed_idps: allowedIdps, allow_authenticate_via_warp: false, auto_redirect_to_identity: false,
+      policies: [policyBody],
+    };
+    const result = (await api(appPath, { method: current ? 'PUT' : 'POST', body })).result;
+    if (typeof result?.id !== 'string' || !result.id || (current && result.id !== current.id)) {
+      throw new Error('Cloudflare did not return the expected Access application ID');
+    }
+    const resultPath = `${path}/${encodeURIComponent(result.id)}`;
+    app = (await api(resultPath)).result;
+    if (app?.id !== result.id) throw new Error('Cloudflare did not return the expected Access application ID');
+    const verifiedPolicy = await readAdministratorPolicy(api, resultPath, email);
+    if (existingPolicy?.id && verifiedPolicy.id !== existingPolicy.id) throw new Error('Cloudflare changed the existing Access policy ID');
+  }
+  if (!matchesWorkerApplication(app, appName, workerId) || !hasExpectedLogins(app) ||
+      !hasAudience(app) || (current && app.aud !== current.aud)) {
+    throw new Error('Cloudflare did not return the expected Access application configuration');
+  }
+  return app.aud;
+}
+
+export async function verifyPublicAccess(origin, issuer, request, wait) {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      const probe = (path, subscription = false) => request(`${origin}${path}`, {
+        redirect: 'manual', signal: AbortSignal.timeout(5000),
+        headers: subscription ? { 'User-Agent': 'sing-box/sing-sub-deployment-check' } : {
+          Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 (compatible; Sing-Sub deployment check)',
+        },
+      });
+      const [page, asset, api, sub] = await Promise.all([
+        probe('/'), probe('/favicon.svg'), probe('/api/bootstrap'), probe('/sub/s2.AAAAAAAAAAAAAAAAAAAAAA/deployment-probe.json', true),
+      ]);
+      const accessRedirect = response => {
+        const location = response.headers.get('Location');
+        if (response.status < 300 || response.status >= 400 || !location) return false;
+        const target = new URL(location, origin);
+        return target.origin === issuer &&
+          /^\/cdn-cgi\/access\/login(?:\/|$)/.test(target.pathname);
+      };
+      if ([page, asset, api].every(accessRedirect) && sub.status === 404 && (await sub.json())?.error?.code === 'NOT_FOUND') return;
+    } catch {
+      // The deployment and Access rule can take a moment to become visible together.
+    }
+    if (attempt < 5) await wait(2000);
+  }
+  throw new Error(`Access verification failed for ${origin}; check the Worker application and its subscription path override`);
+}

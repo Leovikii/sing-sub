@@ -1,7 +1,7 @@
 // TEMPORARY: 3.1.6 upgrade boundary. Remove in the dedicated migration after the retirement
-// checks in docs/agent/metadata-compat-retirement.md. Never write this format.
+// checks in docs/agent/3.2.0-alpha-plan.md. Never write this format.
 import { entityMetadataSchema, type EntityMetadata, type JsonAsset } from '../../../shared';
-import { readRulesetMetadata } from '../../lib/rulesets';
+import { readRulesetMetadata } from './legacy-ruleset-metadata';
 
 function record(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);

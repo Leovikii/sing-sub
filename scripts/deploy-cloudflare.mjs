@@ -1,33 +1,26 @@
 import { randomBytes } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { setTimeout as waitFor } from 'node:timers/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { cloudflareApi, configureWorkerAccess, ensureWorker, hasDeployment, prepareAccessAccount, readAccountId, verifyPublicAccess, workerCustomOrigins } from './configure-cloudflare-access.mjs';
 
-export const ADMIN_PASSWORD_BUILD_SECRET = 'SING_SUB_ADMIN_PASSWORD';
 export const WORKSPACE_BUCKET_NAME = 'sing-sub-data';
-export const REQUIRED_WORKER_SECRETS = [
-  'ADMIN_PASSWORD',
-  'SESSION_SIGNING_SECRET',
-  'SUBSCRIPTION_SIGNING_SECRET',
-];
+const WORKER_NAME = 'sing-sub';
+const REQUIRED_WORKER_SECRETS = ['ACCESS_ISSUER', 'ACCESS_AUDIENCE', 'SUBSCRIPTION_SIGNING_SECRET'];
+const wranglerPath = fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js', import.meta.url));
 
-const WORKER_NOT_FOUND_PATTERN = /Worker "[^"]+" not found\./;
 const R2_BUCKET_NOT_FOUND_PATTERN = /\[code:\s*10006\]/;
-const MINIMUM_ADMIN_PASSWORD_BYTES = 12;
-
-function wranglerExecutable() {
-  return process.platform === 'win32' ? 'npx.cmd' : 'npx';
-}
 
 export function runWrangler(args, options = {}) {
   const capture = options.capture === true;
   const allowFailure = options.allowFailure === true;
 
   return new Promise((resolve, reject) => {
-    const child = spawn(wranglerExecutable(), ['wrangler', ...args], {
-      env: process.env,
+    const child = spawn(process.execPath, [wranglerPath, ...args], {
+      env: options.environment || process.env,
       stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
       windowsHide: true,
     });
@@ -60,29 +53,6 @@ export function parseSecretNames(output) {
   return new Set(parsed.map(item => item.name));
 }
 
-export function createMissingSecrets(existingNames, environment, generateSecret) {
-  const missing = {};
-  if (!existingNames.has('ADMIN_PASSWORD')) {
-    const password = environment[ADMIN_PASSWORD_BUILD_SECRET];
-    if (!password || Buffer.byteLength(password, 'utf8') < MINIMUM_ADMIN_PASSWORD_BYTES) {
-      throw new Error(`${ADMIN_PASSWORD_BUILD_SECRET} must be an encrypted build secret containing at least 12 bytes`);
-    }
-    missing.ADMIN_PASSWORD = password;
-  }
-
-  if (!existingNames.has('SESSION_SIGNING_SECRET')) {
-    missing.SESSION_SIGNING_SECRET = generateSecret();
-  }
-  if (!existingNames.has('SUBSCRIPTION_SIGNING_SECRET')) {
-    missing.SUBSCRIPTION_SIGNING_SECRET = generateSecret();
-  }
-  if (missing.SESSION_SIGNING_SECRET &&
-      missing.SESSION_SIGNING_SECRET === missing.SUBSCRIPTION_SIGNING_SECRET) {
-    throw new Error('Generated signing secrets must be independent');
-  }
-  return missing;
-}
-
 async function withTemporarySecrets(secrets, action) {
   const directory = await mkdtemp(join(tmpdir(), 'sing-sub-deploy-'));
   const path = join(directory, 'secrets.json');
@@ -91,7 +61,8 @@ async function withTemporarySecrets(secrets, action) {
     await chmod(path, 0o600).catch(() => undefined);
     return await action(path);
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await unlink(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await rmdir(directory);
   }
 }
 
@@ -105,8 +76,7 @@ async function readExistingSecretNames(run) {
     allowFailure: true,
   });
   if (result.code === 0) return parseSecretNames(result.stdout);
-  if (WORKER_NOT_FOUND_PATTERN.test(combinedOutput(result))) return new Set();
-  throw new Error('Unable to inspect existing Worker secrets; deployment stopped without changing secrets');
+  throw new Error('Unable to inspect Worker secrets. For a first deployment, configure Zero Trust with SING_SUB_ADMIN_EMAIL.');
 }
 
 async function ensureWorkspaceBucket(run) {
@@ -116,7 +86,7 @@ async function ensureWorkspaceBucket(run) {
   });
   if (info.code === 0) return false;
   if (!R2_BUCKET_NOT_FOUND_PATTERN.test(combinedOutput(info))) {
-    throw new Error('Unable to inspect the R2 workspace bucket; deployment stopped without creating resources');
+    throw new Error('Unable to inspect the R2 workspace bucket. Check the token permissions and enable R2 for the account.');
   }
 
   const created = await run(['r2', 'bucket', 'create', WORKSPACE_BUCKET_NAME], {
@@ -137,30 +107,51 @@ async function ensureWorkspaceBucket(run) {
 }
 
 export async function deployCloudflare(options = {}) {
-  const run = options.run || runWrangler;
   const environment = options.environment || process.env;
+  const runner = options.run || runWrangler;
+  const request = options.request || fetch;
   const generateSecret = options.generateSecret || (() => randomBytes(32).toString('base64url'));
   const useSecretFile = options.withSecretFile || withTemporarySecrets;
-
-  const existingNames = await readExistingSecretNames(run);
-  const missingSecrets = createMissingSecrets(existingNames, environment, generateSecret);
-  const createdBucket = await ensureWorkspaceBucket(run);
-
-  if (Object.keys(missingSecrets).length === 0) {
+  const email = environment.SING_SUB_ADMIN_EMAIL?.trim().toLowerCase();
+  if (!email) {
+    const run = (args, flags) => runner(args, { ...flags, environment });
+    const existingNames = await readExistingSecretNames(run);
+    if (!REQUIRED_WORKER_SECRETS.every(name => existingNames.has(name))) {
+      throw new Error('Install Access first by setting SING_SUB_ADMIN_EMAIL and running the initial setup');
+    }
     await run(['deploy']);
-    return { createdSecrets: [], createdBucket };
+    return { configuredAccess: false };
   }
 
-  await useSecretFile(missingSecrets, path => run(['deploy', '--secrets-file', path]));
-  return {
-    createdSecrets: REQUIRED_WORKER_SECRETS.filter(name => Object.hasOwn(missingSecrets, name)),
-    createdBucket,
-  };
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Invalid SING_SUB_ADMIN_EMAIL');
+  if (!environment.CLOUDFLARE_API_TOKEN) throw new Error('The initial Access setup needs CLOUDFLARE_API_TOKEN');
+  const api = cloudflareApi(environment.CLOUDFLARE_API_TOKEN, request);
+  const accountId = await readAccountId(api, environment.CLOUDFLARE_ACCOUNT_ID);
+  const run = (args, flags) => runner(args, { ...flags, environment: { ...environment, CLOUDFLARE_ACCOUNT_ID: accountId } });
+  const deployed = await hasDeployment(api, accountId, WORKER_NAME);
+  const customOrigins = deployed ? await workerCustomOrigins(api, accountId, WORKER_NAME) : [];
+  const existingNames = deployed ? await readExistingSecretNames(run) : new Set();
+  if (deployed && !existingNames.has('SUBSCRIPTION_SIGNING_SECRET')) {
+    throw new Error('The deployed Worker is missing SUBSCRIPTION_SIGNING_SECRET. Restore it before upgrading.');
+  }
+  const createdBucket = await ensureWorkspaceBucket(run);
+  const { issuer, subdomain } = await prepareAccessAccount(api, accountId, environment.SING_SUB_WORKERS_SUBDOMAIN);
+  const workerId = await ensureWorker(api, accountId, WORKER_NAME);
+  const audience = await configureWorkerAccess(api, accountId, workerId, WORKER_NAME, email);
+  const secrets = { ACCESS_ISSUER: issuer, ACCESS_AUDIENCE: audience };
+  if (!existingNames.has('SUBSCRIPTION_SIGNING_SECRET')) secrets.SUBSCRIPTION_SIGNING_SECRET = generateSecret();
+
+  await useSecretFile(secrets, path => run(['deploy', '--secrets-file', path]));
+  const origin = `https://${WORKER_NAME}.${subdomain}.workers.dev`;
+  await Promise.all([origin, ...customOrigins].map(url => verifyPublicAccess(url, issuer, request, options.wait || waitFor)));
+  return { configuredAccess: true, createdBucket, origin };
 }
 
 const isDirectExecution = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isDirectExecution) {
-  deployCloudflare().catch(error => {
+  deployCloudflare().then(result => {
+    if (result.origin) console.log(`Cloudflare Access verified at ${result.origin}`);
+  }).catch(error => {
     console.error(error instanceof Error ? error.message : 'Cloudflare deployment failed');
     process.exitCode = 1;
   });
