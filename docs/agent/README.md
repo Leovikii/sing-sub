@@ -1,6 +1,6 @@
 # Sing-Sub 开发规范
 
-每次任务先读本页、[架构决策](./decisions.md)和[当前进度](./progress.md)。当前范围见 [3.2.0 首轮 Alpha 计划](./3.2.0-alpha-plan.md)。根目录 README 是用户入口，长期运维和恢复写入 [docs/operations](../operations)，旧决策和交付记录通过 Git 追溯。
+每次任务先读本页、[架构决策](./decisions.md)和[当前进度](./progress.md)。当前范围见 [3.2.0-alpha.3 开发计划](./3.2.0-alpha.3-plan.md)（首轮架构计划与兼容退场基线见 [3.2.0 首轮 Alpha 计划](./3.2.0-alpha-plan.md)）。根目录 README 是用户入口，长期运维和恢复写入 [docs/operations](../operations)，旧决策和交付记录通过 Git 追溯。
 
 ## 任务流程
 

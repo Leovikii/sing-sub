@@ -265,7 +265,7 @@ test('React entry bootstraps after Cloudflare Access', async ({ page }) => {
   expect(brandIconBox!.height).toBe(36);
   await page.goto('/#/settings/about');
   await expect(page).toHaveURL(/\/settings\/general$/);
-  await expect(page.getByRole('main').getByText('v3.2.0-alpha.2', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText('v3.2.0-alpha.3', { exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Leovikii/sing-sub');
 });
 
