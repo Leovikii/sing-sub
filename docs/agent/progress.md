@@ -6,7 +6,7 @@
 
 | 编号 | 优先级 | 任务 | 状态 | 追踪范围与验收要点 |
 | --- | --- | --- | --- | --- |
-| A3-00 | P0 | 版本切入与审计立项 | DONE | `package.json`/`package-lock.json`/双语 README/E2E 版本升级至 `3.2.0-alpha.3`，审计问题写入开发计划与进度台账 |
+| A3-00 | P0 | 版本切入与审计立项 | DONE | `package.json`/`package-lock.json`/E2E 版本升级至 `3.2.0-alpha.3`，审计计划与进度台账收敛于 `docs/agent/`（根 README 保持纯粹面向用户，不写开发版本与进度） |
 | A3-01 | P0 | Zero Trust 登录持久化与续期 UX | TODO | 分层会话（应用默认 `24h` + 新建组织全局 `168h`，均可配至 `720h`）、Cookie 属性固化（不覆写既有 `enable_binding_cookie: true`）、Passkey 自动唤起、`nbf` 容差/`exp` 零宽限/JWKS 刷新/503/多 Cookie、SPA 静默续期与草稿保护 |
 | A3-02 | P0 | 静态入口安全头与凭据加固 | TODO | 新增 `public/_headers`、收紧 `connect-src`、`redactPath` 脱敏、订阅前置校验防 R2 放大、`private, no-store`、修正 `Profile-Update-Interval`、PAT 应用层加密、`subToken` 遮罩 |
 | A3-03 | P0 | Worker/同步/构建正确性修复 | TODO | `Object.hasOwn` 判存、`note`/`editor` 清空修复、大小写重名与新建覆盖拦截、资产改名/删除原子更新 Profile、`builder` 防 `null`/游标/缺模板静默空输出、v2 Pull 版本修复、GitHub 非 GET 不重试与含 `/` 分支、`canonicalJson` 排序确定性、`saveProfiles`/`saveMetadata`/`updateSettings` 修复 |
@@ -52,7 +52,7 @@
 - [ ] `scripts/configure-cloudflare-access.mjs`、`deploy-cloudflare.mjs`：兼容多管理员策略；读取 `wrangler.toml` 名称；改用 R2 REST API 建桶；`withTemporarySecrets` 增加信号清理；修复 Windows `isDirectExecution`、`CLOUDFLARE_API_TOKEN.trim()`、残留 `SING_SUB_ACCESS_API_TOKEN` 告警、`list()` 上限与 `workerCustomOrigins` 分页、脱敏保留报错详情、首次部署自定义域名与 `./dist` 校验
 - [ ] `scripts/prepare-workspace-upgrade.mjs`、`run-e2e.mjs`、`check-ui-licenses.mjs`、`check-bundle-budget.mjs`、`.github/workflows/ci.yml`、`package.json`、`tsconfig.node.json`、`wrangler.toml`：修复升级脚本报错与 `0o600`/`0o700` 权限、E2E `server.close()`、许可证空锁拦截、CSS gzip 预算；CI 增 `push: [main]`、`timeout-minutes`、`worker:dry-run`、Playwright 缓存与 trace 上传；对齐 Node 版本与纳入 `scripts/*.mjs` 类型检查；评估启用 `[observability]`
 - [ ] 代码清理与分层：删除死代码（`worker/lib/github.ts`、`legacy-managed-path.ts`、`legacy-source-reader.ts`、`request.schema.ts`、`useWorkspaceStore.dirty`、`api.getSettings`/`getPreview` 等）；下沉 `SyncFile` 与同步路径常量至 `worker/domain/sync/`；`manage-sync-connection.ts` 保留其他可选凭据字段；收敛 `basename`/`SAFE_ENTITY_NAME`/409 弹窗与 `metadataCommandSchema`
-- [ ] 文档同步：`README.md`、`README_zh-CN.md`、`docs/operations/release-and-recovery.md` 补充 Zero Trust 会话时长与掉登录排查指引；清理 `docs/operations/workspace-upgrade.md` 过时 SRS 步骤
+- [ ] 文档同步：`docs/operations/release-and-recovery.md` 补充 Zero Trust 会话时长与掉登录排查指引；清理 `docs/operations/workspace-upgrade.md` 过时 SRS 步骤（全部开发/运维文档收敛至 `docs/`，根 README 保持纯粹面向用户）
 
 #### A3-07 隔离账号验收与 3.1 兼容退场（承接项）
 - [ ] 隔离账号完成全新组织、OTP/Passkey、分层长会话（应用 `24h` + 全局 `168h`/静默续期）、多管理员、旧订阅刷新、自定义域名与重跑幂等性实测
