@@ -7,20 +7,20 @@
 | 编号 | 优先级 | 任务 | 状态 | 追踪范围与验收要点 |
 | --- | --- | --- | --- | --- |
 | A3-00 | P0 | 版本切入与审计立项 | DONE | `package.json`/`package-lock.json`/E2E 版本升级至 `3.2.0-alpha.3`，审计计划与进度台账收敛于 `docs/agent/`（根 README 保持纯粹面向用户，不写开发版本与进度） |
-| A3-01 | P0 | Zero Trust 登录持久化与续期 UX | TODO | 分层会话（应用默认 `24h` + 新建组织全局 `168h`，均可配至 `720h`）、Cookie 属性固化（不覆写既有 `enable_binding_cookie: true`）、Passkey 自动唤起、`nbf` 容差/`exp` 零宽限/JWKS 刷新/503/多 Cookie、SPA 静默续期与草稿保护 |
+| A3-01 | P0 | Zero Trust 登录持久化与续期 UX | TODO | 支持常驻 `SING_SUB_ADMIN_EMAIL` + `SING_SUB_ACCESS_API_TOKEN` 自动对账、分层会话（应用默认 `24h` + 组织全局 `168h` 只升不降，均支持调至 `720h`）、Cookie 属性固化（不覆写既有 `enable_binding_cookie: true`）、已有 Passkey 自动开启唤起、多管理员策略兼容、`nbf` 容差/`exp` 零宽限/JWKS 刷新/503/多 Cookie、SPA 静默续期与草稿保护 |
 | A3-02 | P0 | 静态入口安全头与凭据加固 | TODO | 新增 `public/_headers`、收紧 `connect-src`、`redactPath` 脱敏、订阅前置校验防 R2 放大、`private, no-store`、修正 `Profile-Update-Interval`、PAT 应用层加密、`subToken` 遮罩 |
 | A3-03 | P0 | Worker/同步/构建正确性修复 | TODO | `Object.hasOwn` 判存、`note`/`editor` 清空修复、大小写重名与新建覆盖拦截、资产改名/删除原子更新 Profile、`builder` 防 `null`/游标/缺模板静默空输出、v2 Pull 版本修复、GitHub 非 GET 不重试与含 `/` 分支、`canonicalJson` 排序确定性、`saveProfiles`/`saveMetadata`/`updateSettings` 修复 |
 | A3-04 | P1 | R2 生命周期与后端性能优化 | TODO | `R2RetentionService` 千条分批与生产调度、`listRevisions` 全量分页排序、写/同步路由消除冗余 R2 读与哈希、118–128 字符订阅缓存修复、`waitUntil` 异步写缓存与 TTL 提升、HMAC 密钥缓存、GitHub Sync 子请求/内存与双解析优化 |
 | A3-05 | P1 | 前端编辑器/同步/渲染修复 | TODO | `urltest` 规则保留与过滤语义统一、Zod 报错本地化、CodeMirror 去失焦格式化与浅色高亮、JSON 根/重名校验与防抖、同步页状态自动失效与状态映射修复、仓库设置防闪烁、`i18n` `localStorage` 异常保护、列表与导航性能优化 |
-| A3-06 | P2 | 脚本/CI 加固与清理文档 | TODO | 多管理员策略兼容、读 `wrangler.toml`、R2 REST API 建桶、信号清理与 Windows 入口修复、升级/E2E/许可证/预算脚本加固、CI 增 `push: [main]` 与 `worker:dry-run`、死代码清理与分层收敛、Zero Trust 会话文档同步 |
+| A3-06 | P2 | 脚本/CI 加固与清理文档 | TODO | 读 `wrangler.toml`、R2 REST API 建桶、信号清理与 Windows 入口修复、升级/E2E/许可证/预算脚本加固、CI 增 `push: [main]` 与 `worker:dry-run`、死代码清理与分层收敛、Zero Trust 会话文档同步 |
 | A3-07 | P2 | 隔离账号验收与兼容退场 | TODO | 隔离账号实测全新组织/OTP/Passkey/长会话/多管理员/旧订阅刷新/重跑幂等性；完成 3.1.6 兼容检查后移除离线升级工具、旧格式兼容读取与专属测试 |
 
 ### 3.2.0-alpha.3 子项明细追踪
 
 #### A3-01 Zero Trust 登录持久化、Worker 容错校验与前端无感续期
-- [ ] `scripts/configure-cloudflare-access.mjs`：采用分层会话（应用默认 `24h`，新建组织全局默认 `168h`，均支持环境变量配置至 `720h`），新建组织传 `name: 'Sing Sub'` 与全局 `session_duration`（并兼容未初始化组织错误码），复用组织检测并告警短全局会话
-- [ ] `scripts/configure-cloudflare-access.mjs`：Access 应用显式配置并校验 `session_duration`、`same_site_cookie_attribute: 'lax'`、`http_only_cookie_attribute: true`（仅新建设 `enable_binding_cookie: false`，更新保留既有 `true`）；内联策略省略 `session_duration` 并检查既有策略短时长覆盖；保持仅 `/sub/*/*.json` 公网例外
-- [ ] `scripts/configure-cloudflare-access.mjs`：Passkeys 启用 `login_page_auto_prompt: true`（或可配），评估替换 `raw.githubusercontent.com` 外链登录页 Logo，统一 `auth_domain` 正则
+- [ ] `scripts/configure-cloudflare-access.mjs`：支持常驻 `SING_SUB_ADMIN_EMAIL` + `SING_SUB_ACCESS_API_TOKEN` 每次部署自动幂等对账；采用分层会话（应用默认 `24h`，组织全局默认 `168h`，均支持环境变量配置至 `720h`），新建组织传 `name: 'Sing Sub'` 与全局 `session_duration`（并兼容未初始化组织错误码），复用既有组织仅当缺失或更短时执行保留原字段的“只升不降” `PUT` 更新
+- [ ] `scripts/configure-cloudflare-access.mjs`：Access 应用显式配置并校验 `session_duration`、`same_site_cookie_attribute: 'lax'`、`http_only_cookie_attribute: true`（仅新建设 `enable_binding_cookie: false`，更新保留既有 `true`）；内联策略省略 `session_duration` 并检查既有策略短时长覆盖；`readAdministratorPolicy` 兼容多管理员邮箱；保持仅 `/sub/*/*.json` 公网例外
+- [ ] `scripts/configure-cloudflare-access.mjs`：新建及既有 Passkeys 提供方自动开启 `login_page_auto_prompt: true`（原地 `PUT` 对齐），评估替换 `raw.githubusercontent.com` 外链登录页 Logo，统一 `auth_domain` 正则
 - [ ] `worker/infrastructure/security/cloudflare-access.ts`、`worker/http/authenticate.ts`：`nbf` 增加 60s 时钟偏差容忍（`exp` 零宽限）；未知 `kid` 限频强制刷新 JWKS 且失败不删有效缓存；`ACCESS_KEYS_UNAVAILABLE` 返回 `503 SERVICE_UNAVAILABLE`；`accessCookie` 兼容多 `CF_Authorization` Cookie 候选（上限 4 个，先筛 `iss`/`aud`/`exp` 再验签）
 - [ ] `src/api/client.ts`、`src-react/app/session.ts`、`src-react/stores/session.ts`、`src-react/app/BootstrapBoundary.tsx`：区分 `'unauthorized'` 与 `'failed'`、`clearApplicationSession` 调用 `modals.closeAll()`、静默 `AbortError`/401 Toast、非 JSON 401 归类 `NOT_AUTHENTICATED`、无草稿防循环顶层静默续期、有草稿提示新标签页重登（启用 `errors.unauthorized`）
 
@@ -49,7 +49,7 @@
 - [ ] `src-react/i18n/index.ts`、`EntityList.tsx`、`use-resource-clock.ts`、`ResourceTime.tsx`、`AppShell.tsx`、`router.tsx`：`localStorage` 加 `try/catch`；稳定 `OrderContext`、补卸载清理与单卡左内边距修正；`useResourceClock` 消除多余首帧渲染并在 `full` 模式跳过订阅；修复移动端 Drawer 缩放与断点、`RouteTransition` 挂载延迟、`/settings/*` 重定向；持续跟踪 500 卡排序性能
 
 #### A3-06 部署脚本健壮性、CI 加固、代码清理与文档同步
-- [ ] `scripts/configure-cloudflare-access.mjs`、`deploy-cloudflare.mjs`：兼容多管理员策略；读取 `wrangler.toml` 名称；改用 R2 REST API 建桶；`withTemporarySecrets` 增加信号清理；修复 Windows `isDirectExecution`、`CLOUDFLARE_API_TOKEN.trim()`、残留 `SING_SUB_ACCESS_API_TOKEN` 告警、`list()` 上限与 `workerCustomOrigins` 分页、脱敏保留报错详情、首次部署自定义域名与 `./dist` 校验
+- [ ] `scripts/configure-cloudflare-access.mjs`、`deploy-cloudflare.mjs`：读取 `wrangler.toml` 名称；改用 R2 REST API 建桶；`withTemporarySecrets` 增加信号清理；修复 Windows `isDirectExecution`、`CLOUDFLARE_API_TOKEN.trim()`、无邮箱却残留 `SING_SUB_ACCESS_API_TOKEN` 告警、`list()` 上限与 `workerCustomOrigins` 分页、脱敏保留报错详情、首次部署自定义域名与 `./dist` 校验
 - [ ] `scripts/prepare-workspace-upgrade.mjs`、`run-e2e.mjs`、`check-ui-licenses.mjs`、`check-bundle-budget.mjs`、`.github/workflows/ci.yml`、`package.json`、`tsconfig.node.json`、`wrangler.toml`：修复升级脚本报错与 `0o600`/`0o700` 权限、E2E `server.close()`、许可证空锁拦截、CSS gzip 预算；CI 增 `push: [main]`、`timeout-minutes`、`worker:dry-run`、Playwright 缓存与 trace 上传；对齐 Node 版本与纳入 `scripts/*.mjs` 类型检查；评估启用 `[observability]`
 - [ ] 代码清理与分层：删除死代码（`worker/lib/github.ts`、`legacy-managed-path.ts`、`legacy-source-reader.ts`、`request.schema.ts`、`useWorkspaceStore.dirty`、`api.getSettings`/`getPreview` 等）；下沉 `SyncFile` 与同步路径常量至 `worker/domain/sync/`；`manage-sync-connection.ts` 保留其他可选凭据字段；收敛 `basename`/`SAFE_ENTITY_NAME`/409 弹窗与 `metadataCommandSchema`
 - [ ] 文档同步：`docs/operations/release-and-recovery.md` 补充 Zero Trust 会话时长与掉登录排查指引；清理 `docs/operations/workspace-upgrade.md` 过时 SRS 步骤（全部开发/运维文档收敛至 `docs/`，根 README 保持纯粹面向用户）
