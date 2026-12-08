@@ -18,9 +18,4 @@ export interface BootstrapResult {
 
 export type WorkspaceSettingsResult = PublicUserSettings & { revision: string; warning?: string };
 
-export interface GithubUser {
-  login: string;
-  avatar_url: string;
-}
-
 export type { UpdateSettingsRequest } from '../schemas/auth.schema';

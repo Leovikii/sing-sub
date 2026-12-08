@@ -14,9 +14,30 @@ import {
 import { addSecurityHeaders, errorResponse } from './lib/security';
 import { toErrorResponse } from './lib/http-errors';
 import { createRequestId, logEvent, withRequestId } from './lib/logging';
+import { PRIMARY_WORKSPACE_ID } from './domain/workspace/primary-workspace';
+import { R2RetentionService, RetentionHeadChangedError } from './infrastructure/r2/r2-retention-service';
+import { r2BudgetConfigFromEnvironment, R2UsageBudgetService } from './infrastructure/r2/r2-usage-budget';
+import { WorkspaceNotFoundError } from './infrastructure/r2/r2-workspace-errors';
 
 export default {
-  async fetch(request: Request, env: Env, _context?: ExecutionContext): Promise<Response> {
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    const retention = new R2RetentionService(env.WORKSPACE_BUCKET);
+    const budget = new R2UsageBudgetService(env.WORKSPACE_BUCKET, r2BudgetConfigFromEnvironment(env));
+    try {
+      const report = await retention.pruneWorkspace(PRIMARY_WORKSPACE_ID, { revisionLimit: 30 });
+      if (report.deletedRevisions) logEvent('log', { operation: 'workspace.retention', revisionsDeleted: report.deletedRevisions });
+    } catch (error) {
+      if (error instanceof RetentionHeadChangedError) {
+        logEvent('warn', { operation: 'workspace.retention', reason: 'head-changed' });
+      } else if (!(error instanceof WorkspaceNotFoundError)) throw error;
+    }
+    const usage = await budget.measure();
+    if (usage.level !== 'normal') {
+      logEvent('warn', { operation: 'workspace.storage', level: usage.level, totalBytes: usage.totalBytes, objectCount: usage.objectCount });
+    }
+  },
+
+  async fetch(request: Request, env: Env, context?: ExecutionContext): Promise<Response> {
     const requestId = createRequestId(request);
     const url = new URL(request.url);
     const path = url.pathname;
@@ -65,7 +86,7 @@ export default {
       } else if (path.startsWith('/sub/') && path.endsWith('.json') && method === 'GET') {
         const parts = path.slice(5, -5).split('/');
         if (parts.length === 2) {
-          response = await handleSubscription(request, env, parts[0], parts[1]);
+          response = await handleSubscription(request, env, parts[0], parts[1], context);
         } else {
           response = errorResponse('Invalid subscription URL', 400);
         }
@@ -84,6 +105,7 @@ export default {
 
     const secured = withRequestId(addSecurityHeaders(response), requestId);
     if (path.startsWith('/api/')) secured.headers.set('Cache-Control', 'no-store');
+    if (path.startsWith('/sub/')) secured.headers.set('Cache-Control', 'private, no-store');
     return secured;
   },
 }

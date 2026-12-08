@@ -2,15 +2,18 @@ import {
   Button, Center, Code, EmptyState, Group, Loader,
   Menu, Modal, ScrollArea, SegmentedControl, Stack, Text,
 } from '@mantine/core';
-import { useMediaQuery } from '@mantine/hooks';
+import { useDebouncedValue, useMediaQuery } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { Boxes, Plus, Save, Trash2 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { EntityMetadata, AssetSummary, StateData } from '../../../shared';
+import { useBeforeUnload } from 'react-router-dom';
+import { SAFE_ENTITY_NAME } from '../../../shared';
+import type { EntityMetadata, AssetSummary } from '../../../shared';
 import { api } from '../../../src/api/endpoints';
-import { ApiClientError } from '../../../src/api/client';
+import { ApiClientError, isSessionInterruption } from '../../../src/api/client';
+import { useSessionDraft } from '../../app/session';
 import { useSessionStore } from '../../stores/session';
 import { EntityCard, EntityCardActions, EntityList } from '../../components/EntityList';
 import { LegacyOrderImport } from '../../components/LegacyOrderImport';
@@ -18,6 +21,8 @@ import { EntityEditorHeader } from '../../components/EntityEditorChrome';
 import { useAssetsStore } from '../../stores/assets';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { ResourceTime } from './ResourceTime';
+import { assetName as basename } from '../../components/entity-name';
+import { confirmRevisionReload } from '../../components/revision-conflict';
 
 const CodeEditor = lazy(() => import('../../components/CodeEditor/CodeEditor'));
 
@@ -44,10 +49,6 @@ interface EditorState {
   sha: string | null;
   mode: 'edit' | 'preview';
   metadata?: EntityMetadata;
-}
-
-function basename(path: string) {
-  return (path.split('/').pop() ?? path).replace(/\.json$/, '');
 }
 
 function initialContent() {
@@ -82,11 +83,8 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
       }
       return true;
     } catch (error) {
-      if (error instanceof ApiClientError && error.status === 409) modals.openConfirmModal({
-        title: t('common.conflictTitle'), children: <Text size="sm">{t('common.conflictMessage')}</Text>,
-        labels: { confirm: t('common.reload'), cancel: t('common.cancel') },
-        onConfirm: () => void reloadWorkspace(),
-      });
+      if (isSessionInterruption(error)) return false;
+      if (error instanceof ApiClientError && error.status === 409) confirmRevisionReload(t, () => void reloadWorkspace());
       else notifications.show({ color: 'red', message: t('sorting.saveFailed') });
       return false;
     } finally { writePending.current = false; }
@@ -95,8 +93,8 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
   const refresh = useCallback(async (force = true) => {
     try {
       await loadAssets(force);
-    } catch {
-      notifications.show({ color: 'red', message: t('assets.loadFailed') });
+    } catch (error) {
+      if (!isSessionInterruption(error)) notifications.show({ color: 'red', message: t('assets.loadFailed') });
     }
   }, [loadAssets, t]);
 
@@ -106,7 +104,8 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     try {
       const latest = await api.getState();
       acceptWorkspace(expected, latest.revision, latest.state);
-    } catch {
+    } catch (error) {
+      if (isSessionInterruption(error)) return;
       notifications.show({ color: 'red', message: t('workspace.saveFailed') });
     }
     await refresh();
@@ -129,6 +128,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     } catch (error) {
       if (editorRequest.current !== requestId) return;
       setEditor((current) => current?.requestId === requestId ? null : current);
+      if (isSessionInterruption(error)) return;
       if (error instanceof ApiClientError && error.status === 404) void refresh();
       notifications.show({ color: 'red', message: t('assets.loadFailed') });
     }
@@ -147,12 +147,27 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     editor.content !== editor.originalContent || editor.note !== editor.originalNote
     || (editor.file.isNew ? editor.name !== '' : editor.name !== basename(editor.file.path))
   ));
+  useSessionDraft(dirty);
+  useBeforeUnload(useCallback(event => {
+    if (dirty) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  }, [dirty]));
   const content = editor?.content;
+  const [validatedContent] = useDebouncedValue(content, 200);
   const hasValidJson = useMemo(() => {
-    if (!content) return false;
-    try { JSON.parse(content); return true; } catch { return false; }
-  }, [content]);
-  const valid = hasValidJson && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(editor?.name ?? '');
+    if (!validatedContent) return false;
+    try {
+      const value: unknown = JSON.parse(validatedContent);
+      return value !== null && typeof value === 'object' && (type !== 'template' || !Array.isArray(value));
+    } catch { return false; }
+  }, [validatedContent, type]);
+  const name = editor?.name ?? '';
+  const validName = name.length <= 128 && SAFE_ENTITY_NAME.test(name);
+  const nameTaken = files.some(file => (editor?.file.isNew || file.path !== editor?.file.path) &&
+    basename(file.path).toLowerCase() === name.toLowerCase());
+  const valid = content === validatedContent && hasValidJson && validName && !nameTaken;
   const opening = Boolean(editor && !editor.file.isNew && !editor.sha);
 
   const closeEditor = () => { editorRequest.current += 1; setEditor(null); };
@@ -188,19 +203,17 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
         oldPath: rename ? editor.file.path : undefined,
         message: `${editor.file.isNew ? 'Create' : rename ? 'Rename' : 'Update'} ${editor.name}.json`,
       });
-      const accepted = acceptWorkspace(expected, result.revision);
+      const accepted = acceptWorkspace(expected, result.revision, result.state);
       if (editorRequest.current === editor.requestId) closeEditor();
       notifications.show({ color: result.warning ? 'yellow' : 'green', message: result.warning ?? t('assets.saved') });
       if (accepted) await refresh();
       else await reloadWorkspace();
     } catch (error) {
-      if (error instanceof ApiClientError && error.status === 409) {
-        modals.openConfirmModal({
-          title: t('common.conflictTitle'),
-          children: <Text size="sm">{t('common.conflictMessage')}</Text>,
-          labels: { confirm: t('common.reload'), cancel: t('common.cancel') },
-          onConfirm: () => editor.file.isNew ? void reloadWorkspace() : void openFile(editor.file),
-        });
+      if (isSessionInterruption(error)) return;
+      if (error instanceof ApiClientError && error.code === 'ASSET_ALREADY_EXISTS') {
+        notifications.show({ color: 'red', message: t('assets.duplicateName') });
+      } else if (error instanceof ApiClientError && error.status === 409) {
+        confirmRevisionReload(t, () => editor.file.isNew ? void reloadWorkspace() : void openFile(editor.file));
       } else {
         notifications.show({ color: 'red', message: t('assets.saveFailed') });
       }
@@ -216,52 +229,20 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     labels: { confirm: t('common.delete'), cancel: t('common.cancel') },
     confirmProps: { color: 'red' }, centered: true,
     onConfirm: async () => {
-      if (!revision || writePending.current) return;
+      const expected = useWorkspaceStore.getState().revision;
+      if (!expected || writePending.current) return;
       writePending.current = true;
-      let deleted = false;
-      const clearReferences = async (current: StateData | null, expected: string) => {
-        if (!current) return;
-        const nextState = structuredClone(current);
-        let changed = false;
-        for (const profile of nextState.profiles) {
-          if (type === 'node' && profile.nodesPath === file.path) { profile.nodesPath = ''; changed = true; }
-          if (type === 'template' && profile.templateUrl === file.path) { profile.templateUrl = ''; changed = true; }
-        }
-        if (!changed) return;
-        const saved = await api.saveState(nextState, expected);
-        acceptWorkspace(expected, saved.revision, saved.state ?? nextState);
-      };
       try {
-        const current = useWorkspaceStore.getState();
-        const result = await api.deleteFile(file.path, revision);
-        deleted = true;
-        if (acceptWorkspace(revision, result.revision)) await clearReferences(current.state, result.revision);
-        else throw new Error('Workspace changed during deletion');
+        const result = await api.deleteFile(file.path, expected);
+        const accepted = acceptWorkspace(expected, result.revision, result.state);
         notifications.show({ color: 'green', message: t('common.delete') });
-      } catch {
-        if (!deleted) {
+        if (accepted) await refresh();
+        else await reloadWorkspace();
+      } catch (error) {
+        if (!isSessionInterruption(error)) {
           notifications.show({ color: 'red', message: t('workspace.deleteFailed', { paths: file.path }) });
-          return;
         }
-        modals.openConfirmModal({
-          title: t('assets.cleanupTitle'), children: <Text size="sm">{t('assets.cleanupHint')}</Text>,
-          labels: { confirm: t('common.reload'), cancel: t('common.cancel') },
-          onConfirm: async () => {
-            const expected = useWorkspaceStore.getState().revision;
-            if (!expected) return;
-            try {
-              const latest = await api.getState();
-              await loadAssets(true);
-              if (!acceptWorkspace(expected, latest.revision, latest.state)) return;
-              if (useAssetsStore.getState().items[directoryByType[type]].some(item => item.path === file.path)) return;
-              await clearReferences(latest.state, latest.revision);
-            } catch {
-              notifications.show({ color: 'red', message: t('assets.cleanupFailed') });
-            }
-          },
-        });
       } finally {
-        if (deleted) await refresh();
         writePending.current = false;
       }
     },
@@ -302,12 +283,18 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                 closeLabel={t('common.close')}
                 nameInputProps={{
                   value: editor.name,
-                  error: editor.name && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(editor.name) ? t('assets.invalidName') : null,
-                  onChange: (event) => setEditor({ ...editor, name: event.currentTarget.value }),
+                  error: nameTaken ? t('assets.duplicateName') : name && !validName ? t('assets.invalidName') : null,
+                  onChange: (event) => {
+                    const name = event.currentTarget.value;
+                    setEditor(current => current ? { ...current, name } : current);
+                  },
                 }}
                 noteInputProps={{
                   value: editor.note,
-                  onChange: (event) => setEditor({ ...editor, note: event.currentTarget.value }),
+                  onChange: (event) => {
+                    const note = event.currentTarget.value;
+                    setEditor(current => current ? { ...current, note } : current);
+                  },
                 }}
               />
               <Modal.Body>
@@ -317,7 +304,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                     fullWidth data-testid="resource-mode-control"
                     value={editor.mode}
                     disabled={opening || saving}
-                    onChange={(mode) => setEditor({ ...editor, mode: mode as 'edit' | 'preview' })}
+                    onChange={mode => setEditor(current => current ? { ...current, mode: mode as 'edit' | 'preview' } : current)}
                     data={[{ value: 'edit', label: t('common.edit') }, { value: 'preview', label: t('common.preview') }]}
                   />
                   {opening ? <Center h="52dvh" role="status" aria-label={t('common.loading')}><Loader /></Center> : editor.mode === 'edit' ? (

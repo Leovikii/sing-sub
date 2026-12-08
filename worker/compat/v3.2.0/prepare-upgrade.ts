@@ -1,5 +1,5 @@
 import { workspaceHeadSchema, workspaceSnapshotSchema, type CurrentWorkspaceSnapshot } from '../../../shared';
-import { canonicalJson, sha256Hex } from '../../domain/revisions/canonical-json';
+import { canonicalJson, matchesCanonicalHash, sha256Hex } from '../../domain/revisions/canonical-json';
 import { persistCurrentWorkspace, projectWorkspace } from '../../lib/workspace-metadata';
 
 function legacyRevision(input: unknown, workspaceId: string, revisionId: string) {
@@ -49,7 +49,7 @@ export async function prepareUpgrade(input: {
   if (!head.success || !input.expectedHeadEtag.trim()) throw new Error('A valid 3.1 head document and its ETag are required');
   const { workspaceId, currentRevision, previousRevision, contentHash } = head.data;
   const current = legacyRevision(input.current, workspaceId, currentRevision);
-  if (current.previousRevisionId !== previousRevision || await sha256Hex(canonicalJson(current)) !== contentHash) {
+  if (current.previousRevisionId !== previousRevision || !(await matchesCanonicalHash(current, contentHash))) {
     throw new Error('The supplied current revision does not match the head chain or hash');
   }
   const previous = previousRevision ? legacyRevision(input.previous, workspaceId, previousRevision) : null;

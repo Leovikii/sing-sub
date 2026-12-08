@@ -1,16 +1,18 @@
 import { create } from 'zustand';
 import type { BootstrapResult, WorkspaceSettingsResult, PublicUserSettings, UpdateSettingsRequest } from '../../shared';
 import { api } from '../../src/api/endpoints';
+import { ApiClientError } from '../../src/api/client';
 
-type InitializationStatus = 'idle' | 'loading' | 'ready' | 'failed';
+type InitializationStatus = 'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized';
 
 interface SessionStore {
   settings: PublicUserSettings | null;
   initializationStatus: InitializationStatus;
   loading: boolean;
+  preservingDraft: boolean;
   bootstrap: () => Promise<BootstrapResult>;
   saveSettings: (request: UpdateSettingsRequest) => Promise<WorkspaceSettingsResult>;
-  clear: () => void;
+  clear: (status?: 'unauthorized' | 'failed', preserveDraft?: boolean) => void;
 }
 
 let bootstrapPromise: Promise<BootstrapResult> | null = null;
@@ -19,22 +21,27 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   settings: null,
   initializationStatus: 'idle',
   loading: false,
+  preservingDraft: false,
 
   async bootstrap() {
     if (bootstrapPromise) return bootstrapPromise;
 
-    set({ initializationStatus: 'loading' });
+    if (!get().preservingDraft) set({ initializationStatus: 'loading' });
     const pending = api.bootstrap()
       .then((result) => {
         if (bootstrapPromise !== pending) throw new DOMException('Session changed', 'AbortError');
         set({
           settings: result.settings,
           initializationStatus: 'ready',
+          preservingDraft: false,
         });
         return result;
       })
       .catch((error: unknown) => {
-        if (bootstrapPromise === pending) set({ settings: null, initializationStatus: 'failed' });
+        if (bootstrapPromise === pending && !get().preservingDraft) {
+          const unauthorized = error instanceof ApiClientError && error.code === 'NOT_AUTHENTICATED';
+          set({ settings: null, initializationStatus: unauthorized ? 'unauthorized' : 'failed' });
+        }
         throw error;
       })
       .finally(() => {
@@ -58,11 +65,12 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     }
   },
 
-  clear() {
+  clear(status = 'failed', preservingDraft = false) {
     bootstrapPromise = null;
     set({
-      settings: null,
-      initializationStatus: 'failed',
+      settings: preservingDraft ? get().settings : null,
+      initializationStatus: status,
+      preservingDraft,
       loading: false,
     });
   },

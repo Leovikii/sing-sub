@@ -10,7 +10,7 @@
 2. 登录 [Cloudflare 控制台](https://dash.cloudflare.com/)，选择部署所在的账号，进入 **R2 Object Storage** 并按提示启用 R2。安装器会创建项目需要的私有桶。
 3. 如果 Cloudflare 提示先开通 Zero Trust 或补充账单信息，在同一账号完成提示后继续。已有 Zero Trust 组织和 `workers.dev` 子域名会被复用。
 
-### 2. 创建一次性安装 Token
+### 2. 创建 Access 安装 Token
 
 1. 在 Cloudflare 右上角打开 **My Profile → API Tokens → Create Token → Create Custom Token**。
 2. 在 **Permissions** 中选 **Account → Zero Trust → Write**。在 **Account Resources** 中只包含第 1 步使用的 Cloudflare 账号。
@@ -33,17 +33,17 @@
    | 名称 | 类型 | 填写 |
    | --- | --- | --- |
    | `SING_SUB_ADMIN_EMAIL` | Secret | 能收到验证码的管理员邮箱 |
-   | `SING_SUB_ACCESS_API_TOKEN` | Secret | 第 2 步创建的临时 Token |
+   | `SING_SUB_ACCESS_API_TOKEN` | Secret | 第 2 步创建的 Access Token |
 
 4. 打开 **Deployments → View build history**。如果 Cloudflare 在填写两个 Secret 前就已经开始构建，请重试最新一次构建。安装器会配置登录和 Worker；成功日志会给出访问地址。
 
 如果安装器无法选定账号，在同一个 **Build variables and secrets** 页面加普通变量 `CLOUDFLARE_ACCOUNT_ID`，填 Cloudflare 账号 ID。首次创建 `workers.dev` 子域名时，可用普通变量 `SING_SUB_WORKERS_SUBDOMAIN` 指定名称，也可以让安装器生成。已有手动添加的构建 Secret `CLOUDFLARE_API_TOKEN` 时，确认默认 Workers Builds 授权可用后移除该手动覆盖项。 [Cloudflare 构建设置](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
 
-### 4. 验证登录并清理安装凭据
+### 4. 验证登录并选择是否自动对账
 
 1. 在构建日志找 `Cloudflare Access verified at` 后面的地址，或在 Worker **Overview → Domains & Routes** 找到访问地址。用无痕窗口打开，确认出现 Cloudflare Access 登录页。
 2. 输入管理员邮箱，使用邮件验证码登录。首次登录会初始化空工作区。需要 Passkey 时，在 Access 登录页选择 Passkey，跟随注册提示用邮箱验证，再按浏览器或系统提示保存。 [邮箱验证码](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/) · [Passkey](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/passkeys/)
-3. 回到 Worker 的 **Settings → Build → Build variables and secrets**，删除两个 `SING_SUB_*` 安装项。然后在 **My Profile → API Tokens** 撤销第 2 步的 Token。Worker 运行时保留 `ACCESS_ISSUER`、`ACCESS_AUDIENCE` 和 `SUBSCRIPTION_SIGNING_SECRET`。订阅签名密钥关系到已有链接能否继续刷新。
+3. 希望每次部署都检查并修正 Access 设置时，在 **Settings → Build → Build variables and secrets** 同时保留管理员邮箱和 Access Token。仅用于初装时，从构建设置中删除这两项，再在 **My Profile → API Tokens** 撤销 Access Token。Worker 运行时保留 `ACCESS_ISSUER`、`ACCESS_AUDIENCE` 和 `SUBSCRIPTION_SIGNING_SECRET`。订阅签名密钥关系到已有链接能否继续刷新。
 
 ## 日常更新
 
@@ -55,7 +55,13 @@
 
 1. 在 Cloudflare Zero Trust 打开 **Access controls → Applications**，选择 `Sing Sub · sing-sub`，进入 **Policies**。
 2. 编辑 `Sing Sub administrator`。在 **Include → Emails** 保留原邮箱并添加新邮箱，保存策略。
-3. 请对方打开 Worker 地址，用自己的邮箱验证码登录。两个邮箱进入同一个工作区，均有管理员权限。策略保存后即可使用，无需修改 GitHub 或重新部署。安装脚本的初装配置只接受一个邮箱，日常构建使用清理后的构建设置。 [Cloudflare Access 策略](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/common-policies/)
+3. 请对方打开 Worker 地址，用自己的邮箱验证码登录。两个邮箱进入同一个工作区，均有管理员权限。策略保存后即可使用。启用自动对账时，保留构建设置中配置的邮箱在同一条允许策略里，安装器会保留追加的邮箱。 [Cloudflare Access 策略](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/common-policies/)
+
+## 会话时长与重新登录
+
+Sing Sub 的 Access 应用会话默认 `24h`。安装器为新组织设置 `168h` 的全局会话，并在已有组织短于目标时延长。全局会话由同一 Zero Trust 组织下的应用共享。启用自动对账时可在构建设置中分别配置 `SING_SUB_ACCESS_SESSION_DURATION` 和 `SING_SUB_ACCESS_GLOBAL_SESSION_DURATION`，支持 `15m` 到 `720h`。已有组织更长的全局会话会保留。
+
+应用会话到期且没有草稿时，后台会刷新页面尝试利用全局会话续期。正在编辑时，可从提示打开新标签页登录，再回到原页选择「继续编辑」。如果经常需要重新登录，在 Zero Trust 检查组织全局时长、应用时长和管理员策略是否有更短的时长覆盖。若构建日志提示管理员策略时长过短，请在面板调整该策略或降低应用会话目标后重跑。
 
 ## 常见问题
 
@@ -72,4 +78,7 @@
 - 同格式恢复用 `restore()` 把旧内容发布为新 revision，使用当前 head 做 CAS。校验 current、previous、Profile、资源和同步基线。R2 丢失时从私有 GitHub 仓库选择明确的拉取方向恢复，先审核差异。
 - 代码回滚基线为 `3.0.0`。跨 workspace v4/v5 回滚要配套处理 Worker 版本、Access 策略、旧 R2 head 和对应同步基线。保留升级后的新改动，再按[工作区升级与回退](./workspace-upgrade.md)操作。
 - Access 配置损坏时核对目标 Worker ID、团队域名和应用 AUD。订阅签名 Secret 丢失或轮换后，需要重新复制订阅链接。
+- 订阅签名 Secret 更换后，旧 GitHub PAT 密文可能无法解密。可在仓库连接设置中重新提交 PAT。如需清除旧凭据，可通过已认证的 `DELETE /api/github-sync/connection` 断开。两种操作均保留其余私有设置并按 R2 ETag 条件写入。
+- 备份加密的 GitHub PAT 时，单独保管对应的 `SUBSCRIPTION_SIGNING_SECRET`。恢复时使用匹配的 Secret，或在隔离环境用已备份的凭据重新建立 GitHub 连接。
+- Worker 每天通过 Cron 清理过期 revision，保留最近 30 个、当前和上一版本以及有效同步基线。定时容量检查超过阈值时写结构化日志，可在 Worker 日志中按 `workspace.storage` 查找。
 - 修改部署或权限前，在隔离实例执行 `npm run verify`、`npm run worker:dry-run`，并验证获准管理员、未登录后台请求、旧订阅和无效订阅。

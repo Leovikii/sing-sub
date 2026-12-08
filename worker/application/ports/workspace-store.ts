@@ -3,12 +3,14 @@ import type { WorkspaceRevision } from '../../../shared';
 export interface WorkspaceRead<TSnapshot> {
   workspaceId: string;
   revision: WorkspaceRevision;
+  headEtag?: string;
   snapshot: TSnapshot;
 }
 
 export interface PublishWorkspaceCommand<TSnapshot> {
   workspaceId: string;
   expectedRevision: WorkspaceRevision;
+  expectedHeadEtag?: string;
   snapshot: TSnapshot;
 }
 

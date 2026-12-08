@@ -1,14 +1,12 @@
 import type {
   SyncDownload,
-  SyncFile,
   SyncGateway,
   SyncGatewayFactory,
   SyncPushCommand,
   SyncRepositoryConnection,
 } from '../../application/ports/sync-gateway';
-import { sha256Hex } from '../../domain/revisions/canonical-json';
-import { parseSyncPath } from '../../domain/sync/sync-path';
-import { SYNC_MANIFEST_PATH, SYNC_METADATA_PATH } from '../../application/sync/export-workspace';
+import { compareCodePoints, sha256Hex } from '../../domain/revisions/canonical-json';
+import { parseSyncPath, SYNC_MANIFEST_PATH, SYNC_METADATA_PATH, type SyncFile } from '../../domain/sync/sync-path';
 
 const GITHUB_API = 'https://api.github.com';
 const EMPTY_REMOTE_REVISION = 'empty';
@@ -16,7 +14,11 @@ const MAX_SYNC_FILES = 200;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 6 * 1024 * 1024;
-const DOWNLOAD_CONCURRENCY = 6;
+const DOWNLOAD_CONCURRENCY = 3;
+const BATCH_FILES = 32;
+const BATCH_BYTES = 1536 * 1024;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
 export type GitHubSyncErrorCode =
   | 'REPOSITORY_ACCESS_DENIED'
@@ -117,7 +119,7 @@ async function readJsonLimited(response: Response): Promise<unknown> {
     offset += chunk.byteLength;
   }
   try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(body));
+    return JSON.parse(decoder.decode(body));
   } catch {
     throw new GitHubSyncError('GITHUB_RESPONSE_INVALID', 'GitHub response is not valid JSON');
   }
@@ -141,10 +143,41 @@ function decodeBlob(value: unknown, expectedSize?: number): string {
     throw new GitHubSyncError('SOURCE_TOO_LARGE', 'GitHub blob size is invalid');
   }
   try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+    return decoder.decode(bytes);
   } catch {
     throw new GitHubSyncError('GITHUB_RESPONSE_INVALID', 'GitHub blob is not valid UTF-8');
   }
+}
+
+function blobBatches(entries: TreeEntry[]): TreeEntry[][] {
+  if (entries.length <= BATCH_FILES) return entries.map(entry => [entry]);
+  const batches: TreeEntry[][] = [];
+  let batch: TreeEntry[] = [];
+  let batchBytes = 0;
+  for (const entry of entries) {
+    if (entry.size === undefined || entry.size > BATCH_BYTES / 2) {
+      batches.push([entry]);
+      continue;
+    }
+    if (batch.length === BATCH_FILES || batchBytes + entry.size > BATCH_BYTES) {
+      batches.push(batch);
+      batch = [];
+      batchBytes = 0;
+    }
+    batch.push(entry);
+    batchBytes += entry.size;
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
+async function gitBlobSha(content: Uint8Array): Promise<string> {
+  const header = encoder.encode(`blob ${content.byteLength}\0`);
+  const object = new Uint8Array(header.byteLength + content.byteLength);
+  object.set(header);
+  object.set(content, header.byteLength);
+  const digest = await crypto.subtle.digest('SHA-1', object);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 async function mapConcurrent<T, R>(
@@ -197,32 +230,39 @@ export class GitHubSyncGateway implements SyncGateway {
     const tree = await this.readTree(branch, repository.size === 0);
     const entries = tree.entries
       .filter(entry => entry.type === 'blob' && (parseSyncPath(entry.path) || entry.path === SYNC_MANIFEST_PATH || entry.path === SYNC_METADATA_PATH))
-      .sort((left, right) => left.path.localeCompare(right.path));
+      .sort((left, right) => compareCodePoints(left.path, right.path));
     if (entries.filter(entry => parseSyncPath(entry.path)).length > MAX_SYNC_FILES) {
       throw new GitHubSyncError('TOO_MANY_FILES', 'GitHub managed file count exceeds the limit');
     }
-    if (entries.some(entry => !entry.sha || (entry.size !== undefined && entry.size > MAX_FILE_BYTES))) {
+    if (entries.some(entry => entry.size !== undefined && entry.size > MAX_FILE_BYTES)) {
       throw new GitHubSyncError('SOURCE_TOO_LARGE', 'GitHub managed file metadata exceeds the size limit');
     }
-    let totalBytes = 0;
-    const downloaded = await mapConcurrent(entries, async entry => {
-      const response = await this.githubFetch(`/git/blobs/${encodeURIComponent(entry.sha)}`);
-      if (response.status !== 200) {
-        await response.body?.cancel();
-        throw new GitHubSyncError('GITHUB_API_FAILED', 'GitHub blob lookup failed', response.status);
+    const unique = [...new Map(entries.map(entry => [entry.sha, entry])).values()];
+    const contents = new Map<string, { content: string; size: number; hash: string }>();
+    let uniqueBytes = 0;
+    await mapConcurrent(blobBatches(unique), async batch => {
+      const decoded = batch.length === 1 ? [await this.readBlob(batch[0])] : await this.readBlobBatch(batch);
+      for (const [index, content] of decoded.entries()) {
+        const bytes = encoder.encode(content);
+        uniqueBytes += bytes.byteLength;
+        if (uniqueBytes > MAX_TOTAL_BYTES) throw new GitHubSyncError('SOURCE_TOO_LARGE', 'GitHub managed source exceeds the size limit');
+        contents.set(batch[index].sha, { content, size: bytes.byteLength, hash: await sha256Hex(bytes) });
       }
-      const content = decodeBlob(await readJsonLimited(response), entry.size);
-      totalBytes += new TextEncoder().encode(content).byteLength;
+    });
+    let totalBytes = 0;
+    const files: SyncFile[] = [];
+    let manifestContent: string | undefined;
+    for (const entry of entries) {
+      const { content, size, hash } = contents.get(entry.sha)!;
+      if (entry.size !== undefined && entry.size !== size) {
+        throw new GitHubSyncError('GITHUB_RESPONSE_INVALID', 'GitHub repeated blob size does not match the tree');
+      }
+      totalBytes += size;
       if (totalBytes > MAX_TOTAL_BYTES) {
         throw new GitHubSyncError('SOURCE_TOO_LARGE', 'GitHub managed source exceeds the size limit');
       }
-      return { path: entry.path, content };
-    });
-    const files: SyncFile[] = [];
-    let manifestContent: string | undefined;
-    for (const file of downloaded) {
-      if (file.path === SYNC_MANIFEST_PATH) manifestContent = file.content;
-      else files.push({ ...file, contentHash: await sha256Hex(file.content) });
+      if (entry.path === SYNC_MANIFEST_PATH) manifestContent = content;
+      else files.push({ path: entry.path, content, contentHash: hash });
     }
     return {
       remoteRevision: tree.commitSha,
@@ -231,11 +271,46 @@ export class GitHubSyncGateway implements SyncGateway {
     };
   }
 
+  private async readBlob(entry: TreeEntry): Promise<string> {
+    const response = await this.githubFetch(`/git/blobs/${encodeURIComponent(entry.sha)}`);
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      throw new GitHubSyncError('GITHUB_API_FAILED', 'GitHub blob lookup failed', response.status);
+    }
+    return decodeBlob(await readJsonLimited(response), entry.size);
+  }
+
+  private async readBlobBatch(batch: TreeEntry[]): Promise<string[]> {
+    const aliases = batch.map((entry, index) =>
+      `b${index}: object(oid: ${JSON.stringify(entry.sha)}) { oid ... on Blob { byteSize isBinary isTruncated text } }`);
+    const query = `query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { ${aliases.join(' ')} } }`;
+    const response = await this.githubFetch('/graphql', {
+      method: 'POST',
+      body: JSON.stringify({ query, variables: { owner: this.config.owner, repo: this.config.repo } }),
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      throw new GitHubSyncError('GITHUB_API_FAILED', 'GitHub batch blob lookup failed', response.status);
+    }
+    const result = parseRecord(await readJsonLimited(response));
+    const repository = parseRecord(parseRecord(result?.data)?.repository);
+    if (!repository) throw new GitHubSyncError('GITHUB_RESPONSE_INVALID', 'GitHub batch blob response is invalid');
+    const contents: string[] = [];
+    for (const [index, entry] of batch.entries()) {
+      const blob = parseRecord(repository[`b${index}`]);
+      if (blob?.oid !== entry.sha || blob.byteSize !== entry.size || blob.isBinary !== false || blob.isTruncated !== false ||
+          typeof blob.text !== 'string' || encoder.encode(blob.text).byteLength !== entry.size) {
+        contents.push(await this.readBlob(entry));
+      } else contents.push(blob.text);
+    }
+    return contents;
+  }
+
   async push(command: SyncPushCommand): Promise<{ remoteRevision: string }> {
     const repository = await this.readRepository();
     const branch = this.config.defaultBranch || repository.defaultBranch;
     const current = await this.readTree(branch, repository.size === 0);
-    if (command.expectedRemoteRevision !== current.commitSha) {
+    if ((command.expectedRemoteRevision ?? EMPTY_REMOTE_REVISION) !== current.commitSha) {
       throw new GitHubSyncError('REMOTE_CHANGED', 'GitHub branch changed before sync push', 409);
     }
     const desired = new Map<string, SyncFile>();
@@ -244,7 +319,7 @@ export class GitHubSyncGateway implements SyncGateway {
       if ((!parseSyncPath(file.path) && file.path !== SYNC_MANIFEST_PATH && file.path !== SYNC_METADATA_PATH) || desired.has(file.path)) {
         throw new Error('Sync push contains an invalid or duplicate path');
       }
-      const size = new TextEncoder().encode(file.content).byteLength;
+      const size = encoder.encode(file.content).byteLength;
       totalBytes += size;
       if (size > MAX_FILE_BYTES || totalBytes > MAX_TOTAL_BYTES) {
         throw new GitHubSyncError('SOURCE_TOO_LARGE', 'Sync push exceeds the size limit');
@@ -254,20 +329,22 @@ export class GitHubSyncGateway implements SyncGateway {
     if ([...desired.keys()].filter(path => parseSyncPath(path)).length > MAX_SYNC_FILES) throw new GitHubSyncError('TOO_MANY_FILES', 'Too many sync entities');
     const currentManaged = current.entries.filter(entry =>
       entry.type === 'blob' && (parseSyncPath(entry.path) || entry.path === SYNC_MANIFEST_PATH || entry.path === SYNC_METADATA_PATH));
+    const currentByPath = new Map(currentManaged.map(entry => [entry.path, entry]));
+    const changed = await mapConcurrent([...desired.values()], async file => {
+      const entry = currentByPath.get(file.path);
+      const sha = entry && /^[a-f0-9]{40}$/.test(entry.sha) && await gitBlobSha(encoder.encode(file.content)) === entry.sha
+        ? entry.sha : null;
+      return { path: file.path, mode: '100644', type: 'blob', ...(sha ? { sha } : { content: file.content }) };
+    });
     const treeEntries: Array<Record<string, unknown>> = [
-      ...Array.from(desired.values()).map(file => ({
-        path: file.path,
-        mode: '100644',
-        type: 'blob',
-        content: file.content,
-      })),
+      ...changed,
       ...currentManaged.filter(entry => !desired.has(entry.path)).map(entry => ({
         path: entry.path,
         mode: '100644',
         type: 'blob',
         sha: null,
       })),
-    ].sort((left, right) => String(left.path).localeCompare(String(right.path)));
+    ].sort((left, right) => compareCodePoints(left.path, right.path));
     const treeResponse = await this.githubFetch('/git/trees', {
       method: 'POST',
       body: JSON.stringify({
@@ -304,7 +381,7 @@ export class GitHubSyncGateway implements SyncGateway {
           method: 'POST',
           body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commitRecord.sha }),
         })
-      : await this.githubFetch(`/git/refs/heads/${encodeURIComponent(branch)}`, {
+      : await this.githubFetch(`/git/refs/heads/${branch.split('/').map(encodeURIComponent).join('/')}`, {
           method: 'PATCH',
           body: JSON.stringify({ sha: commitRecord.sha, force: false }),
         });
@@ -355,7 +432,7 @@ export class GitHubSyncGateway implements SyncGateway {
   }
 
   private async readTree(branch: string, repositoryEmpty: boolean): Promise<RemoteTree> {
-    const refResponse = await this.githubFetch(`/git/ref/heads/${encodeURIComponent(branch)}`);
+    const refResponse = await this.githubFetch(`/git/ref/heads/${branch.split('/').map(encodeURIComponent).join('/')}`);
     if ((refResponse.status === 404 || refResponse.status === 409) && repositoryEmpty) {
       await refResponse.body?.cancel();
       return { commitSha: EMPTY_REMOTE_REVISION, treeSha: null, entries: [] };
@@ -393,7 +470,7 @@ export class GitHubSyncGateway implements SyncGateway {
     const entries: TreeEntry[] = [];
     for (const value of responseRecord.tree) {
       const entry = parseRecord(value);
-      if (!entry || typeof entry.path !== 'string' || typeof entry.sha !== 'string' ||
+      if (!entry || typeof entry.path !== 'string' || typeof entry.sha !== 'string' || !/^[a-f0-9]{40,64}$/.test(entry.sha) ||
           !['blob', 'tree', 'commit'].includes(String(entry.type)) ||
           (entry.size !== undefined && typeof entry.size !== 'number')) {
         throw new GitHubSyncError('GITHUB_RESPONSE_INVALID', 'GitHub tree entry is invalid');
@@ -410,12 +487,13 @@ export class GitHubSyncGateway implements SyncGateway {
 
   private async githubFetch(path: string, init: RequestInit = {}): Promise<Response> {
     const method = init.method || 'GET';
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    const attempts = method === 'GET' || (method === 'POST' && path === '/graphql') ? 3 : 1;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 10_000);
       try {
         const request = this.request;
-        const response = await request(`${this.endpoint}${path}`, {
+        const response = await request(`${path === '/graphql' ? GITHUB_API : this.endpoint}${path}`, {
           ...init,
           method,
           signal: controller.signal,
@@ -428,11 +506,10 @@ export class GitHubSyncGateway implements SyncGateway {
             ...init.headers,
           },
         });
-        const retryable = method === 'GET' && (response.status === 429 || [502, 503, 504].includes(response.status));
-        if (!retryable || attempt === 2) return response;
+        if (attempt === attempts - 1 || ![429, 502, 503, 504].includes(response.status)) return response;
         await response.body?.cancel();
       } catch (error) {
-        if (attempt === 2) {
+        if (attempt === attempts - 1) {
           const message = error instanceof Error && error.name === 'AbortError'
             ? 'GitHub request timed out'
             : 'GitHub request failed';

@@ -13,11 +13,10 @@ import {
   Stack,
   Text,
   Tooltip,
-  Transition,
   useComputedColorScheme,
   useMantineColorScheme,
 } from '@mantine/core';
-import { useDisclosure, useMounted, useLocalStorage, useMediaQuery } from '@mantine/hooks';
+import { useDisclosure, useLocalStorage, useMediaQuery } from '@mantine/hooks';
 import {
   Boxes,
   Languages,
@@ -33,8 +32,9 @@ import {
 import { useTranslation } from 'react-i18next';
 import { modals } from '@mantine/modals';
 import { NavLink as RouterNavLink, useLocation, useOutlet } from 'react-router-dom';
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { clearApplicationSession } from '../session';
+import classes from './AppShell.module.css';
 
 const navigation = [
   { to: '/profiles', label: 'nav.profiles', icon: UserRound },
@@ -44,13 +44,7 @@ const navigation = [
 ] as const;
 
 function RouteTransition({ children }: { children: ReactNode }) {
-  const mounted = useMounted();
-
-  return (
-    <Transition mounted={mounted} transition="fade" duration={120} timingFunction="ease-out">
-      {(styles) => <Box data-testid="route-transition" style={styles}>{children}</Box>}
-    </Transition>
-  );
+  return <Box data-testid="route-transition" className={classes.route}>{children}</Box>;
 }
 
 function Navigation({ compact = false, onNavigate }: { compact?: boolean; onNavigate: () => void }) {
@@ -73,7 +67,10 @@ function Navigation({ compact = false, onNavigate }: { compact?: boolean; onNavi
 export function AppShell() {
   const [opened, { toggle, close }] = useDisclosure();
   const [compact, setCompact] = useLocalStorage({ key: 'sing-sub.navigation-collapsed', defaultValue: false, getInitialValueInEffect: false });
-  const mobile = useMediaQuery('(max-width: 47.99em)');
+  const mobile = useMediaQuery('(width < 48em)');
+  useEffect(() => {
+    if (!mobile) close();
+  }, [mobile, close]);
   const location = useLocation();
   const outlet = useOutlet();
   const { t, i18n } = useTranslation();

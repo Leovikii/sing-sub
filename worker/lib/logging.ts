@@ -12,8 +12,7 @@ export function requestIdFor(request: Request): string | undefined {
 
 export function redactPath(path: string): string {
   return path
-    .replace(/^\/sub\/[^/]+\/([^/]+\.json)$/, '/sub/:token/$1')
-    .replace(/^\/rules\/[^/]+\/([^/]+\.(?:json|srs))$/, '/rules/:token/$1')
+    .replace(/^\/(sub|rules)\/[^/]+/, '/$1/:token')
     .replace(/^\/internal\/srs-jobs\/[^/]+\//, '/internal/srs-jobs/:jobId/');
 }
 
@@ -33,8 +32,8 @@ const SENSITIVE_KEY = /token|ticket|secret|password|authorization|cookie|pat|bod
 
 export function logEvent(level: LogLevel, event: Record<string, unknown>): void {
   const safe = Object.fromEntries(Object.entries(event).flatMap(([key, value]) => {
-    if (SENSITIVE_KEY.test(key)) return [];
     if (key === 'path' && typeof value === 'string') return [[key, redactPath(value)]];
+    if (SENSITIVE_KEY.test(key)) return [];
     if (['string', 'number', 'boolean'].includes(typeof value) || value === null) return [[key, value]];
     return [];
   }));

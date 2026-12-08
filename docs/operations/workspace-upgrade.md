@@ -21,13 +21,21 @@ node scripts/prepare-workspace-upgrade.mjs <备份目录> <新输出目录> <hea
 1. 停止旧页面写入，保存上一可用代码、current/previous/head、同步 base revision 与对应 Git commit/受管树的联合备份；凭据按原安全流程单独备份，不能放进业务 JSON。
 2. 用 3.1.6 读取并检查 Profile、备注、资源、规则集来源和时间。未知管理字段、冲突备注、没有唯一 tag 的注释会阻断转换；修复输入歧义后重试，不能删除报错数据来继续。
 3. 进行一次正常保存，再检查 current 是 v4。若 previous 仍为 v3，再进行一次明确保存；有 GitHub 同步时先检查 diff、明确方向，把远端转为纯正文加一个 `sing-sub/metadata.json` 和现有 manifest。不会自动推送，也不清空旧基线。
-4. 核对登录、预览/订阅、公开 JSON/SRS、资源改名删除、跨设备排序和规则编辑能力。旧本机排序仅点选确认导入后写入工作区，成功才清理旧键；旧设备不会自动覆盖。
+4. 核对登录、预览、订阅、资源改名删除和跨设备排序。旧本机排序经用户确认后写入工作区，成功后清理旧键。
 
 GitHub metadata 保存备注/order/已知时间/display/editor，正文文件不再混入管理字段。R2 metadata 位于同一个 immutable revision 内，不另建 metadata 对象。首次同步的格式差异是可见变更；旧 v2 基线按原表示验证，保留 B/L/G。
 
 ## 后续一次性代码退场的前置条件
 
-当前同步修复保留已有读取兼容。后续移除 v3 快照、v2 同步和本机旧排序导入前，必须用支持该兼容的版本确认 head.current、head.previous、sync.baseWorkspaceRevision 均指向 v4，存在同步基线时 baseFormatVersion 为 3。仍有旧引用时先完成正常保存和明确同步，不在退场版本自动补救、不重置基线。
+将以下检查应用到已迁移实例的只读备份，并在隔离 Worker 和 R2 副本演练切换。使用备份对应的旧版本验证还原路径。
+
+| 检查 | 3.1.6 阶段 | 3.2 Alpha 阶段 |
+| --- | --- | --- |
+| 当前及上一 revision | `head.currentRevision` 及存在的 `head.previousRevision` 指向 workspace v4 | 两个引用均解析为 workspace v5，当前内容与 head 的 hash 匹配 |
+| GitHub 同步基线 | 有同步连接和基线时，`baseWorkspaceRevision` 指向 v4，`baseFormatVersion` 为 3 | 有基线时，本地 base 指向 v5，已通过明确同步推进到远端 v4，保留相应 Git commit |
+| 恢复演练 | 用匹配的 3.1 代码和备份验证旧历史可读 | 在隔离副本验证 restore、recoverHead 和 retention，比较 Profile、资源、备注、排序及订阅刷新 |
+
+任何引用还指向旧格式时，先在兼容版本完成正常保存和明确方向的同步。兼容退场以实际迁移实例的检查结果为准。合成数据演练用于验证工具和恢复流程。
 
 历史 revision 不就地改写，原备份继续保留。兼容退场后不直接读取旧 v3 历史；需要恢复时，用保留的 3.1.6 在隔离副本恢复旧 revision 并另存 v4，再按完整备份流程导入。
 
@@ -37,7 +45,7 @@ GitHub metadata 保存备注/order/已知时间/display/editor，正文文件不
 
 跨 v3/v4 不能只回滚代码：停止写入，先备份最新数据，再配套恢复旧代码可读的 current/previous、head hash、sync base 及对应远端 v2 树。正文和 metadata 不能分别覆盖。升级后产生的新修改必须先保存并核对，不能直接用旧备份丢弃它们。本版不提供自动降级。
 
-GitHub 站外恢复只恢复业务定义、正文和元数据；新部署重新连接、建立同步基线并 reconcile 派生构建。旧 artifact 已被清理则重新编译；不能从 GitHub 导入 ready 状态冒充二进制可用。
+GitHub 站外备份用于恢复业务定义、正文和元数据。新部署重新连接仓库，比较差异并明确拉取方向，再建立同步基线。原生 sing-box 外部规则 URL 随模板恢复。
 
 ## 更早的 v2 安装
 

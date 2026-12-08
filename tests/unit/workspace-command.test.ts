@@ -18,7 +18,10 @@ describe('workspace application command', () => {
       update: snapshot => ({ ...snapshot, profiles: [...snapshot.profiles, { name: 'mobile' }] }),
     });
 
-    expect(result).toEqual({ revision: 'revision-2', previousRevision: 'revision-1' });
+    expect(result).toEqual({
+      revision: 'revision-2', previousRevision: 'revision-1',
+      snapshot: { profiles: [{ name: 'default' }, { name: 'mobile' }] },
+    });
     expect((await store.read('workspace-1')).snapshot.profiles).toEqual([
       { name: 'default' },
       { name: 'mobile' },

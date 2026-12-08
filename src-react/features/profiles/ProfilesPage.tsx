@@ -13,8 +13,9 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { zod4Resolver } from 'mantine-form-zod-resolver';
-import { profileSchema, type EntityMetadata, type FilterAction, type Profile, type StateData } from '../../../shared';
-import { ApiClientError } from '../../../src/api/client';
+import { applyFilters, filterKeywords, profileSchema, readFilterNodes, type EntityMetadata, type FilterAction, type FilterNode, type Profile, type StateData } from '../../../shared';
+import { ApiClientError, isSessionInterruption } from '../../../src/api/client';
+import { useSessionDraft } from '../../app/session';
 import { api } from '../../../src/api/endpoints';
 import { EntityEditorHeader } from '../../components/EntityEditorChrome';
 import { useAssetsStore } from '../../stores/assets';
@@ -25,11 +26,8 @@ import { EntityCard, EntityCardActions, EntityList } from '../../components/Enti
 import { reconcileOrder } from '../../components/entity-order';
 import { LegacyOrderImport } from '../../components/LegacyOrderImport';
 import { applyProfileChange, type ProfileChange } from './profile-changes';
-
-interface JsonNode {
-  tag?: string;
-  type?: string;
-}
+import { assetName as basename } from '../../components/entity-name';
+import { confirmRevisionReload } from '../../components/revision-conflict';
 
 type ProtocolTier =
   | 'preferred'
@@ -87,45 +85,19 @@ interface ConflictState {
   closeEditor: boolean;
 }
 
-function basename(path: string) {
-  return (path.split('/').pop() ?? path).replace(/\.json$/, '');
-}
-
 function cloneProfile(profile: Profile): Profile {
   return structuredClone(profile);
 }
 
-function applyFilters(nodes: JsonNode[], filters: FilterAction[]): JsonNode[] {
-  let result: JsonNode[] = [];
-  let firstInclude = true;
-
-  for (const filter of filters) {
-    const keywords = filter.keyword.split(',').map((item) => item.trim()).filter(Boolean);
-    if (keywords.length === 0) continue;
-    const matches = (node: JsonNode) => keywords.some((keyword) => node.tag?.includes(keyword));
-    if (filter.action === 'include') {
-      const current = nodes.filter(matches);
-      result = firstInclude
-        ? current
-        : [...result, ...current.filter((node) => !result.some((item) => item.tag === node.tag))];
-      firstInclude = false;
-    } else {
-      result = firstInclude ? nodes.filter((node) => !matches(node)) : result.filter((node) => !matches(node));
-      firstInclude = false;
-    }
-  }
-  return result;
-}
-
-function MatchedNodeBadge({ node }: { node: JsonNode }) {
-  const { t } = useTranslation();
-  const type = node.type?.trim() || 'unknown';
+function MatchedNodeBadge({ node }: { node: FilterNode }) {
+  const { t, i18n } = useTranslation();
+  const type = typeof node.type === 'string' ? node.type.trim() || 'unknown' : 'unknown';
   const typeLabel = type.toUpperCase();
   const tier = protocolTiers[type.toLowerCase()] ?? 'unknown';
   const presentation = tierPresentation[tier];
   const tierLabel = t(presentation.labelKey);
-  const tag = node.tag ?? '';
-  const accessibleLabel = `${typeLabel}，${tierLabel}，${tag}`;
+  const tag = node.tag;
+  const accessibleLabel = [typeLabel, tierLabel, tag].join(i18n.language === 'zh-CN' ? '，' : ', ');
 
   return (
     <Tooltip label={`${typeLabel} · ${tierLabel} · ${tag}`} withArrow>
@@ -148,9 +120,9 @@ function MatchedNodeBadge({ node }: { node: JsonNode }) {
 
 // Empty keywords are valid editing drafts, but do not create runtime rules.
 function withActiveFilters(profile: Profile): Profile {
-  const rules = profile.rules.map((rule) => ({ ...rule, filters: rule.filters.filter((filter) => filter.keyword.trim()) }))
+  const rules = profile.rules.map((rule) => ({ ...rule, filters: rule.filters.filter(filter => filterKeywords(filter.keyword).length) }))
     .filter((rule) => rule.filters.length > 0);
-  const inboundRules = profile.inboundRules.map((rule) => ({ ...rule, filters: rule.filters.filter((filter) => filter.keyword.trim()) }))
+  const inboundRules = profile.inboundRules.map((rule) => ({ ...rule, filters: rule.filters.filter(filter => filterKeywords(filter.keyword).length) }))
     .filter((rule) => rule.filters.length > 0);
   return { ...profile, rules, inboundRules };
 }
@@ -160,7 +132,7 @@ function FilterRow({
 }: {
   label: string;
   filter?: FilterAction;
-  matched: JsonNode[];
+  matched: FilterNode[];
   onChange: (value: FilterAction) => void;
   onClear: () => void;
 }) {
@@ -191,10 +163,10 @@ function FilterRow({
             onChange={(event) => onChange({ ...value, keyword: event.currentTarget.value })}
           />
         </Group>
-        {value.keyword.trim() && (
+        {filterKeywords(value.keyword).length > 0 && (
           <div className={classes.nodeList} aria-label={t('profiles.matches')}>
-            {matched.slice(0, 10).map((node) => (
-              <MatchedNodeBadge key={`${node.type ?? 'unknown'}:${node.tag ?? ''}`} node={node} />
+            {matched.slice(0, 10).map((node, index) => (
+              <MatchedNodeBadge key={`${node.tag}:${index}`} node={node} />
             ))}
             {matched.length > 10 && <Badge variant="outline">+{matched.length - 10}</Badge>}
             {matched.length === 0 && <Text size="sm" c="dimmed">{t('profiles.noMatches')}</Text>}
@@ -219,10 +191,8 @@ function OutboundFilterList({ groups, path, preferenceKey, metadata, onDirtyChan
       setOrder(outboundOrder);
       return true;
     } catch (error) {
-      if (error instanceof ApiClientError && error.status === 409) modals.openConfirmModal({
-        title: t('common.conflictTitle'), children: <Text size="sm">{t('common.conflictMessage')}</Text>,
-        labels: { confirm: t('common.reload'), cancel: t('common.cancel') }, onConfirm: () => window.location.reload(),
-      });
+      if (isSessionInterruption(error)) return false;
+      if (error instanceof ApiClientError && error.status === 409) confirmRevisionReload(t, () => window.location.reload());
       else notifications.show({ color: 'red', message: t('sorting.saveFailed') });
       return false;
     }
@@ -242,73 +212,80 @@ function ProfileEditorModal({
   onClose: () => void;
   onSave: (profile: Profile, oldName?: string) => Promise<boolean>;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const mobile = useMediaQuery('(max-width: 48em)');
   const assets = useAssetsStore((state) => state.items);
   const [mode, setMode] = useState<'edit' | 'preview'>(editor.initialMode);
   const [filterOrderDirty, setFilterOrderDirty] = useState(false);
   const userLogin = useSessionStore(state => state.settings?.userLogin ?? '');
+  const sessionReady = useSessionStore(state => state.initializationStatus === 'ready');
   const [loadedTemplate, setLoadedTemplate] = useState<{ path: string; data: Record<string, unknown> | null; metadata?: EntityMetadata } | null>(null);
-  const [loadedNodes, setLoadedNodes] = useState<{ path: string; data: Record<string, unknown> } | null>(null);
+  const [loadedNodes, setLoadedNodes] = useState<{ path: string; data: unknown } | null>(null);
   const [preview, setPreview] = useState('');
   const [previewLoading, setPreviewLoading] = useState(editor.initialMode === 'preview');
   const [previewProfile, setPreviewProfile] = useState(() => cloneProfile(editor.profile));
   const form = useForm<Profile>({
     initialValues: cloneProfile(editor.profile),
-    validate: zod4Resolver(profileSchema),
+    validate: values => {
+      const errors = zod4Resolver(profileSchema)(values);
+      if (errors.name) errors.name = t('profiles.invalidName');
+      return errors;
+    },
   });
+  useSessionDraft(form.isDirty() || filterOrderDirty);
 
   const template = loadedTemplate?.path === form.values.templateUrl ? loadedTemplate.data : null;
   const templateReady = !form.values.templateUrl || template !== null;
   const nodes = loadedNodes?.path === form.values.nodesPath ? loadedNodes.data : null;
-  const selectorGroups = useMemo(() => {
-    const outbounds = Array.isArray(template?.outbounds) ? template.outbounds as JsonNode[] : [];
-    return outbounds.filter((item) => item.type === 'selector' && item.tag);
-  }, [template]);
-  const inboundNodes = Array.isArray(nodes?.inbounds) ? nodes.inbounds as JsonNode[] : [];
-  const outboundNodes = Array.isArray(nodes?.outbounds) ? nodes.outbounds as JsonNode[] : [];
+  const selectorGroups = useMemo(() => [...new Set(readFilterNodes(template, 'outbounds')
+    .filter(item => item.type === 'selector' || item.type === 'urltest').map(item => item.tag))], [template]);
+  const inboundNodes = useMemo(() => readFilterNodes(nodes, 'inbounds'), [nodes]);
+  const outboundNodes = useMemo(() => readFilterNodes(nodes, 'outbounds'), [nodes]);
+  const templatePath = mode === 'edit' ? form.values.templateUrl : '';
+  const nodesPath = mode === 'edit' ? form.values.nodesPath : '';
+  const templateLoading = Boolean(templatePath && loadedTemplate?.path !== templatePath);
 
   useEffect(() => {
     let active = true;
-    if (form.values.templateUrl) {
-      void api.getTemplate(form.values.templateUrl).then((result) => {
+    if (sessionReady && templatePath && loadedTemplate?.path !== templatePath) {
+      void api.getTemplate(templatePath).then((result) => {
         if (!active) return;
         if (!result.content || typeof result.content !== 'object' || Array.isArray(result.content)) throw new Error('Invalid template');
-        setLoadedTemplate({ path: form.values.templateUrl, data: result.content as Record<string, unknown>, metadata: result.metadata });
-      }).catch(() => {
-        if (active) {
-          setLoadedTemplate({ path: form.values.templateUrl, data: null });
-          notifications.show({ color: 'red', message: t('profiles.templateFailed') });
+        setLoadedTemplate({ path: templatePath, data: result.content as Record<string, unknown>, metadata: result.metadata });
+      }).catch(error => {
+        if (active && !isSessionInterruption(error)) {
+          setLoadedTemplate({ path: templatePath, data: null });
+          notifications.show({ color: 'red', message: i18n.t('profiles.templateFailed') });
         }
       });
     }
     return () => { active = false; };
-  }, [form.values.templateUrl, t]);
+  }, [templatePath, loadedTemplate?.path, sessionReady, i18n]);
 
   useEffect(() => {
     let active = true;
-    if (form.values.nodesPath) {
-      void api.getFile(form.values.nodesPath).then((result) => {
-        if (active) setLoadedNodes({ path: form.values.nodesPath, data: JSON.parse(result.content) as Record<string, unknown> });
-      }).catch(() => {
-        if (active) notifications.show({ color: 'red', message: t('profiles.nodesFailed') });
+    if (sessionReady && nodesPath && loadedNodes?.path !== nodesPath) {
+      void api.getFile(nodesPath).then((result) => {
+        if (active) setLoadedNodes({ path: nodesPath, data: JSON.parse(result.content) as unknown });
+      }).catch(error => {
+        if (active && !isSessionInterruption(error)) notifications.show({ color: 'red', message: i18n.t('profiles.nodesFailed') });
       });
     }
     return () => { active = false; };
-  }, [form.values.nodesPath, t]);
+  }, [nodesPath, loadedNodes?.path, sessionReady, i18n]);
 
   useEffect(() => {
-    if (mode !== 'preview') return;
+    if (mode !== 'preview' || !sessionReady) return;
     let active = true;
     void api.postPreview(previewProfile).then((result) => {
       if (active) setPreview(result.content);
     }).catch((error: unknown) => {
-      if (active) setPreview(`// ${t('profiles.previewFailed')}\n// ${error instanceof Error ? error.message : t('common.unknownError')}`);
+      if (active && !isSessionInterruption(error)) setPreview(`// ${i18n.t('profiles.previewFailed')}\n// ${error instanceof Error ? error.message : i18n.t('common.unknownError')}`);
     }).finally(() => {
       if (active) setPreviewLoading(false);
     });
     return () => { active = false; };
-  }, [mode, previewProfile, t]);
+  }, [mode, previewProfile, sessionReady, i18n]);
 
   const changeMode = (value: string) => {
     if (filterOrderDirty) { notifications.show({ color: 'yellow', message: t('sorting.finishFirst') }); return; }
@@ -333,23 +310,28 @@ function ProfileEditorModal({
   };
 
   const setInboundFilter = (filter?: FilterAction) => {
-    form.setFieldValue('inboundRules', filter
-      ? [{ tag: 'global-inbounds', filters: [filter] }]
-      : []);
+    const [first, ...remaining] = form.values.inboundRules;
+    const next = [...(filter ? [filter] : []), ...(first?.filters.slice(1) ?? [])];
+    form.setFieldValue('inboundRules', next.length ? [{ tag: first?.tag ?? 'global-inbounds', filters: next }, ...remaining] : remaining);
   };
   const setOutboundFilter = (group: string, filter?: FilterAction) => {
-    const next = form.values.rules.filter((rule) => rule.group !== group);
-    if (filter) next.push({ group, filters: [filter] });
-    form.setFieldValue('rules', next);
+    const rules = form.values.rules;
+    const index = rules.findIndex(rule => rule.group === group);
+    const next = [...(filter ? [filter] : []), ...(rules[index]?.filters.slice(1) ?? [])];
+    if (index === -1) {
+      if (next.length) form.setFieldValue('rules', [...rules, { group, filters: next }]);
+    } else {
+      form.setFieldValue('rules', rules.flatMap((rule, position) => position !== index ? [rule] : next.length ? [{ group, filters: next }] : []));
+    }
   };
 
   const handleValidSubmit = async (values: Profile) => {
     if (filterOrderDirty || !templateReady) return;
-    if (existingNames.some((name) => name === values.name && name !== editor.oldName)) {
+    if (existingNames.some(name => name.toLowerCase() === values.name.toLowerCase() && name !== editor.oldName)) {
       form.setFieldError('name', t('profiles.duplicateName'));
       return;
     }
-    const validGroups = new Set(selectorGroups.map((item) => item.tag as string));
+    const validGroups = new Set(selectorGroups);
     const normalized = withActiveFilters(values);
     const profile = { ...normalized, rules: normalized.rules.filter((rule) => validGroups.has(rule.group)), updated_at: new Date().getTime() };
     await onSave(profile, editor.oldName);
@@ -429,15 +411,16 @@ function ProfileEditorModal({
 
                     {!form.values.templateUrl || selectorGroups.length === 0 ? <Stack gap="sm">
                       <Title order={3}>{t('profiles.outbounds')}</Title>
-                      <Text c="dimmed">{t(!form.values.templateUrl ? 'profiles.chooseTemplateFirst' : 'profiles.noSelector')}</Text>
+                      {templateLoading ? <Loader size="sm" aria-label={t('common.loading')} /> :
+                        (!form.values.templateUrl || template) && <Text c="dimmed">{t(!form.values.templateUrl ? 'profiles.chooseTemplateFirst' : 'profiles.noSelector')}</Text>}
                     </Stack> : <OutboundFilterList key={form.values.templateUrl}
                       path={form.values.templateUrl} metadata={loadedTemplate?.metadata}
                       preferenceKey={`sing-sub.order:${userLogin}:filters:${form.values.templateUrl}`}
-                      groups={selectorGroups.map(group => group.tag as string)} onDirtyChange={setFilterOrderDirty}>
+                      groups={selectorGroups} onDirtyChange={setFilterOrderDirty}>
                       {tag => {
-                        const filter = form.values.rules.find(rule => rule.group === tag)?.filters[0];
-                        return <FilterRow label={tag} filter={filter}
-                          matched={applyFilters(outboundNodes, filter ? [filter] : [])}
+                        const filters = form.values.rules.find(rule => rule.group === tag)?.filters ?? [];
+                        return <FilterRow label={tag} filter={filters[0]}
+                          matched={applyFilters(outboundNodes, filters)}
                           onChange={value => setOutboundFilter(tag, value)} onClear={() => setOutboundFilter(tag)} />;
                       }}
                     </OutboundFilterList>}
@@ -498,7 +481,9 @@ export function ProfilesPage() {
   const editorBase = useRef<{ state: StateData | null; revision: string | null } | null>(null);
 
   useEffect(() => {
-    void loadAssets().catch(() => notifications.show({ color: 'red', message: t('assets.loadFailed') }));
+    void loadAssets().catch(error => {
+      if (!isSessionInterruption(error)) notifications.show({ color: 'red', message: t('assets.loadFailed') });
+    });
   }, [loadAssets, t]);
 
   const acceptSave = (expected: string, nextState: StateData, nextRevision: string, warning?: string, closeEditor = false) => {
@@ -530,6 +515,7 @@ export function ProfilesPage() {
       acceptSave(expected, result.state ?? nextState, result.revision, result.warning, closeEditor);
       return true;
     } catch (error) {
+      if (isSessionInterruption(error)) return false;
       if (error instanceof ApiClientError && error.status === 409) {
         setConflict({ change, closeEditor });
       } else {
@@ -580,8 +566,8 @@ export function ProfilesPage() {
       setConflict(null);
       setEditor(null);
       notifications.show({ color: 'yellow', message: t('workspace.reloadNotice') });
-    } catch {
-      notifications.show({ color: 'red', message: t('workspace.saveFailed') });
+    } catch (error) {
+      if (!isSessionInterruption(error)) notifications.show({ color: 'red', message: t('workspace.saveFailed') });
     } finally {
       writePending.current = false;
       setSaving(false);
@@ -606,8 +592,8 @@ export function ProfilesPage() {
       acceptSave(revision, result.state ?? nextState, result.revision, result.warning, conflict.closeEditor);
       setOrderReset(current => current + 1);
       setConflict(null);
-    } catch {
-      notifications.show({ color: 'red', message: t('workspace.saveFailed') });
+    } catch (error) {
+      if (!isSessionInterruption(error)) notifications.show({ color: 'red', message: t('workspace.saveFailed') });
     } finally {
       writePending.current = false;
       setSaving(false);
@@ -625,7 +611,7 @@ export function ProfilesPage() {
         {name => {
           const profile = profilesByName.get(name)!;
           return <ProfileCard profile={profile}
-            subscriptionUrl={`${window.location.origin}/sub/${settings?.subToken ?? ''}/${profile.name}.json`}
+            subscriptionUrl={`${window.location.origin}/sub/${settings?.subToken ?? ''}/${encodeURIComponent(profile.name)}.json`}
             onOpen={initialMode => openEditor({ profile: cloneProfile(profile), oldName: profile.name, isNew: false, initialMode })}
             onDuplicate={() => createProfile(profile)} onRemove={() => removeProfile(profile)} />;
         }}

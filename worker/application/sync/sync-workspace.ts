@@ -23,6 +23,7 @@ import {
   SyncTreeValidationError,
   type ImportedSyncTree,
 } from './import-sync-tree';
+import { compareLegacyKeys } from '../../domain/revisions/canonical-json';
 
 const MAX_BASE_RECORD_ATTEMPTS = 4;
 
@@ -91,14 +92,16 @@ async function loadSyncContext(
     files: localBusiness.files,
   };
   let importedRemote: ImportedSyncTree;
+  const importOptions = { requireMetadata: (current.snapshot.sync.baseFormatVersion ?? 2) >= 3, manifestContent: download.manifestContent };
   try {
-    importedRemote = await importSyncTree(download.files, { requireMetadata: (current.snapshot.sync.baseFormatVersion ?? 2) >= 3, manifestContent: download.manifestContent });
+    importedRemote = await importSyncTree(download.files, importOptions);
   } catch (error) {
     if (!(error instanceof SyncTreeValidationError)) throw error;
+    const hash = await hashSyncFiles(download.files);
     throw new InvalidRemoteSyncTreeError(current, local, {
       revision: download.remoteRevision,
-      contentHash: await hashSyncFiles(download.files),
-      serializedHash: await hashSyncFiles(download.files),
+      contentHash: hash,
+      serializedHash: hash,
       files: download.files,
     }, error);
   }
@@ -112,17 +115,28 @@ async function loadSyncContext(
   const expectedRepository = repositoryName(dependencies.connection).toLowerCase();
   let base: SyncBaseState | null = null;
   const storedBase = sync.baseRepository?.toLowerCase() === expectedRepository;
-  const requiresNewBase = storedBase && sync.baseFormatVersion !== 4;
+  const requiresNewBase = storedBase && sync.baseFormatVersion !== 4 && sync.baseWorkspaceFormatVersion !== 4;
   if (sync.baseWorkspaceRevision && sync.baseRemoteRevision && sync.baseContentHash &&
       storedBase && !requiresNewBase) {
     const baseSnapshot = await dependencies.workspaceStore.readRevision(workspaceId, sync.baseWorkspaceRevision);
     const baseBusiness = await exportSyncBusinessFiles(baseSnapshot);
-    if (baseBusiness.contentHash !== (sync.baseWorkspaceContentHash ?? sync.baseContentHash)) throw new SyncBaseInvalidError();
+    const storedWorkspaceHash = sync.baseWorkspaceContentHash ?? sync.baseContentHash;
+    const usesLegacyHash = sync.baseHashVersion === undefined;
+    if (baseBusiness.contentHash !== storedWorkspaceHash &&
+        (!usesLegacyHash || (await exportSyncBusinessFiles(baseSnapshot, 4, compareLegacyKeys)).contentHash !== storedWorkspaceHash)) {
+      throw new SyncBaseInvalidError();
+    }
+    let remoteBaseHash = sync.baseContentHash;
+    if (storedWorkspaceHash === remoteBaseHash) remoteBaseHash = baseBusiness.contentHash;
+    else if (usesLegacyHash && remote.contentHash !== remoteBaseHash) {
+      const legacyRemote = await importSyncTree(download.files, { ...importOptions, compare: compareLegacyKeys });
+      if (legacyRemote.contentHash === remoteBaseHash) remoteBaseHash = remote.contentHash;
+    }
     base = {
       revision: sync.baseWorkspaceRevision,
       remoteRevision: sync.baseRemoteRevision,
-      contentHash: sync.baseContentHash,
-      workspaceContentHash: sync.baseWorkspaceContentHash,
+      contentHash: remoteBaseHash,
+      workspaceContentHash: baseBusiness.contentHash,
       serializedHash: baseBusiness.serializedHash,
       files: baseBusiness.files,
     };
@@ -150,6 +164,7 @@ export async function getWorkspaceSyncStatus(
     return {
       connected: true,
       validation: { path: error.validation.path, reason: error.validation.code },
+      validations: error.validation.issues,
       repository: repositoryName(dependencies.connection),
       defaultBranch: dependencies.connection.defaultBranch,
       status: 'conflict',
@@ -213,10 +228,13 @@ export async function getDisconnectedWorkspaceSyncStatus(
   const sync = current.snapshot.sync;
   if (sync.baseWorkspaceRevision && sync.baseContentHash) {
     const baseSnapshot = await workspaceStore.readRevision(current.workspaceId, sync.baseWorkspaceRevision);
-    const baseBusiness = await exportSyncBusinessFiles(baseSnapshot, sync.baseFormatVersion ?? 2);
-    if (baseBusiness.contentHash === (sync.baseWorkspaceContentHash ?? sync.baseContentHash)) {
+    const format = sync.baseWorkspaceFormatVersion ?? sync.baseFormatVersion ?? 2;
+    const baseBusiness = await exportSyncBusinessFiles(baseSnapshot, format);
+    const storedHash = sync.baseWorkspaceContentHash ?? sync.baseContentHash;
+    if (baseBusiness.contentHash === storedHash || (sync.baseHashVersion === undefined &&
+        (await exportSyncBusinessFiles(baseSnapshot, format, compareLegacyKeys)).contentHash === storedHash)) {
       baseFiles = baseBusiness.files;
-      changedFromBase = localBusiness.contentHash !== (sync.baseWorkspaceContentHash ?? sync.baseContentHash);
+      changedFromBase = localBusiness.contentHash !== baseBusiness.contentHash;
     }
   }
   return {
@@ -242,13 +260,16 @@ function syncedMetadata(
   baseContentHash: string,
   updatedAt: string,
   status: 'synced' | 'local-ahead' = 'synced',
+  formatVersion: ImportedSyncTree['formatVersion'] = 4,
 ): WorkspaceSnapshot['sync'] {
   return {
     status,
     baseWorkspaceRevision,
     baseRemoteRevision,
     baseContentHash,
-    baseFormatVersion: 4,
+    baseFormatVersion: formatVersion,
+    baseHashVersion: 2,
+    ...(formatVersion !== 4 ? { baseWorkspaceFormatVersion: 4 as const } : {}),
     baseRepository: repositoryName(connection),
     updatedAt,
   };
@@ -259,12 +280,14 @@ async function publishAlignedBase(
   current: WorkspaceRead<WorkspaceSnapshot>,
   remoteRevision: string,
   contentHash: string,
+  formatVersion: ImportedSyncTree['formatVersion'],
 ): Promise<string> {
   const createdAt = new Date().toISOString();
   const revisionId = crypto.randomUUID();
   const result = await dependencies.workspaceStore.publish({
     workspaceId: current.workspaceId,
     expectedRevision: current.revision,
+    expectedHeadEtag: current.headEtag,
     snapshot: {
       ...current.snapshot,
       revisionId,
@@ -276,6 +299,8 @@ async function publishAlignedBase(
         remoteRevision,
         contentHash,
         createdAt,
+        'synced',
+        formatVersion,
       ),
     },
   });
@@ -298,6 +323,7 @@ async function recordPushedBase(
       const result = await dependencies.workspaceStore.publish({
         workspaceId,
         expectedRevision: latest.revision,
+        expectedHeadEtag: latest.headEtag,
         snapshot: {
           ...latest.snapshot,
           revisionId,
@@ -377,7 +403,7 @@ export async function pushWorkspaceToGithub(
       };
     }
     const revision = await publishAlignedBase(
-      dependencies, context.current, context.remote.revision, context.local.contentHash,
+      dependencies, context.current, context.remote.revision, context.local.contentHash, context.importedRemote.formatVersion,
     );
     return {
       action: 'aligned',
@@ -445,7 +471,7 @@ export async function pullWorkspaceFromGithub(
       };
     }
     const revision = await publishAlignedBase(
-      dependencies, context.current, context.remote.revision, context.remote.contentHash,
+      dependencies, context.current, context.remote.revision, context.remote.contentHash, context.importedRemote.formatVersion,
     );
     return {
       action: 'aligned',
@@ -464,6 +490,7 @@ export async function pullWorkspaceFromGithub(
   const result = await dependencies.workspaceStore.publish({
     workspaceId: command.workspaceId,
     expectedRevision: context.current.revision,
+    expectedHeadEtag: context.current.headEtag,
     snapshot: {
       ...context.current.snapshot,
       revisionId,
@@ -475,6 +502,7 @@ export async function pullWorkspaceFromGithub(
       sync: { ...syncedMetadata(
         dependencies.connection, revisionId, context.remote.revision, context.remote.contentHash, createdAt,
         importedProjection.contentHash === context.remote.contentHash ? 'synced' : 'local-ahead',
+        context.importedRemote.formatVersion,
       ), baseWorkspaceContentHash: importedProjection.contentHash },
     },
   });

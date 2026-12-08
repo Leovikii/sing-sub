@@ -3,7 +3,7 @@ import { legacySnapshot } from '../fakes/metadata-fixture';
 import { R2WorkspaceStore } from '../../worker/infrastructure/r2/r2-workspace-store';
 import { InMemoryR2Bucket } from '../fakes/in-memory-r2-bucket';
 import { r2ObjectKeys } from '../../worker/infrastructure/r2/r2-object-keys';
-import { canonicalJson, sha256Hex } from '../../worker/domain/revisions/canonical-json';
+import { canonicalJson, compareLegacyKeys, sha256Hex } from '../../worker/domain/revisions/canonical-json';
 import { saveMetadata } from '../../worker/application/commands/save-metadata';
 import { saveAsset, deleteAsset } from '../../worker/application/commands/assets/mutate-asset';
 import { saveProfiles } from '../../worker/application/commands/profiles/save-profiles';
@@ -13,9 +13,12 @@ const now = '2026-10-16T12:00:00.000Z';
 describe('metadata atomic commands and upgrade recovery', () => {
   it('checks the original v3 hash before conversion and leaves history untouched during read/recovery/restore', async () => {
     const source = legacySnapshot(); const bucket = new InMemoryR2Bucket(); const store = new R2WorkspaceStore(bucket);
+    source.assets.templates.base.content = Object.assign({}, source.assets.templates.base.content, { Z: 1, a: 2 });
     const raw = JSON.stringify(source);
     bucket.forcePut(r2ObjectKeys.revision('primary', 'r1'), raw);
-    bucket.forcePut(r2ObjectKeys.head('primary'), JSON.stringify({ schemaVersion: 1, workspaceId: 'primary', currentRevision: 'r1', previousRevision: null, updatedAt: source.createdAt, contentHash: await sha256Hex(canonicalJson(source)) }));
+    const oldHash = await sha256Hex(canonicalJson(source, compareLegacyKeys));
+    expect(oldHash).not.toBe(await sha256Hex(canonicalJson(source)));
+    bucket.forcePut(r2ObjectKeys.head('primary'), JSON.stringify({ schemaVersion: 1, workspaceId: 'primary', currentRevision: 'r1', previousRevision: null, updatedAt: source.createdAt, contentHash: oldHash }));
     const put = vi.spyOn(bucket, 'put'); const get = vi.spyOn(bucket, 'get');
     expect((await store.read('primary')).snapshot.schemaVersion).toBe(4); expect(put).not.toHaveBeenCalled();
     expect(get).toHaveBeenCalledTimes(2);
@@ -54,7 +57,10 @@ describe('metadata atomic commands and upgrade recovery', () => {
     expect(snapshot.metadata!.entities['sing-sub/templates/base.json'].note).toBe('private-root');
   });
   it('saves body and metadata once, keeps no-op time, and moves/removes the record atomically', async () => {
-    const bucket = new InMemoryR2Bucket(); const store = new R2WorkspaceStore(bucket); await store.create({ workspaceId: 'primary', snapshot: legacySnapshot() });
+    const bucket = new InMemoryR2Bucket(); const store = new R2WorkspaceStore(bucket);
+    const source = legacySnapshot();
+    source.profiles[0].templateUrl = 'sing-sub/templates/base.json';
+    await store.create({ workspaceId: 'primary', snapshot: source });
     const asset = (await store.read('primary')).snapshot.assets.templates.base;
     const put = vi.spyOn(bucket, 'put');
     await saveAsset(store, { workspaceId: 'primary', revisionId: 'r2', expectedRevision: 'r1', createdAt: now, path: asset.path, asset, metadata: { note: 'private-root' } });
@@ -65,7 +71,10 @@ describe('metadata atomic commands and upgrade recovery', () => {
     expect(moved.metadata!.entities[asset.path]).toBeUndefined();
     expect(moved.metadata!.entities['sing-sub/templates/new.json'].editor).toBeDefined();
     expect(moved.assets.templates.new.updatedAt).toBe(now);
+    expect(moved.profiles[0].templateUrl).toBe('sing-sub/templates/new.json');
     await deleteAsset(store, { workspaceId: 'primary', revisionId: 'r4', expectedRevision: 'r3', createdAt: now, path: 'sing-sub/templates/new.json' });
-    expect((await store.read('primary')).snapshot.metadata!.entities['sing-sub/templates/new.json']).toBeUndefined();
+    const deleted = (await store.read('primary')).snapshot;
+    expect(deleted.metadata!.entities['sing-sub/templates/new.json']).toBeUndefined();
+    expect(deleted.profiles[0].templateUrl).toBe('');
   });
 });

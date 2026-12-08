@@ -10,7 +10,7 @@ const SING_SUB_LOGIN_DESIGN = {
 };
 const LOGIN_PROVIDERS = [
   { name: 'One-time PIN', type: 'onetimepin', config: {} },
-  { name: 'Passkeys', type: 'passkeys', config: { login_page_auto_prompt: false } },
+  { name: 'Passkeys', type: 'passkeys', config: { login_page_auto_prompt: true } },
 ];
 const APPLICATION_SETTINGS = [
   'domain', 'allow_iframe', 'app_launcher_visible', 'cors_headers', 'custom_deny_message',
@@ -32,7 +32,28 @@ function selectFields(record, keys) {
     .map(key => [key, record[key]]));
 }
 
+function durationSeconds(value) {
+  const match = typeof value === 'string' && /^(?=\d)(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(value);
+  if (!match) return NaN;
+  const [, hours = 0, minutes = 0, seconds = 0] = match;
+  return Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
+}
+
+export function accessSessionDurations(environment) {
+  function read(key, fallback) {
+    const duration = environment[key]?.trim() || fallback;
+    const seconds = durationSeconds(duration);
+    if (!(seconds >= 900 && seconds <= 720 * 3600)) throw new Error(`${key} must be between 15m and 720h`);
+    return duration;
+  }
+  return {
+    application: read('SING_SUB_ACCESS_SESSION_DURATION', '24h'),
+    organization: read('SING_SUB_ACCESS_GLOBAL_SESSION_DURATION', '168h'),
+  };
+}
+
 export function cloudflareApi(token, request) {
+  /** @param {string} path @param {{method?: string, body?: unknown, missing?: boolean}} [options] */
   return async (path, { method = 'GET', body, missing = false } = {}) => {
     const response = await request(`${API}${path}`, {
       method, redirect: 'error', signal: AbortSignal.timeout(15_000),
@@ -41,7 +62,13 @@ export function cloudflareApi(token, request) {
     });
     const envelope = await response.json().catch(() => null);
     const errorCodes = Array.isArray(envelope?.errors) ? envelope.errors.map(error => error.code).filter(Number.isInteger) : [];
+    const uninitializedOrganization = response.status === 400 && method === 'GET' &&
+      /^\/accounts\/[^/]+\/access\/organizations$/.test(path) &&
+      Array.isArray(envelope?.errors) && envelope.errors.some(error =>
+        /(?:organization|team).*(?:not (?:found|configured|initialized|set up|exist)|does not exist)/i.test(error.message));
     if (missing && (response.status === 404 ||
+        uninitializedOrganization ||
+        (/^\/accounts\/[^/]+\/r2\/buckets\//.test(path) && errorCodes.includes(10006)) ||
         (/^\/accounts\/[^/]+\/workers\//.test(path) && errorCodes.some(code => code === 10007 || code === 10090)))) return null;
     if (!response.ok || envelope?.success !== true) {
       const codes = errorCodes.join(', ');
@@ -52,12 +79,14 @@ export function cloudflareApi(token, request) {
 }
 
 async function* list(api, path) {
-  for (let page = 1; ; page++) {
-    const { result, result_info: info } = await api(`${path}?page=${page}&per_page=${PAGE_SIZE}`);
+  const separator = path.includes('?') ? '&' : '?';
+  for (let page = 1; page <= 1000; page++) {
+    const { result, result_info: info } = await api(`${path}${separator}page=${page}&per_page=${PAGE_SIZE}`);
     if (!Array.isArray(result)) throw new Error(`Invalid Cloudflare list response for ${path}`);
     yield* result;
     if (typeof info?.total_pages === 'number' ? page >= info.total_pages : result.length < PAGE_SIZE) return;
   }
+  throw new Error(`Cloudflare list exceeded the page limit for ${path.split('?')[0]}`);
 }
 
 export async function readAccountId(api, configuredId) {
@@ -74,21 +103,37 @@ export async function readAccountId(api, configuredId) {
   throw new Error('Set CLOUDFLARE_ACCOUNT_ID to select the deployment account');
 }
 
-export async function prepareAccessOrganization(api, accountId) {
+export async function prepareAccessOrganization(api, accountId, sessionDuration = '168h') {
   const organizationPath = `/accounts/${accountId}/access/organizations`;
   const getOrganization = () => api(organizationPath, { missing: true });
   let organization = await getOrganization();
   if (!organization) {
     try {
-      organization = await api(organizationPath, { method: 'POST', body: { login_design: SING_SUB_LOGIN_DESIGN } });
+      organization = await api(organizationPath, {
+        method: 'POST',
+        body: { name: 'Sing Sub', session_duration: sessionDuration, login_design: SING_SUB_LOGIN_DESIGN },
+      });
     } catch (error) {
       organization = await getOrganization();
       if (!organization) throw error;
     }
   }
   const authDomain = organization.result?.auth_domain;
-  if (typeof authDomain !== 'string' || !/^(?:https:\/\/)?[a-z0-9-]+\.cloudflareaccess\.com$/.test(authDomain)) {
+  if (typeof authDomain !== 'string' || !/^(?:https:\/\/)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.cloudflareaccess\.com$/.test(authDomain)) {
     throw new Error('Cloudflare did not return a Zero Trust team domain');
+  }
+  const currentDuration = organization.result.session_duration;
+  if (currentDuration && !Number.isFinite(durationSeconds(currentDuration))) {
+    throw new Error('Cloudflare returned an unknown Zero Trust organization session duration');
+  }
+  if (!currentDuration || durationSeconds(currentDuration) < durationSeconds(sessionDuration)) {
+    const body = { ...organization.result, session_duration: sessionDuration };
+    delete body.created_at;
+    delete body.updated_at;
+    const { result } = await api(organizationPath, { method: 'PUT', body });
+    if (!(durationSeconds(result?.session_duration) >= durationSeconds(sessionDuration))) {
+      throw new Error('Cloudflare did not return the expected Zero Trust organization session duration');
+    }
   }
   return authDomain.startsWith('https://') ? authDomain : `https://${authDomain}`;
 }
@@ -111,9 +156,10 @@ export async function prepareWorkerSubdomain(api, accountId, preferredSubdomain)
 }
 
 export async function workerCustomOrigins(api, accountId, name) {
-  const { result } = await api(`/accounts/${accountId}/workers/domains?service=${encodeURIComponent(name)}&enabled=true`);
-  if (!Array.isArray(result)) throw new Error('Invalid Worker domains response');
-  return result.filter(domain => domain.service === name && (!domain.environment || domain.environment === 'production'))
+  const domains = [];
+  const path = `/accounts/${accountId}/workers/domains?service=${encodeURIComponent(name)}&enabled=true`;
+  for await (const domain of list(api, path)) domains.push(domain);
+  return domains.filter(domain => domain.service === name && (!domain.environment || domain.environment === 'production'))
     .map(domain => {
       if (typeof domain.hostname !== 'string' || !/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/i.test(domain.hostname)) {
         throw new Error('Invalid Worker custom domain');
@@ -148,11 +194,12 @@ export async function hasDeployment(api, accountId, name) {
 
 async function configureLoginProviders(api, accountId, currentIds = []) {
   const path = `/accounts/${accountId}/access/identity_providers`;
+  /** @type {Map<string, Array<{id: string, type: string, name?: string, config?: Record<string, unknown>}>>} */
   const candidates = new Map(LOGIN_PROVIDERS.map(provider => [provider.type, []]));
   for await (const provider of list(api, path)) candidates.get(provider.type)?.push(provider);
 
   const existing = LOGIN_PROVIDERS.map(({ type, name }) => {
-    const matches = candidates.get(type);
+    const matches = candidates.get(type) ?? [];
     if (matches.length < 2) return matches[0];
     const linked = matches.filter(provider => currentIds.includes(provider.id));
     if (linked.length === 1) return linked[0];
@@ -175,6 +222,15 @@ async function configureLoginProviders(api, accountId, currentIds = []) {
     if (provider?.type !== configuration.type || typeof provider.id !== 'string' || !provider.id) {
       throw new Error(`Cloudflare did not return an ID for ${configuration.name}`);
     }
+    if (configuration.type === 'passkeys' && provider.config?.login_page_auto_prompt !== true) {
+      const updated = (await api(`${path}/${encodeURIComponent(provider.id)}`, {
+        method: 'PUT',
+        body: { ...configuration, name: provider.name ?? configuration.name, config: { ...provider.config, ...configuration.config } },
+      })).result;
+      if (updated?.id !== provider.id || updated.type !== 'passkeys' || updated.config?.login_page_auto_prompt !== true) {
+        throw new Error('Cloudflare did not enable the Passkeys login prompt');
+      }
+    }
     ids.push(provider.id);
   }
   return ids;
@@ -188,19 +244,24 @@ function matchesWorkerApplication(app, name, workerId) {
     route?.path_pattern === SUBSCRIPTION_PATH && route.behavior === 'public';
 }
 
-async function readAdministratorPolicy(api, path, email) {
+async function readAdministratorPolicy(api, path, email, sessionDuration) {
   const policies = [];
   for await (const policy of list(api, `${path}/policies`)) policies.push(policy);
   const [policy] = policies;
   if (policies.length !== 1 || typeof policy.id !== 'string' || !policy.id ||
-      policy.decision !== 'allow' || policy.include?.length !== 1 ||
-      policy.include[0]?.email?.email?.toLowerCase() !== email || policy.exclude?.length || policy.require?.length) {
+      policy.decision !== 'allow' || !Array.isArray(policy.include) || !policy.include.every(rule => rule && Object.keys(rule).length === 1 &&
+        typeof rule.email?.email === 'string') ||
+      !policy.include.some(rule => rule.email.email.toLowerCase() === email) || policy.exclude?.length || policy.require?.length) {
     throw new Error('Existing Access administrator policy differs; review it in Zero Trust');
+  }
+  if (policy.session_duration && !['inherit', 'same_as_app'].includes(policy.session_duration) &&
+      !(durationSeconds(policy.session_duration) >= durationSeconds(sessionDuration))) {
+    throw new Error('Existing Access administrator policy overrides the application session with a shorter duration; review it in Zero Trust');
   }
   return policy;
 }
 
-export async function configureWorkerAccess(api, accountId, workerId, name, email) {
+export async function configureWorkerAccess(api, accountId, workerId, name, email, sessionDuration = '24h') {
   const path = `/accounts/${accountId}/access/apps`;
   const appName = `Sing Sub · ${name}`;
   const destination = { type: 'worker', worker_id: workerId, overrides: [{ behavior: 'public', path_pattern: SUBSCRIPTION_PATH }] };
@@ -222,15 +283,20 @@ export async function configureWorkerAccess(api, accountId, workerId, name, emai
     throw new Error('Existing Access application conflicts with the Sing Sub policy; review it in Zero Trust');
   }
 
-  const existingPolicy = current ? await readAdministratorPolicy(api, appPath, email) : null;
+  const existingPolicy = current ? await readAdministratorPolicy(api, appPath, email, sessionDuration) : null;
   const currentIds = Array.isArray(current?.allowed_idps) ? current.allowed_idps : [];
   const allowedIdps = await configureLoginProviders(api, accountId, currentIds);
-  const hasExpectedLogins = app => Array.isArray(app?.allowed_idps) && app.allowed_idps.length === allowedIdps.length &&
+  const bindingCookie = current?.enable_binding_cookie === true;
+  const hasExpectedSettings = app => Array.isArray(app?.allowed_idps) && app.allowed_idps.length === allowedIdps.length &&
     allowedIdps.every(id => app.allowed_idps.includes(id)) &&
-    app.allow_authenticate_via_warp === false && app.auto_redirect_to_identity !== true;
+    app.allow_authenticate_via_warp === false && app.auto_redirect_to_identity !== true &&
+    durationSeconds(app.session_duration) === durationSeconds(sessionDuration) &&
+    app.same_site_cookie_attribute?.toLowerCase() === 'lax' && app.http_only_cookie_attribute === true &&
+    (app.enable_binding_cookie === true) === bindingCookie;
 
   let app = current;
-  if (!hasExpectedLogins(app)) {
+  if (!hasExpectedSettings(app)) {
+    /** @type {Record<string, unknown>} */
     let policyBody = policy;
     if (existingPolicy) {
       policyBody = selectFields(existingPolicy, POLICY_SETTINGS);
@@ -244,6 +310,8 @@ export async function configureWorkerAccess(api, accountId, workerId, name, emai
       ...(current ? selectFields(current, APPLICATION_SETTINGS) : {}),
       name: appName, type: 'self_hosted', destinations: [destination],
       allowed_idps: allowedIdps, allow_authenticate_via_warp: false, auto_redirect_to_identity: false,
+      session_duration: sessionDuration, same_site_cookie_attribute: 'lax', http_only_cookie_attribute: true,
+      ...(current ? {} : { enable_binding_cookie: false }),
       policies: [policyBody],
     };
     const result = (await api(appPath, { method: current ? 'PUT' : 'POST', body })).result;
@@ -253,10 +321,10 @@ export async function configureWorkerAccess(api, accountId, workerId, name, emai
     const resultPath = `${path}/${encodeURIComponent(result.id)}`;
     app = (await api(resultPath)).result;
     if (app?.id !== result.id) throw new Error('Cloudflare did not return the expected Access application ID');
-    const verifiedPolicy = await readAdministratorPolicy(api, resultPath, email);
+    const verifiedPolicy = await readAdministratorPolicy(api, resultPath, email, sessionDuration);
     if (existingPolicy?.id && verifiedPolicy.id !== existingPolicy.id) throw new Error('Cloudflare changed the existing Access policy ID');
   }
-  if (!matchesWorkerApplication(app, appName, workerId) || !hasExpectedLogins(app) ||
+  if (!matchesWorkerApplication(app, appName, workerId) || !hasExpectedSettings(app) ||
       !hasAudience(app) || (current && app.aud !== current.aud)) {
     throw new Error('Cloudflare did not return the expected Access application configuration');
   }

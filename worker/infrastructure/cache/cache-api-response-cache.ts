@@ -21,7 +21,7 @@ function segment(value: string, label: string): string {
 
 export function revisionedCacheRequest(identity: RevisionedCacheIdentity): Request {
   const path = [
-    'v1',
+    segment(`v${identity.version ?? 1}`, 'version'),
     'subscriptions',
     segment(identity.workspaceId, 'workspace ID'),
     segment(identity.revision, 'revision'),

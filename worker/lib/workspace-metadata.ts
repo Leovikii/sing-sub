@@ -1,9 +1,10 @@
 import {
-  currentWorkspaceSnapshotSchema, persistedWorkspaceSnapshotSchema,
+  currentWorkspaceSnapshotSchema, persistedWorkspaceSnapshotSchema, workspaceMetadataSchema,
   type CurrentWorkspaceSnapshot, type EntityMetadata, type JsonAsset, type PersistedWorkspaceSnapshot, type Profile,
   type ProfileDefinition, type WorkspaceMetadata, type WorkspaceSnapshot,
 } from '../../shared';
 import { splitLegacyAsset as splitAsset } from '../compat/v3.1.6/legacy-metadata';
+import { InvalidAssetMetadataError } from '../application/errors/asset-errors';
 
 export function profilePath(name: string): string { return `sing-sub/configs/${name}.json`; }
 export function pureProfile(profile: Profile | ProfileDefinition): ProfileDefinition {
@@ -106,13 +107,19 @@ export function editableMetadata(metadata: EntityMetadata): unknown {
     } } : {}),
   } : undefined };
 }
-export function updateAssetMetadata(snapshot: WorkspaceSnapshot, path: string, oldPath: string | undefined,
-  incoming: JsonAsset, edit: EntityMetadata | undefined, now: string): JsonAsset {
-  const previousPath = oldPath ?? path;
-  const previous = Object.values(snapshot.assets).flatMap(collection => Object.values(collection)).find(asset => asset.path === previousPath);
+export function updateAssetMetadata(snapshot: WorkspaceSnapshot, incoming: JsonAsset, previous: JsonAsset | undefined,
+  edit: EntityMetadata | undefined, now: string): JsonAsset {
+  const path = incoming.path;
+  const previousPath = previous?.path ?? path;
   const metadata = snapshot.metadata ??= { schemaVersion: 1, entities: {} };
   const previousMeta = metadata.entities[previousPath] ?? {};
-  const split = splitAsset(incoming, { ...previousMeta, ...edit });
+  let split: ReturnType<typeof splitAsset>;
+  try {
+    split = splitAsset(incoming, { ...previousMeta, ...edit });
+    workspaceMetadataSchema.parse({ schemaVersion: 1, entities: { [path]: split.metadata } });
+  } catch {
+    throw new InvalidAssetMetadataError();
+  }
   const changed = !previous || path !== previousPath || JSON.stringify(previous.content) !== JSON.stringify(split.asset.content) ||
     JSON.stringify(editableMetadata(previousMeta)) !== JSON.stringify(editableMetadata(split.metadata));
   if (changed) split.metadata.updatedAt = now;

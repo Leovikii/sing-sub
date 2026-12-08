@@ -45,21 +45,20 @@ export async function handleGetSettings(request: Request, env: Env): Promise<Res
 }
 
 export async function handlePutSettings(request: Request, env: Env): Promise<Response> {
-  const workspace = await requirePrimaryWorkspaceAuth(request, env);
-  if (workspace instanceof Response) return workspace;
+  const denied = await requireAccess(request, env);
+  if (denied) return denied;
   const parsed = updateSettingsRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return errorResponse('Invalid settings request', 400, 'VALIDATION_FAILED');
   const services = createPrimaryWorkspaceServices(env);
   const result = await updateWorkspaceSettings(services.workspaceStore, {
-    workspaceId: workspace.workspaceId,
+    workspaceId: PRIMARY_WORKSPACE_ID,
     expectedRevision: parsed.data.expectedRevision,
     revisionId: crypto.randomUUID(),
     createdAt: new Date().toISOString(),
     rotateSubscriptionToken: parsed.data.rotateSubscriptionToken,
   });
-  const snapshot = await services.workspaceStore.readRevision(workspace.workspaceId, result.revision);
   const response: WorkspaceSettingsResult = {
-    ...await toPublicWorkspaceSettings({ ...workspace, revision: result.revision, snapshot }, services.tokenService),
+    ...await toPublicWorkspaceSettings(result, services.tokenService),
     revision: result.revision,
   };
   return jsonResponse(response);

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { WorkspaceSnapshot } from '../../shared';
 import { canonicalJson } from '../../worker/domain/revisions/canonical-json';
 import { r2ObjectKeys } from '../../worker/infrastructure/r2/r2-object-keys';
@@ -8,6 +8,8 @@ import {
 } from '../../worker/infrastructure/r2/r2-retention-service';
 import { R2WorkspaceStore } from '../../worker/infrastructure/r2/r2-workspace-store';
 import { InMemoryR2Bucket } from '../fakes/in-memory-r2-bucket';
+import worker from '../../worker/index';
+import type { Env } from '../../worker/types';
 
 const hash = 'a'.repeat(64);
 const legacyArtifact = 'workspaces/workspace-1/artifacts/srs/legacy/example.srs';
@@ -90,6 +92,57 @@ async function fixture(baseWorkspaceRevision?: string) {
   const retention = new R2RetentionService(bucket, () => now);
   return { bucket, retention };
 }
+
+it('runs retention and reports storage usage from the scheduled Worker entry point', async () => {
+  const workspaceId = 'primary';
+  const oldest = '2026-07-01T00:00:00.000Z';
+  const createdAt = '2026-07-02T00:00:00.000Z';
+  const bucket = new InMemoryR2Bucket(() => new Date(oldest));
+  const workspaces = new R2WorkspaceStore(bucket);
+  await workspaces.create({ workspaceId, snapshot: { ...snapshot('current', null, createdAt), workspaceId } });
+  const expired = r2ObjectKeys.revision(workspaceId, 'expired');
+  await bucket.put(expired, '{}', { customMetadata: { revisionId: 'expired', createdAt: oldest } });
+  for (let index = 0; index < 29; index += 1) {
+    const revisionId = `retained-${index}`;
+    await bucket.put(r2ObjectKeys.revision(workspaceId, revisionId), '{}', { customMetadata: { revisionId, createdAt } });
+  }
+  const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  try {
+    await worker.scheduled({ cron: '17 3 * * *' } as ScheduledController, {
+      WORKSPACE_BUCKET: bucket, R2_WARNING_BYTES: '1',
+    } as unknown as Env);
+    expect(await bucket.get(expired)).toBeNull();
+    expect((await workspaces.read(workspaceId)).snapshot.revisionId).toBe('current');
+    expect(log).toHaveBeenCalledWith(JSON.stringify({ operation: 'workspace.retention', revisionsDeleted: 1 }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"operation":"workspace.storage","level":"warning"'));
+  } finally {
+    log.mockRestore();
+    warn.mockRestore();
+  }
+});
+
+it('lists beyond the first page and deletes old candidates in batches of at most 1,000', async () => {
+  const { bucket, retention } = await fixture();
+  for (let index = 0; index < 1002; index += 1) {
+    const revisionId = `old-${index}`;
+    await bucket.put(r2ObjectKeys.revision('workspace-1', revisionId), '{}', {
+      customMetadata: { revisionId, createdAt: '2026-07-01T00:00:00.000Z', contentHash: hash },
+    });
+  }
+  await bucket.put(r2ObjectKeys.revision('workspace-1', 'latest'), '{}', {
+    customMetadata: { revisionId: 'latest', createdAt: '2026-07-05T00:00:00.000Z', contentHash: hash },
+  });
+  const store = new R2WorkspaceStore(bucket);
+  await expect(store.listRevisions('workspace-1', 1)).resolves.toMatchObject([{ revisionId: 'latest' }]);
+  const remove = vi.spyOn(bucket, 'delete');
+  await expect(retention.pruneWorkspace('workspace-1', { revisionLimit: 1 })).resolves.toMatchObject({
+    deletedRevisions: 1003,
+  });
+  expect(remove.mock.calls.map(([keys]) => keys.length)).toEqual([1000, 3]);
+  expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'latest'))).toBe(true);
+  expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'revision-2'))).toBe(true);
+});
 
 const policy = { revisionLimit: 1, orphanGraceSeconds: 86400 };
 

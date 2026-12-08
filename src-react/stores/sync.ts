@@ -7,6 +7,7 @@ import type {
   SyncStatusResult,
 } from '../../shared';
 import { api } from '../../src/api/endpoints';
+import { useWorkspaceStore } from './workspace';
 
 interface SyncStore {
   status: SyncStatusResult | null;
@@ -83,3 +84,7 @@ export const useSyncStore = create<SyncStore>((set, get) => ({
     set({ status: null, loading: false, operating: false });
   },
 }));
+
+useWorkspaceStore.subscribe((state, previous) => {
+  if (state.revision !== previous.revision) invalidateStatus();
+});

@@ -60,9 +60,16 @@ export type WorkspaceMetadata = z.infer<typeof workspaceMetadataSchema>;
 export type PortableMetadata = z.infer<typeof portableMetadataSchema>;
 
 export const metadataCommandSchema = z.discriminatedUnion('operation', [
-  z.object({ operation: z.literal('order'), kind: z.enum(['configs', 'nodes', 'templates', 'rulesets']), paths: z.array(entityPathSchema), expectedRevision: z.string().min(1) }).strict(),
-  z.object({ operation: z.literal('display'), path: entityPathSchema, outboundOrder: z.array(z.string().min(1)), expectedRevision: z.string().min(1) }).strict(),
-]);
+  z.object({ operation: z.literal('order'), kind: z.enum(['configs', 'nodes', 'templates']), paths: z.array(entityPathSchema), expectedRevision: z.string().min(1) }).strict(),
+  z.object({ operation: z.literal('display'), path: entityPathSchema.refine(path => path.startsWith('sing-sub/templates/')),
+    outboundOrder: z.array(z.string().min(1)), expectedRevision: z.string().min(1) }).strict(),
+]).superRefine((command, context) => {
+  const values = command.operation === 'order' ? command.paths : command.outboundOrder;
+  if (new Set(values).size !== values.length) context.addIssue({ code: 'custom', message: 'Order contains duplicates' });
+  if (command.operation === 'order' && command.paths.some(path => !path.startsWith(`sing-sub/${command.kind}/`))) {
+    context.addIssue({ code: 'custom', path: ['paths'], message: 'Order contains an entity of a different kind' });
+  }
+});
 export type MetadataCommand = z.infer<typeof metadataCommandSchema>;
 export const entityEditMetadataSchema = entityMetadataSchema.pick({ note: true, editor: true });
 export type EntityEditMetadata = z.infer<typeof entityEditMetadataSchema>;

@@ -1,19 +1,27 @@
 import { randomBytes } from 'node:crypto';
-import { chmod, mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as waitFor } from 'node:timers/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { cloudflareApi, configureWorkerAccess, ensureWorker, hasDeployment, prepareAccessOrganization, prepareWorkerSubdomain, readAccountId, verifyPublicAccess, workerCustomOrigins } from './configure-cloudflare-access.mjs';
+import { fileURLToPath } from 'node:url';
+import { unstable_readConfig } from 'wrangler';
+import { accessSessionDurations, cloudflareApi, configureWorkerAccess, ensureWorker, hasDeployment, prepareAccessOrganization, prepareWorkerSubdomain, readAccountId, verifyPublicAccess, workerCustomOrigins } from './configure-cloudflare-access.mjs';
 
-export const WORKSPACE_BUCKET_NAME = 'sing-sub-data';
-const WORKER_NAME = 'sing-sub';
+const deploymentConfig = unstable_readConfig({ config: fileURLToPath(new URL('../wrangler.toml', import.meta.url)) });
+const workerName = deploymentConfig.name;
+const workspaceBucketName = deploymentConfig.r2_buckets.find(bucket => bucket.binding === 'WORKSPACE_BUCKET')?.bucket_name;
+const configuredCustomOrigins = (deploymentConfig.routes ?? []).flatMap(route => {
+  if (typeof route === 'string' || !('custom_domain' in route) || !route.custom_domain) return [];
+  if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])$/i.test(route.pattern)) throw new Error('Invalid configured Worker custom domain');
+  return [`https://${route.pattern}`];
+});
 const REQUIRED_WORKER_SECRETS = ['ACCESS_ISSUER', 'ACCESS_AUDIENCE', 'SUBSCRIPTION_SIGNING_SECRET'];
 const wranglerPath = fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js', import.meta.url));
 
-const R2_BUCKET_NOT_FOUND_PATTERN = /\[code:\s*10006\]/;
-
+/** @typedef {{capture?: boolean, allowFailure?: boolean, environment?: NodeJS.ProcessEnv}} WranglerOptions */
+/** @typedef {{code: number, stdout: string, stderr: string}} WranglerResult */
+/** @param {string[]} args @param {WranglerOptions} [options] @returns {Promise<WranglerResult>} */
 export function runWrangler(args, options = {}) {
   const capture = options.capture === true;
   const allowFailure = options.allowFailure === true;
@@ -28,10 +36,10 @@ export function runWrangler(args, options = {}) {
     let stderr = '';
 
     if (capture) {
-      child.stdout.setEncoding('utf8');
-      child.stderr.setEncoding('utf8');
-      child.stdout.on('data', chunk => { stdout += chunk; });
-      child.stderr.on('data', chunk => { stderr += chunk; });
+      child.stdout?.setEncoding('utf8');
+      child.stderr?.setEncoding('utf8');
+      child.stdout?.on('data', chunk => { stdout += chunk; });
+      child.stderr?.on('data', chunk => { stderr += chunk; });
     }
     child.on('error', reject);
     child.on('close', code => {
@@ -53,21 +61,32 @@ export function parseSecretNames(output) {
   return new Set(parsed.map(item => item.name));
 }
 
+/** @param {Record<string, string>} secrets @param {(path: string) => Promise<unknown>} action */
 async function withTemporarySecrets(secrets, action) {
   const directory = await mkdtemp(join(tmpdir(), 'sing-sub-deploy-'));
   const path = join(directory, 'secrets.json');
+  let cleanup;
+  const remove = () => cleanup ??= (async () => {
+    await unlink(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await rmdir(directory);
+  })();
+  const onInterrupt = () => { process.exitCode = 130; void remove().catch(() => undefined); };
+  const onTerminate = () => { process.exitCode = 143; void remove().catch(() => undefined); };
+  let failed = false;
   try {
     await writeFile(path, JSON.stringify(secrets), { encoding: 'utf8', mode: 0o600 });
     await chmod(path, 0o600).catch(() => undefined);
+    process.once('SIGINT', onInterrupt);
+    process.once('SIGTERM', onTerminate);
     return await action(path);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await unlink(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    await rmdir(directory);
+    process.off('SIGINT', onInterrupt);
+    process.off('SIGTERM', onTerminate);
+    await remove().catch(error => { if (!failed) throw error; });
   }
-}
-
-function combinedOutput(result) {
-  return `${result.stdout}\n${result.stderr}`;
 }
 
 async function readExistingSecretNames(run) {
@@ -79,31 +98,17 @@ async function readExistingSecretNames(run) {
   throw new Error('Unable to inspect Worker secrets. For a first deployment, configure Zero Trust with SING_SUB_ADMIN_EMAIL.');
 }
 
-async function ensureWorkspaceBucket(run) {
-  const info = await run(['r2', 'bucket', 'info', WORKSPACE_BUCKET_NAME, '--json'], {
-    capture: true,
-    allowFailure: true,
-  });
-  if (info.code === 0) return false;
-  if (!R2_BUCKET_NOT_FOUND_PATTERN.test(combinedOutput(info))) {
-    throw new Error('Unable to inspect the R2 workspace bucket. Check the token permissions and enable R2 for the account.');
+async function ensureWorkspaceBucket(api, accountId) {
+  const collection = `/accounts/${accountId}/r2/buckets`;
+  const path = `${collection}/${encodeURIComponent(workspaceBucketName)}`;
+  if (await api(path, { missing: true })) return false;
+  try {
+    await api(collection, { method: 'POST', body: { name: workspaceBucketName } });
+    return true;
+  } catch (error) {
+    if (await api(path, { missing: true })) return false;
+    throw error;
   }
-
-  const created = await run(['r2', 'bucket', 'create', WORKSPACE_BUCKET_NAME], {
-    capture: true,
-    allowFailure: true,
-  });
-  if (created.code === 0) return true;
-
-  // A concurrent first build may have created the bucket after the info request.
-  const retry = await run(['r2', 'bucket', 'info', WORKSPACE_BUCKET_NAME, '--json'], {
-    capture: true,
-    allowFailure: true,
-  });
-  if (retry.code !== 0) {
-    throw new Error('Unable to create or reuse the R2 workspace bucket');
-  }
-  return false;
 }
 
 async function readWorkerToken(run) {
@@ -119,6 +124,8 @@ async function readWorkerToken(run) {
   throw new Error('No Wrangler deployment token found. Configure Workers Builds authentication or set CLOUDFLARE_API_TOKEN for Worker and R2 operations.');
 }
 
+/** @param {{ environment?: NodeJS.ProcessEnv, run?: typeof runWrangler, request?: typeof fetch,
+ * generateSecret?: () => string, withSecretFile?: typeof withTemporarySecrets, wait?: (ms: number) => Promise<unknown> }} [options] */
 export async function deployCloudflare(options = {}) {
   const {
     SING_SUB_ACCESS_API_TOKEN: accessToken,
@@ -131,7 +138,9 @@ export async function deployCloudflare(options = {}) {
   const generateSecret = options.generateSecret || (() => randomBytes(32).toString('base64url'));
   const useSecretFile = options.withSecretFile || withTemporarySecrets;
   const email = adminEmail?.trim().toLowerCase();
+  if (!workerName || !workspaceBucketName) throw new Error('Configure the Worker name and WORKSPACE_BUCKET in wrangler.toml');
   if (!email) {
+    if (accessToken?.trim()) console.warn('SING_SUB_ACCESS_API_TOKEN is configured without SING_SUB_ADMIN_EMAIL and will not be used');
     const existingNames = await readExistingSecretNames(run);
     if (!REQUIRED_WORKER_SECRETS.every(name => existingNames.has(name))) {
       throw new Error('Install Access first by setting SING_SUB_ADMIN_EMAIL and running the initial setup');
@@ -142,34 +151,40 @@ export async function deployCloudflare(options = {}) {
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Invalid SING_SUB_ADMIN_EMAIL');
   if (!accessToken?.trim()) throw new Error('The initial Access setup needs SING_SUB_ACCESS_API_TOKEN');
+  const durations = accessSessionDurations(workerEnvironment);
   const accessApi = cloudflareApi(accessToken.trim(), request);
-  const workerToken = workerEnvironment.CLOUDFLARE_API_TOKEN || await readWorkerToken(run);
+  const workerToken = workerEnvironment.CLOUDFLARE_API_TOKEN?.trim() || await readWorkerToken(run);
   const workerApi = cloudflareApi(workerToken, request);
   const accountId = await readAccountId(workerApi, workerEnvironment.CLOUDFLARE_ACCOUNT_ID);
   workerEnvironment.CLOUDFLARE_ACCOUNT_ID = accountId;
-  const deployed = await hasDeployment(workerApi, accountId, WORKER_NAME);
-  const customOrigins = deployed ? await workerCustomOrigins(workerApi, accountId, WORKER_NAME) : [];
+  const deployed = await hasDeployment(workerApi, accountId, workerName);
+  const customOrigins = new Set([...configuredCustomOrigins, ...await workerCustomOrigins(workerApi, accountId, workerName)]);
   const existingNames = deployed ? await readExistingSecretNames(run) : new Set();
   if (deployed && !existingNames.has('SUBSCRIPTION_SIGNING_SECRET')) {
     throw new Error('The deployed Worker is missing SUBSCRIPTION_SIGNING_SECRET. Restore it before upgrading.');
   }
-  const createdBucket = await ensureWorkspaceBucket(run);
-  const issuer = await prepareAccessOrganization(accessApi, accountId);
+  const createdBucket = await ensureWorkspaceBucket(workerApi, accountId);
+  const issuer = await prepareAccessOrganization(accessApi, accountId, durations.organization);
   const subdomain = await prepareWorkerSubdomain(workerApi, accountId, workerEnvironment.SING_SUB_WORKERS_SUBDOMAIN);
-  const workerId = await ensureWorker(workerApi, accountId, WORKER_NAME);
-  const audience = await configureWorkerAccess(accessApi, accountId, workerId, WORKER_NAME, email);
+  const workerId = await ensureWorker(workerApi, accountId, workerName);
+  const audience = await configureWorkerAccess(accessApi, accountId, workerId, workerName, email, durations.application);
+  /** @type {Record<string, string>} */
   const secrets = { ACCESS_ISSUER: issuer, ACCESS_AUDIENCE: audience };
   if (!existingNames.has('SUBSCRIPTION_SIGNING_SECRET')) secrets.SUBSCRIPTION_SIGNING_SECRET = generateSecret();
 
   await useSecretFile(secrets, path => run(['deploy', '--secrets-file', path]));
-  const origin = `https://${WORKER_NAME}.${subdomain}.workers.dev`;
+  const origin = `https://${workerName}.${subdomain}.workers.dev`;
   await Promise.all([origin, ...customOrigins].map(url => verifyPublicAccess(url, issuer, request, options.wait || waitFor)));
   return { configuredAccess: true, createdBucket, origin };
 }
 
-const isDirectExecution = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+const entry = process.argv[1] && resolve(process.argv[1]);
+const scriptPath = fileURLToPath(import.meta.url);
+const isDirectExecution = process.platform === 'win32' ? entry?.toLowerCase() === scriptPath.toLowerCase() : entry === scriptPath;
 if (isDirectExecution) {
-  deployCloudflare().then(result => {
+  access(new URL('../dist/index.html', import.meta.url)).catch(() => {
+    throw new Error('Production assets are missing. Run npm run build before deploying.');
+  }).then(() => deployCloudflare()).then(result => {
     if (result.origin) console.log(`Cloudflare Access verified at ${result.origin}`);
   }).catch(error => {
     console.error(error instanceof Error ? error.message : 'Cloudflare deployment failed');

@@ -1,10 +1,14 @@
 import { spawn } from 'node:child_process';
+import { access } from 'node:fs/promises';
 import { fileURLToPath, URL } from 'node:url';
 import { createServer, preview } from 'vite';
 
 const cliArguments = process.argv.slice(2);
 const production = cliArguments.includes('--production');
 const testArguments = cliArguments.filter(argument => argument !== '--production');
+if (production) await access(new URL('../dist/index.html', import.meta.url)).catch(() => {
+  throw new Error('Production assets are missing. Run npm run build first.');
+});
 const server = production
   ? await preview({ preview: { host: '127.0.0.1', port: 0 } })
   : await createServer({
@@ -16,7 +20,7 @@ const server = production
   });
 
 try {
-  if (!production) await server.listen();
+  if ('listen' in server) await server.listen();
   const baseURL = server.resolvedUrls?.local[0];
   if (!baseURL) throw new Error('Vite did not expose a local test URL');
 
@@ -27,12 +31,19 @@ try {
     stdio: 'inherit',
   });
 
-  const exitCode = await new Promise((resolve, reject) => {
-    child.once('error', reject);
-    child.once('exit', code => resolve(code ?? 1));
-  });
-  process.exitCode = exitCode;
+  const interrupt = () => child.kill('SIGINT');
+  const terminate = () => child.kill('SIGTERM');
+  process.once('SIGINT', interrupt);
+  process.once('SIGTERM', terminate);
+  try {
+    process.exitCode = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('exit', (code, signal) => resolve(code ?? (signal === 'SIGINT' ? 130 : 1)));
+    });
+  } finally {
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', terminate);
+  }
 } finally {
-  if (production) await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));
-  else await server.close();
+  await server.close();
 }

@@ -1,13 +1,9 @@
 import { pureProfile } from './workspace-metadata';
 import type { ProfileDefinition, WorkspaceSnapshot } from '../../shared';
-import { buildProfile, type BuildResourceLoader } from './builder';
+import { buildProfile, ProfileBuildValidationError, type BuildResourceLoader } from './builder';
 
-function localAsset(snapshot: WorkspaceSnapshot, path: string): unknown {
-  for (const assets of [snapshot.assets.nodes, snapshot.assets.templates]) {
-    const asset = Object.values(assets).find(candidate => candidate.path === path);
-    if (asset) return structuredClone(asset.content);
-  }
-  return null;
+function localAsset(assets: WorkspaceSnapshot['assets']['nodes'], path: string): unknown {
+  return Object.values(assets).find(asset => asset.path === path)?.content ?? null;
 }
 
 export async function buildProfileFromWorkspace(
@@ -16,10 +12,10 @@ export async function buildProfileFromWorkspace(
 ): Promise<string> {
   const resources: BuildResourceLoader = {
     loadTemplate: async source => {
-      if (/^https?:\/\//i.test(source)) throw new Error('External templates are not supported');
-      return localAsset(snapshot, source);
+      if (/^https?:\/\//i.test(source)) throw new ProfileBuildValidationError('External templates are not supported');
+      return localAsset(snapshot.assets.templates, source);
     },
-    loadRepoJson: async path => localAsset(snapshot, path),
+    loadRepoJson: async path => localAsset(snapshot.assets.nodes, path),
   };
   return buildProfile(pureProfile(profile), resources);
 }

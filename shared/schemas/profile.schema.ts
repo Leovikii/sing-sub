@@ -42,14 +42,15 @@ export const stateDataSchema = z.object({
 }).strict().superRefine(({ profiles }, context) => {
   const names = new Set<string>();
   for (const [index, profile] of profiles.entries()) {
-    if (names.has(profile.name)) {
+    const key = profile.name.toLowerCase();
+    if (names.has(key)) {
       context.addIssue({
         code: 'custom',
         path: ['profiles', index, 'name'],
         message: `Duplicate profile name: ${profile.name}`,
       });
     }
-    names.add(profile.name);
+    names.add(key);
   }
 });
 

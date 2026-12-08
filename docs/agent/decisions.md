@@ -28,6 +28,28 @@ Worker 优先校验 Access 注入的 JWT 请求头。请求头缺失时，可以
 
 新建 Zero Trust 组织时，安装器使用 Sing Sub 品牌名称、公开 Logo 和后台暗色主题配色设置组织的 Access 登录页。复用组织时保留现有的共用登录页。登录表单沿用 Cloudflare 原生组件。
 
+2026-12-07 用户确认 A3-01。Workers Builds 同时配置 `SING_SUB_ADMIN_EMAIL` 和 `SING_SUB_ACCESS_API_TOKEN` 时，每次部署幂等对账，Access Token 继续与 Wrangler 和 Worker 运行时隔离。应用会话默认 `24h`，组织全局默认 `168h`，分别通过 `SING_SUB_ACCESS_SESSION_DURATION` 和 `SING_SUB_ACCESS_GLOBAL_SESSION_DURATION` 配置，最高 `720h`。已有组织的时长只升不降，保留其余设置。应用使用 `SameSite=Lax`、`HttpOnly`，已有绑定 Cookie 设置保持原值。新建内联管理员策略继承应用时长，冲突策略由管理员处理。保留已有管理员及唯一的 `/sub/*/*.json` 公网例外，Passkey 提供方自动唤起。
+
+Worker 对 `nbf` 容忍 60 秒，严格执行 `exp`，限制未知 `kid` 触发的 JWKS 刷新。公钥不可用时返回 `503`。请求头优先，Cookie 回退最多验证四个候选。浏览器会话失效时，无草稿的页面限频自动顶层续期。有草稿时保留编辑状态并引导在新标签页重新登录。
+
+## [ADR-076] 静态入口、订阅鉴权与 PAT 存储
+
+2026-12-07 · 静态入口通过 Cloudflare Static Assets 的 `_headers` 下发安全头，API 和页面的 CSP 连接范围限同源。订阅在读取快照及产物缓存前校验 Token。新写入的 `head.json` 对象通过 R2 自定义元数据同步记录 `tokenVersion`，沿用同一次 CAS，JSON 正文和 revision hash 保持原格式。已有 head 缺少该元数据时读取其当前 revision 验证，正常写入后自动退出回退路径。有元数据时，读取快照后检查两处版本一致。
+
+R2 私有凭据的 `github.pat` 写为带版本的 AES-GCM 密文。用现有 `SUBSCRIPTION_SIGNING_SECRET` 作 HKDF 输入，通过固定用途和工作区隔离派生密钥。每次写入使用新 IV，并将工作区及仓库坐标作为附加认证数据。旧明文凭据仍可读取，在下一次凭据正常更新时用原 CAS 写为密文。隔离备份和恢复须保留匹配的 Worker Secret，包含 PAT 密文时更换根密钥前要先处理凭据。
+
+2026-12-08 复审 · 普通同步读取仍在 PAT 解密失败时拒绝访问。重连或断开可丢弃不可解密的旧 GitHub 凭据，并用原 ETag 和其余有效字段进行 CAS 覆写。静态入口 `/` 与 `/index.html` 均须重新验证缓存，哈希资源保持不可变缓存。静态 CSP 的 `img-src` 允许 CodeMirror lint 使用的 `data:` 图像。
+
+## [ADR-077] 同步基线记录实际远端格式
+
+2026-12-07 · 拉取与对齐记录实际导入的远端格式。首次按当前流程明确拉取旧格式后，记录该基线由当前本地投影验证。历史旧格式基线缺少这个标记时，仍需用户明确重建方向。推送写出当前格式后记录 v4 和实际远端提交。
+
+新 revision 和同步摘要按 Unicode 码点比较键与路径，业务 JSON 继续按原有顺序序列化。读取旧 R2 head 和离线升级预检可用既有排序摘要验证，当前 head 下一次写入采用新排序。同步基线记录摘要版本。已有基线用旧摘要校验保留的本地 revision，并在比较远端变化时兼容旧摘要，确保预览差异和覆盖决策可继续使用。
+
+## [ADR-078] R2 定时保留与容量检查
+
+2026-12-07 · 由 Cloudflare Cron 每天运行一次 R2 保留和容量检查，日常写入不承担列表扫描。保留最近 30 个 revision、当前和上一 revision、同步基线，以及 24 小时宽限期内的对象。删除前确认当前 revision 与 head 摘要一致，并在每批最多 1,000 个对象删除前复核 head ETag。定时任务只在发布启用此 Cron 的 Worker 配置后生效。
+
 ## 前端与交付
 
 - **ADR-049/050/051/053/058** GPL-3.0-only，React/Mantine 单入口，CodeMirror 保持编辑态独立懒加载。运行依赖许可、包体积和例行验证见[开发规范](./README.md)。

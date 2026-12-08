@@ -1,4 +1,4 @@
-import { normalizeWorkspace, updateAssetMetadata } from '../../../lib/workspace-metadata';
+import { normalizeWorkspace, profilePath, updateAssetMetadata } from '../../../lib/workspace-metadata';
 import type { EntityEditMetadata } from '../../../../shared';
 import { jsonAssetSchema, type JsonAsset, type WorkspaceSnapshot } from '../../../../shared';
 import { parseManagedAssetPath } from '../../../domain/assets/managed-asset-path';
@@ -19,10 +19,22 @@ export interface SaveAssetCommand extends AssetMutationBase {
   oldPath?: string;
   asset: JsonAsset;
   metadata?: EntityEditMetadata;
+  createOnly?: boolean;
 }
 
 export interface DeleteAssetCommand extends AssetMutationBase {
   path: string;
+}
+
+function updateProfileReferences(snapshot: WorkspaceSnapshot, kind: 'nodes' | 'templates', from: string, to: string, now: string) {
+  const field = kind === 'nodes' ? 'nodesPath' : 'templateUrl';
+  for (const profile of snapshot.profiles) {
+    if (profile[field] !== from) continue;
+    profile[field] = to;
+    profile.updated_at = Date.parse(now);
+    const metadata = snapshot.metadata?.entities[profilePath(profile.name)];
+    if (metadata) metadata.updatedAt = now;
+  }
 }
 
 export function saveAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: SaveAssetCommand) {
@@ -36,11 +48,19 @@ export function saveAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: Sav
     update: sourceSnapshot => {
       const snapshot = normalizeWorkspace(sourceSnapshot);
       const collection = snapshot.assets[target.kind];
-      const isRename = command.oldPath && command.oldPath !== command.path;
-      if (isRename && !snapshot.assets[source.kind][source.entityId]) throw new AssetNotFoundError(command.oldPath!);
-      if (isRename && collection[target.entityId]) throw new AssetAlreadyExistsError(command.path);
-      const prepared = updateAssetMetadata(snapshot, command.path, command.oldPath, asset, command.metadata, command.createdAt);
-      if (isRename) delete snapshot.assets[source.kind][source.entityId];
+      const oldPath = command.oldPath ?? command.path;
+      const isRename = oldPath !== command.path;
+      if (isRename && !Object.hasOwn(collection, source.entityId)) throw new AssetNotFoundError(oldPath);
+      const targetKey = target.entityId.toLowerCase();
+      const conflicts = Object.keys(collection).some(id => id.toLowerCase() === targetKey &&
+        (isRename ? id !== source.entityId : command.createOnly || id !== target.entityId));
+      if (conflicts) throw new AssetAlreadyExistsError(command.path);
+      const previous = Object.hasOwn(collection, source.entityId) ? collection[source.entityId] : undefined;
+      const prepared = updateAssetMetadata(snapshot, asset, previous, command.metadata, command.createdAt);
+      if (isRename) {
+        delete collection[source.entityId];
+        updateProfileReferences(snapshot, target.kind, oldPath, command.path, command.createdAt);
+      }
       collection[target.entityId] = prepared;
       return {
         ...snapshot,
@@ -61,9 +81,10 @@ export function deleteAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: D
     expectedRevision: command.expectedRevision,
     update: sourceSnapshot => {
       const snapshot = normalizeWorkspace(sourceSnapshot);
-      if (!snapshot.assets[target.kind][target.entityId]) throw new AssetNotFoundError(command.path);
+      if (!Object.hasOwn(snapshot.assets[target.kind], target.entityId)) throw new AssetNotFoundError(command.path);
       delete snapshot.assets[target.kind][target.entityId];
       delete snapshot.metadata!.entities[command.path];
+      updateProfileReferences(snapshot, target.kind, command.path, '', command.createdAt);
       return {
         ...snapshot,
         revisionId: command.revisionId,

@@ -14,19 +14,27 @@ export class ApiClientError extends Error {
   readonly status: number;
   readonly code: ApiErrorCode;
   readonly requestId?: string;
+  readonly details?: ApiFailure['error']['details'];
 
   constructor(
     message: string,
     status: number,
     code: ApiErrorCode,
     requestId?: string,
+    details?: ApiFailure['error']['details'],
   ) {
     super(message);
     this.name = 'ApiClientError';
     this.status = status;
     this.code = code;
     this.requestId = requestId;
+    this.details = details;
   }
+}
+
+export function isSessionInterruption(error: unknown): boolean {
+  return ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') ||
+    (error instanceof ApiClientError && error.code === 'NOT_AUTHENTICATED');
 }
 
 function isFailure(value: unknown): value is ApiFailure {
@@ -58,22 +66,26 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
     headers: { 'Content-Type': 'application/json', ...options.headers },
   });
   assertCurrentSession();
-  if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400 && response.headers.has('Location'))) {
+  const contentType = response.headers.get('Content-Type')?.toLowerCase();
+  const unauthorized = response.status === 401 || response.type === 'opaqueredirect' ||
+    (response.status === 403 && contentType?.includes('text/html')) ||
+    (response.status >= 300 && response.status < 400 && response.headers.has('Location'));
+  if (unauthorized) {
+    const failure: unknown = contentType?.includes('json') ? await response.json().catch(() => null) : null;
+    assertCurrentSession();
     for (const handler of unauthorizedHandlers) handler();
-    throw new ApiClientError('Cloudflare Access required', 401, 'NOT_AUTHENTICATED');
+    throw new ApiClientError('Cloudflare Access required', 401, 'NOT_AUTHENTICATED',
+      isFailure(failure) ? failure.error.requestId : undefined);
   }
   const payload = await response.json().catch(() => null) as unknown;
   assertCurrentSession();
 
   if (!response.ok) {
-    if (response.status === 401 || (response.status === 403 && response.headers.get('Content-Type')?.includes('text/html'))) {
-      for (const handler of unauthorizedHandlers) handler();
-    }
     if (isFailure(payload)) {
       const message = typeof payload.error.details?.message === 'string'
         ? payload.error.details.message
         : payload.error.code;
-      throw new ApiClientError(message, response.status, payload.error.code, payload.error.requestId);
+      throw new ApiClientError(message, response.status, payload.error.code, payload.error.requestId, payload.error.details);
     }
     throw new ApiClientError(response.statusText || 'Request failed', response.status, 'INTERNAL_ERROR');
   }

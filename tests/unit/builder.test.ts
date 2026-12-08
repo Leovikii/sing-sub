@@ -12,6 +12,36 @@ const profile: Profile = {
 };
 
 describe('profile builder', () => {
+  it('keeps anchors and insertion cursors ordered and drops invalid node entries', async () => {
+    const config = JSON.parse(await buildProfile({
+      ...profile,
+      rules: [{ group: 'proxy', filters: [] }],
+      inboundRules: [
+        { tag: 'later', filters: [{ action: 'include', keyword: 'first-later' }] },
+        { tag: 'earlier', filters: [{ action: 'include', keyword: 'insert-before' }] },
+        { tag: 'later', filters: [{ action: 'include', keyword: 'second-later' }] },
+      ],
+    }, {
+      loadTemplate: async () => ({
+        inbounds: [null, { tag: 'earlier' }, { tag: 'later' }, 7],
+        outbounds: [false, { tag: 'proxy', outbounds: [] }],
+      }),
+      loadRepoJson: async () => ({
+        inbounds: [null, { tag: 'first-later' }, { tag: 'insert-before' }, { tag: 'second-later' }],
+        outbounds: [null, {}, { tag: '' }, { tag: 'valid' }],
+      }),
+    }));
+    expect(config.inbounds.map((entry: { tag: string }) => entry.tag)).toEqual([
+      'earlier', 'insert-before', 'later', 'first-later', 'second-later',
+    ]);
+    expect(config.outbounds).toEqual([{ tag: 'proxy', outbounds: ['valid'] }, { tag: 'valid' }]);
+  });
+
+  it('rejects missing templates', async () => {
+    await expect(buildProfile(profile, { loadTemplate: async () => null, loadRepoJson: async () => null }))
+      .rejects.toThrow('Template not found');
+  });
+
   it('preserves template key order and selected node source order', async () => {
     const orderedProfile: Profile = {
       ...profile,

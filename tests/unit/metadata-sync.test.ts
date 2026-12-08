@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { exportSyncBusinessFiles, SYNC_METADATA_PATH } from '../../worker/application/sync/export-workspace';
+import { exportSyncBusinessFiles } from '../../worker/application/sync/export-workspace';
+import { SYNC_METADATA_PATH, type SyncFile } from '../../worker/domain/sync/sync-path';
 import { importSyncTree } from '../../worker/application/sync/import-sync-tree';
 import { parseStrictJson } from '../../worker/lib/strict-json';
 import { normalizeWorkspace, persistWorkspace, projectWorkspace } from '../../worker/lib/workspace-metadata';
 import { legacySnapshot } from '../fakes/metadata-fixture';
 import { InMemoryWorkspaceStore } from '../fakes/in-memory-workspace-store';
 import { getWorkspaceSyncStatus, pullWorkspaceFromGithub, pushWorkspaceToGithub } from '../../worker/application/sync/sync-workspace';
-import type { SyncFile, SyncGateway } from '../../worker/application/ports/sync-gateway';
+import type { SyncGateway } from '../../worker/application/ports/sync-gateway';
 
 async function exported() { return exportSyncBusinessFiles(normalizeWorkspace(legacySnapshot())); }
 function editMetadata(files: SyncFile[], edit: (document: { entities: Record<string, Record<string, unknown>> }) => void) {
@@ -14,6 +15,19 @@ function editMetadata(files: SyncFile[], edit: (document: { entities: Record<str
   const document = JSON.parse(file.content); edit(document); file.content = JSON.stringify(document);
 }
 describe('metadata sync format', () => {
+  it('reports invalid files together and rejects unsupported manifest versions', async () => {
+    const files = [
+      { path: 'sing-sub/nodes/a.json', content: '[', contentHash: '' },
+      { path: 'sing-sub/templates/b.json', content: 'false', contentHash: '' },
+    ];
+    await expect(importSyncTree(files)).rejects.toMatchObject({ issues: [
+      { path: files[0].path, reason: 'INVALID_JSON' },
+      { path: files[1].path, reason: 'INVALID_SCHEMA' },
+    ] });
+    await expect(importSyncTree([], { manifestContent: '{"schemaVersion":9}' })).rejects.toMatchObject({
+      path: 'sing-sub/manifest.json', code: 'INVALID_SCHEMA',
+    });
+  });
   it('preserves valid remote times and never borrows a local time for a different note', async () => {
     for (const remoteTime of ['2026-10-16T01:00:00.000Z', undefined]) {
       const source = normalizeWorkspace(legacySnapshot());

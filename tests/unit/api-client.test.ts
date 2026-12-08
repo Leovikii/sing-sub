@@ -64,4 +64,28 @@ describe('typed API client', () => {
       unsubscribe();
     }
   });
+
+  it.each([401, 403])('recognizes an HTML %s Access response', async (status) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html></html>', {
+      status, headers: { 'Content-Type': 'Text/HTML' },
+    })));
+    await expect(apiRequest('/api/bootstrap')).rejects.toMatchObject({ status: 401, code: 'NOT_AUTHENTICATED' });
+  });
+
+  it('recognizes an opaque redirect but leaves a keys outage in the ordinary error path', async () => {
+    const handler = vi.fn();
+    const unsubscribe = onApiUnauthorized(handler);
+    const opaque = new Response();
+    Object.defineProperty(opaque, 'type', { value: 'opaqueredirect' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(opaque).mockResolvedValueOnce(
+      Response.json({ error: { code: 'SERVICE_UNAVAILABLE' } }, { status: 503 }),
+    ));
+    try {
+      await expect(apiRequest('/api/bootstrap')).rejects.toMatchObject({ status: 401, code: 'NOT_AUTHENTICATED' });
+      await expect(apiRequest('/api/bootstrap')).rejects.toMatchObject({ status: 503, code: 'SERVICE_UNAVAILABLE' });
+      expect(handler).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+  });
 });

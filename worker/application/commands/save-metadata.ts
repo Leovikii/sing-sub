@@ -20,8 +20,11 @@ export function saveMetadata(store: WorkspaceStore<WorkspaceSnapshot>, command: 
       } else {
         const asset = Object.values(snapshot.assets.templates).find(item => item.path === command.path);
         if (!asset || !entities[command.path] || new Set(command.outboundOrder).size !== command.outboundOrder.length) throw new RangeError('Invalid template display order');
-        const content = asset.content as { outbounds?: Array<{ tag?: string; type?: string }> };
-        const tags = (content.outbounds ?? []).filter(item => ['selector', 'urltest'].includes(item.type ?? '')).map(item => item.tag).filter((tag): tag is string => Boolean(tag));
+        const content = asset.content as { outbounds?: unknown };
+        if (!Array.isArray(content.outbounds) || content.outbounds.some(item => !item || typeof item !== 'object' || Array.isArray(item))) {
+          throw new RangeError('Invalid template outbounds');
+        }
+        const tags = content.outbounds.filter(item => ['selector', 'urltest'].includes(item.type)).map(item => item.tag);
         if (command.outboundOrder.some(tag => !tags.includes(tag))) throw new RangeError('Unknown outbound tag');
         entities[command.path].display = { outboundOrder: command.outboundOrder };
       }

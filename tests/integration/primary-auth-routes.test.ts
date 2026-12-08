@@ -98,13 +98,53 @@ describe('primary workspace auth routes', () => {
     const [first, second] = await Promise.all(responses.map(data));
     expect(first).toEqual(second);
     expect(first).toMatchObject({ settings: { subToken: expect.stringMatching(/^s2\./) }, state: { profiles: [] } });
-    expect(await new R2PrivateMetadataStore(bucket).read('primary')).toBeNull();
+    expect(await new R2PrivateMetadataStore(bucket, env.SUBSCRIPTION_SIGNING_SECRET).read('primary')).toBeNull();
   });
 
   it('does not expose the removed login and logout endpoints', async () => {
     for (const path of ['/api/login', '/api/logout']) {
       expect((await worker.fetch(new Request('https://example.com' + path, { method: 'POST' }), environment(new InMemoryR2Bucket()))).status).toBe(404);
     }
+  });
+
+  it('rejects inherited asset names until created and clears explicit metadata', async () => {
+    const bucket = new InMemoryR2Bucket();
+    const store = new R2WorkspaceStore(bucket);
+    await store.create({ workspaceId: 'primary', snapshot: snapshot() });
+    const env = environment(bucket);
+    const headers = { 'Cf-Access-Jwt-Assertion': await accessAssertion() };
+    const path = 'sing-sub/nodes/constructor.json';
+    const endpoint = 'https://example.com/api/file';
+    expect((await worker.fetch(new Request(`${endpoint}?path=${path}`, { headers }), env)).status).toBe(404);
+
+    const put = (payload: Record<string, unknown>) => worker.fetch(new Request(endpoint, {
+      method: 'PUT', headers,
+      body: JSON.stringify({ path, content: '{"outbounds":[{"tag":"node"}]}', ...payload }),
+    }), env);
+    const created = await put({ expectedRevision: 'revision-1', sha: null, metadata: {
+      note: 'note', editor: { annotations: [{ direction: 'outbound', tag: 'node', note: 'annotation' }] },
+    } });
+    expect(created.status).toBe(200);
+    const { revision } = await data(created) as { revision: string };
+    expect((await put({ expectedRevision: revision, sha: null })).status).toBe(409);
+    expect((await put({ expectedRevision: revision, sha: null, path: 'sing-sub/nodes/Constructor.json' })).status).toBe(409);
+    expect((await put({ expectedRevision: revision, sha: revision, metadata: {} })).status).toBe(200);
+    const read = await store.read('primary');
+    expect(read.snapshot.metadata?.entities[path]).not.toHaveProperty('note');
+    expect(read.snapshot.metadata?.entities[path]).not.toHaveProperty('editor');
+  });
+
+  it('returns the current settings without publishing a no-op revision', async () => {
+    const bucket = new InMemoryR2Bucket();
+    await new R2WorkspaceStore(bucket).create({ workspaceId: 'primary', snapshot: snapshot() });
+    const put = vi.spyOn(bucket, 'put');
+    const response = await worker.fetch(new Request('https://example.com/api/settings', {
+      method: 'PUT', headers: { 'Cf-Access-Jwt-Assertion': await accessAssertion() },
+      body: JSON.stringify({ expectedRevision: 'revision-1', rotateSubscriptionToken: false }),
+    }), environment(bucket));
+    expect(response.status).toBe(200);
+    expect(await data(response)).toMatchObject({ revision: 'revision-1' });
+    expect(put).not.toHaveBeenCalled();
   });
 
   it('rejects cross-origin writes even with a valid Access assertion', async () => {
@@ -277,17 +317,28 @@ describe('primary workspace auth routes', () => {
     const existingToken = 's2.S9eoNkl-jvvmRRPBGW0y3w';
     expect(settings.subToken).toBe(existingToken);
     const subscriptionUrl = `https://example.com/sub/${existingToken}/default.json`;
+    const read = vi.spyOn(bucket, 'get');
 
     const legacyTokenResponse = await worker.fetch(new Request(
       'https://example.com/sub/v1.legacy.payload/default.json',
       { headers: { 'User-Agent': 'sing-box/1.12' } },
     ), env);
     expect(legacyTokenResponse.status).toBe(404);
+    const overlong = await worker.fetch(new Request(
+      `https://example.com/sub/${existingToken}/${'a'.repeat(129)}.json`,
+      { headers: { 'User-Agent': 'sing-box/1.12' } },
+    ), env);
+    expect(overlong.status).toBe(400);
+    expect(read).not.toHaveBeenCalled();
+    const headKey = 'workspaces/primary/head.json';
+    bucket.forcePut(headKey, await (await bucket.get(headKey))!.text());
 
     const first = await worker.fetch(new Request(subscriptionUrl, {
       headers: { 'User-Agent': 'sing-box/1.12' },
     }), env);
     expect(first.status).toBe(200);
+    expect(first.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(first.headers.get('Profile-Update-Interval')).toBe('1');
     expect(await first.text()).toContain('"level": "info"');
     const normalizedSubscription = await worker.fetch(new Request(subscriptionUrl, {
       headers: { 'User-Agent': 'sing-box/1.12' },
@@ -350,10 +401,12 @@ describe('primary workspace auth routes', () => {
       }),
     }), env);
     expect(rotated.status).toBe(200);
+    read.mockClear();
     const invalidated = await worker.fetch(new Request(subscriptionUrl, {
       headers: { 'User-Agent': 'sing-box/1.12' },
     }), env);
     expect(invalidated.status).toBe(404);
+    expect(read.mock.calls).toEqual([['workspaces/primary/head.json']]);
   });
 
   it.each([
