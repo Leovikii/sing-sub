@@ -10,6 +10,7 @@ const settings = {
 interface ReactApiMock {
   authenticated: boolean;
   connected: boolean;
+  syncStatusGate?: Promise<void>;
   logoutRequests: Request[];
   settingsRequests: Request[];
   connectionRequests: Request[];
@@ -91,7 +92,8 @@ async function mockReactApi(page: Page): Promise<ReactApiMock> {
     }
     if (pathname === '/api/settings' && request.method() === 'PUT') {
       state.settingsRequests.push(request);
-      await respond({ ...settings, subToken: 'rotated-token', revision: 'revision-2' });
+      state.revision += 1;
+      await respond({ ...settings, subToken: 'rotated-token', revision: `revision-${state.revision}` });
       return;
     }
 
@@ -116,13 +118,14 @@ async function mockReactApi(page: Page): Promise<ReactApiMock> {
     }
 
     if (pathname === '/api/github-sync' && request.method() === 'GET') {
+      await state.syncStatusGate;
       await respond({
         connected: state.connected,
         repository: state.connected ? 'example/private-config' : undefined,
         defaultBranch: state.connected ? 'main' : undefined,
         status: state.connected ? state.syncStatus : 'never',
         local: {
-          revision: 'revision-1',
+          revision: `revision-${state.revision}`,
           contentHash: 'local-hash',
           changedFromBase: false,
           changes: { added: [], modified: [], deleted: [] },
@@ -265,7 +268,7 @@ test('React entry bootstraps after Cloudflare Access', async ({ page }) => {
   expect(brandIconBox!.height).toBe(36);
   await page.goto('/#/settings/about');
   await expect(page).toHaveURL(/\/settings\/general$/);
-  await expect(page.getByRole('main').getByText('v3.2.0-alpha.2', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText('v3.2.0-alpha.3', { exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Leovikii/sing-sub');
 });
 
@@ -354,8 +357,10 @@ test('React resource tabs support keyboard, history, and responsive layouts', as
   await expect(page.getByRole('heading', { name: '资源', exact: true })).toBeVisible();
 
   const routeSurface = page.getByTestId('route-transition');
-  await expect(routeSurface).toHaveCSS('transition-property', 'opacity');
-  await expect(routeSurface).toHaveCSS('transition-duration', '0.12s');
+  await expect(routeSurface).toHaveCSS('animation-duration', '0.12s');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(routeSurface).toHaveCSS('animation-name', 'none');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 
   const tabs = page.getByRole('tablist', { name: '资源' });
   const nodes = tabs.getByRole('tab', { name: '节点' });
@@ -513,6 +518,7 @@ test('React settings tabs match section layouts and retain keyboard focus', asyn
 
 test('React settings rotate tokens and connect repository with validated Mantine forms', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   const state = await mockReactApi(page);
   await openApplication(page);
 
@@ -521,7 +527,12 @@ test('React settings rotate tokens and connect repository with validated Mantine
   await connections.click();
   await expect(page).toHaveURL(/\/settings\/connections$/);
   await expect(connections).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByRole('textbox', { name: '订阅 Token', exact: true })).toHaveValue('subscription-token');
+  const token = page.getByLabel('订阅 Token', { exact: true });
+  await expect(token).toHaveAttribute('type', 'password');
+  await expect(token).toHaveValue('subscription-token');
+  await page.getByRole('button', { name: '复制', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('subscription-token');
+  await expect(page.getByRole('button', { name: '显示或隐藏订阅 Token' })).toBeVisible();
 
   await page.getByRole('button', { name: '重新生成', exact: true }).click();
   const rotateDialog = page.getByRole('dialog');
@@ -531,7 +542,7 @@ test('React settings rotate tokens and connect repository with validated Mantine
     expectedRevision: 'revision-1',
     rotateSubscriptionToken: true,
   });
-  await expect(page.getByRole('textbox', { name: '订阅 Token', exact: true })).toHaveValue('rotated-token');
+  await expect(token).toHaveValue('rotated-token');
 
   await page.getByRole('textbox', { name: '仓库', exact: true }).fill('example/private-config');
   await page.getByRole('textbox', { name: 'Fine-grained PAT', exact: true }).fill('github-pat');
@@ -546,6 +557,31 @@ test('React settings rotate tokens and connect repository with validated Mantine
   await expect(page.getByText('example/private-config', { exact: true })).toBeVisible();
 
   await expect(page.getByRole('switch', { name: 'SRS 编译', exact: true })).toHaveCount(0);
+});
+
+test('React connection settings refresh an existing GitHub connection after subscription token rotation', async ({ page }) => {
+  const state = await mockReactApi(page);
+  state.connected = true;
+  await page.goto('/#/settings/connections');
+  const repository = page.getByText('example/private-config', { exact: true });
+  await expect(repository).toBeVisible();
+
+  const refresh = Promise.withResolvers<void>();
+  state.syncStatusGate = refresh.promise;
+  try {
+    await page.getByRole('button', { name: '重新生成', exact: true }).click();
+    const settings = page.getByRole('dialog');
+    const requested = page.waitForRequest(request => new URL(request.url()).pathname === '/api/github-sync');
+    await settings.getByRole('button', { name: '确认', exact: true }).click();
+    await expect(page.getByLabel('订阅 Token', { exact: true })).toHaveValue('rotated-token');
+    await requested;
+    await expect(page.getByText('未连接', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: '仓库', exact: true })).toHaveCount(0);
+  } finally {
+    refresh.resolve();
+  }
+  await expect(repository).toBeVisible();
+  expect(state.connectionRequests).toHaveLength(0);
 });
 
 test('React resources edit validated JSON with lazy CodeMirror search and replace', async ({ page }) => {
@@ -603,10 +639,14 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   await expect(saveButton).toBeDisabled();
   await replaceEditorContent('{"inbounds":[],"outbounds":[],"label":"edge-label edge-label"}');
   await nameEditor.fill('edge-nodes');
+  await expect.poll(() => jsonEditor.evaluate(element => (element as HTMLElement).innerText))
+    .toBe('{"inbounds":[],"outbounds":[],"label":"edge-label edge-label"}');
+  const format = dialog.getByRole('button', { name: '格式化 JSON', exact: true });
+  await format.click();
   await expect.poll(() => jsonEditor.evaluate((element) => (element as HTMLElement).innerText)).toBe(
     '{\n  "inbounds": [],\n  "outbounds": [],\n  "label": "edge-label edge-label"\n}',
   );
-  await expect(dialog.getByRole('button', { name: '格式化 JSON', exact: true })).toBeVisible();
+  await expect(format).toBeVisible();
   await jsonEditor.press('Control+f');
   const findInput = page.getByRole('textbox', { name: '查找', exact: true });
   await expect(findInput).toBeVisible();
@@ -756,6 +796,56 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   await page.getByRole('menuitem', { name: '删除文件', exact: true }).click();
   await expect(dialog.getByText('确定删除 edge-nodes 吗？引用该文件的配置可能会被更新。', { exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: '取消', exact: true }).click();
+});
+
+test('React Access renewal reloads once when the session has no draft', async ({ page }) => {
+  const state = await mockReactApi(page);
+  state.authenticated = false;
+  let bootstraps = 0;
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/bootstrap') bootstraps += 1;
+  });
+  await page.goto('/#/profiles');
+  await expect.poll(() => bootstraps).toBe(2);
+  const signIn = page.getByRole('button', { name: '重新登录', exact: true });
+  await expect(signIn).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('登录已失效');
+  state.authenticated = true;
+  await signIn.click();
+  await expect(page.getByRole('heading', { name: '配置', exact: true })).toBeVisible();
+  expect(bootstraps).toBe(3);
+});
+
+test('React Access renewal preserves a profile draft and lets it save after sign-in', async ({ page }) => {
+  const state = await mockReactApi(page);
+  await openApplication(page);
+  await page.getByRole('button', { name: '新建配置', exact: true }).first().click();
+  const name = page.getByRole('textbox', { name: '名称', exact: true });
+  const note = page.getByRole('textbox', { name: '备注', exact: true });
+  const save = page.getByRole('button', { name: '保存', exact: true });
+  await name.fill('session-draft');
+  await note.fill('Kept after sign-in');
+  state.authenticated = false;
+  await save.click();
+
+  const renewal = page.getByRole('dialog', { name: '登录已失效，请重新登录。' });
+  await expect(renewal).toBeVisible();
+  await expect(renewal.getByRole('link', { name: '在新标签页登录' })).toHaveAttribute('target', '_blank');
+  expect(await page.evaluate(() => sessionStorage.getItem('sing-sub.access-renewed-at'))).toBeNull();
+  await renewal.getByRole('button', { name: '继续编辑' }).click();
+  await expect(renewal).toBeVisible();
+  await expect(renewal.getByRole('alert')).toContainText('会话仍未登录');
+  await expect(renewal.getByRole('button', { name: '继续编辑' })).toBeEnabled();
+  expect(state.stateRequests).toHaveLength(0);
+
+  state.authenticated = true;
+  await renewal.getByRole('button', { name: '继续编辑' }).click();
+  await expect(renewal).toBeHidden();
+  await expect(name).toHaveValue('session-draft');
+  await expect(note).toHaveValue('Kept after sign-in');
+  await save.click();
+  await expect(page.getByRole('article', { name: 'session-draft' })).toBeVisible();
+  expect(state.stateRequests).toHaveLength(1);
 });
 
 test('React profiles create, preview, copy, duplicate, and delete through Mantine dialogs', async ({ page }) => {
@@ -1131,6 +1221,27 @@ test('React shared card sorting saves workspace metadata, cancels, guards naviga
   }
 });
 
+test('React sorts and persists a list of 500 resource cards', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-chromium');
+  test.setTimeout(60_000);
+  const state = await mockReactApi(page);
+  state.assets = Array.from({ length: 500 }, (_, index) => ({
+    path: `sing-sub/nodes/node-${index}.json`, note: '', updatedAt: new Date().toISOString(),
+  }));
+  await page.goto('/#/resources/nodes');
+  await expect(page.getByRole('article')).toHaveCount(500, { timeout: 25_000 });
+  const start = performance.now();
+  await page.getByRole('button', { name: '排序', exact: true }).click();
+  const first = page.getByRole('article', { name: 'node-0', exact: true });
+  await first.getByRole('button', { name: /下移/ }).click();
+  await page.getByRole('button', { name: '保存顺序', exact: true }).click();
+  await expect.poll(() => state.metadataRequests.length).toBe(1);
+  const { paths } = state.metadataRequests[0].postDataJSON();
+  expect(paths.slice(0, 3)).toEqual(['sing-sub/nodes/node-1.json', 'sing-sub/nodes/node-0.json', 'sing-sub/nodes/node-2.json']);
+  expect(paths).toHaveLength(500);
+  testInfo.annotations.push({ type: 'sort-duration', description: `${Math.round(performance.now() - start)} ms` });
+});
+
 test('React navigation collapses on desktop and uses a bounded mobile Drawer', async ({ page }) => {
   await mockReactApi(page); await openApplication(page);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -1238,9 +1349,9 @@ test('React profile order keeps revisions, retains failed drafts, and resolves c
 test('React profile save waits for the selected template and preserves rules', async ({ page }) => {
   const state = await mockReactApi(page);
   const template = 'sing-sub/templates/groups.json';
-  const rules = [{ group: 'proxy', filters: [{ action: 'include', keyword: 'edge' }] }];
+  const rules = [{ group: 'proxy', filters: [{ action: 'include', keyword: 'edge' }, { action: 'exclude', keyword: 'broken' }] }];
   state.templates = [{ path: template, note: '' }];
-  state.contents[template] = JSON.stringify({ outbounds: [{ type: 'selector', tag: 'proxy' }] });
+  state.contents[template] = JSON.stringify({ outbounds: [{ type: 'urltest', tag: 'proxy' }] });
   state.profiles = [{ name: 'alpha', order: 0, note: '', templateUrl: template, nodesPath: '', rules, inboundRules: [] }];
   const releaseTemplate = Promise.withResolvers<void>();
   await page.route('**/api/template?*', async route => {
@@ -1254,6 +1365,7 @@ test('React profile save waits for the selected template and preserves rules', a
   expect(state.stateRequests).toHaveLength(0);
   releaseTemplate.resolve();
   await expect(save).toBeEnabled();
+  await expect(page.getByRole('article', { name: 'proxy' })).toBeVisible();
   await save.click();
   await expect.poll(() => state.stateRequests.length).toBe(1);
   expect(state.stateRequests[0].postDataJSON().state.profiles[0].rules).toEqual(rules);

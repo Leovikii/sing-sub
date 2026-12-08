@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { prepareUpgrade } from '../../worker/compat/v3.2.0/prepare-upgrade';
-import { canonicalJson, sha256Hex } from '../../worker/domain/revisions/canonical-json';
+import { canonicalJson, compareLegacyKeys, sha256Hex } from '../../worker/domain/revisions/canonical-json';
 import { r2ObjectKeys } from '../../worker/infrastructure/r2/r2-object-keys';
 import { R2WorkspaceStore } from '../../worker/infrastructure/r2/r2-workspace-store';
 import { persistWorkspace } from '../../worker/lib/workspace-metadata';
@@ -26,6 +31,47 @@ async function fixture() {
 }
 
 describe('3.2 rule set retirement', () => {
+  it('runs the offline CLI against an old hash and writes reviewable, reproducible candidates', async () => {
+    const { input } = await fixture();
+    input.current.assets.templates.base.content = { Z: 1, a: 2, ...input.current.assets.templates.base.content as object };
+    input.head.contentHash = await sha256Hex(canonicalJson(input.current, compareLegacyKeys));
+    expect(input.head.contentHash).not.toBe(await sha256Hex(canonicalJson(input.current)));
+    const root = await mkdtemp(join(tmpdir(), 'sing-sub-upgrade-test-'));
+    try {
+      const source = join(root, 'source');
+      await mkdir(source);
+      const backups = { head: input.head, current: input.current, previous: input.previous };
+      await Promise.all(Object.entries(backups).map(([name, value]) =>
+        writeFile(join(source, `${name}.json`), JSON.stringify(value))));
+      const run = (directory: string) => promisify(execFile)(process.execPath, [
+        'scripts/prepare-workspace-upgrade.mjs', source, directory, input.expectedHeadEtag, input.origin,
+      ], { timeout: 12_000, windowsHide: true });
+      const first = join(root, 'first');
+      const second = join(root, 'second');
+      await run(first);
+      await run(second);
+      const report = await readFile(join(first, 'report.json'), 'utf8');
+      expect(report).toContain('\n  "expectedHeadEtag"');
+      expect(report).not.toContain('previous-secret');
+      const expected = await prepareUpgrade(input);
+      for (const name of ['head.json', 'report.json', ...expected.revisions.map(item => `${item.snapshot.revisionId}.json`)]) {
+        expect(await readFile(join(first, name), 'utf8')).toBe(await readFile(join(second, name), 'utf8'));
+      }
+      expect(JSON.parse(await readFile(join(first, 'head.json'), 'utf8'))).toEqual(expected.head);
+      if (process.platform !== 'win32') {
+        expect((await stat(first)).mode & 0o777).toBe(0o700);
+        expect((await stat(join(first, 'report.json'))).mode & 0o777).toBe(0o600);
+      }
+      input.current.assets.templates.base.content = { changed: true };
+      await writeFile(join(source, 'current.json'), JSON.stringify(input.current));
+      await expect(run(join(root, 'rejected'))).rejects.toMatchObject({
+        stderr: expect.stringContaining('The supplied current revision does not match the head chain or hash'),
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 45_000);
+
   it('prepares deterministic candidates, preserves business JSON and reports local references without exposing tokens', async () => {
     const { input, bucket, headKey } = await fixture();
     const plan = await prepareUpgrade(input);

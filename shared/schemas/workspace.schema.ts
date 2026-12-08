@@ -38,6 +38,8 @@ export const syncMetadataSchema = z.object({
   baseRemoteRevision: z.string().optional(),
   baseContentHash: sha256Schema.optional(),
   baseWorkspaceContentHash: sha256Schema.optional(),
+  baseWorkspaceFormatVersion: z.literal(4).optional(),
+  baseHashVersion: z.literal(2).optional(),
   baseFormatVersion: z.union([z.literal(2), z.literal(3), z.literal(4)]).optional(),
   baseRepository: z.string().regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/).optional(),
   updatedAt: z.iso.datetime().optional(),

@@ -1,5 +1,5 @@
 import type { SyncFileChanges, SyncStatus, SyncMetadata } from '../../../shared';
-import type { SyncFile } from '../../application/ports/sync-gateway';
+import type { SyncFile } from './sync-path';
 
 export interface SyncTreeState {
   revision: string;

@@ -10,7 +10,7 @@ export function createPrimaryWorkspaceStore(env: Env) {
 export function createPrimaryWorkspaceServices(env: Env) {
   return {
     workspaceStore: createPrimaryWorkspaceStore(env),
-    privateMetadataStore: new R2PrivateMetadataStore(env.WORKSPACE_BUCKET),
+    privateMetadataStore: new R2PrivateMetadataStore(env.WORKSPACE_BUCKET, env.SUBSCRIPTION_SIGNING_SECRET),
     tokenService: new WebCryptoAuthTokenService(env.SUBSCRIPTION_SIGNING_SECRET),
   };
 }

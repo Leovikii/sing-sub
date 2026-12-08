@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeSyncState, diffSyncFiles } from '../../worker/domain/sync/sync-state';
-import type { SyncFile } from '../../worker/application/ports/sync-gateway';
+import type { SyncFile } from '../../worker/domain/sync/sync-path';
 
 function file(path: string, contentHash: string): SyncFile {
   return { path, content: '{}\n', contentHash };

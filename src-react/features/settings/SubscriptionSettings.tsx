@@ -1,8 +1,11 @@
-import { ActionIcon, Button, CopyButton, Group, Paper, Stack, Text, TextInput, Tooltip } from '@mantine/core';
+import { ActionIcon, Button, Group, Paper, PasswordInput, Stack, Text, Tooltip } from '@mantine/core';
+import { useClipboard } from '@mantine/hooks';
+import { useEffect } from 'react';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { Check, Copy, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { isSessionInterruption } from '../../../src/api/client';
 import { useSessionStore } from '../../stores/session';
 import { useWorkspaceStore } from '../../stores/workspace';
 
@@ -11,9 +14,12 @@ export function SubscriptionSettings() {
   const token = useSessionStore((state) => state.settings?.subToken ?? '');
   const loading = useSessionStore((state) => state.loading);
   const saveSettings = useSessionStore((state) => state.saveSettings);
-  const revision = useWorkspaceStore((state) => state.revision);
+  const clipboard = useClipboard({ timeout: 2000 });
+  useEffect(() => {
+    if (clipboard.error) notifications.show({ color: 'red', message: t('workspace.copyFailed') });
+  }, [clipboard.error, t]);
 
-  const rotate = async () => {
+  const rotate = async (revision: string | null) => {
     if (!revision) {
       notifications.show({ color: 'red', message: t('workspace.revisionMissing') });
       return;
@@ -23,7 +29,8 @@ export function SubscriptionSettings() {
       const workspace = useWorkspaceStore.getState();
       if (workspace.revision === revision) workspace.replace(workspace.state, result.revision);
       notifications.show({ color: 'green', message: t('workspace.settingsSaved') });
-    } catch {
+    } catch (error) {
+      if (isSessionInterruption(error)) return;
       notifications.show({ color: 'red', message: t('workspace.settingsFailed', { message: t('errors.generic') }) });
     }
   };
@@ -34,7 +41,7 @@ export function SubscriptionSettings() {
     labels: { confirm: t('common.confirm'), cancel: t('common.cancel') },
     confirmProps: { color: 'red' },
     centered: true,
-    onConfirm: () => void rotate(),
+    onConfirm: () => void rotate(useWorkspaceStore.getState().revision),
   });
 
   return (
@@ -43,22 +50,14 @@ export function SubscriptionSettings() {
         <Stack gap="xs">
           <Text fw={600}>{t('subscription.token')}</Text>
           <Group align="flex-end" wrap="nowrap">
-            <TextInput value={token} readOnly aria-label={t('subscription.token')} ff="monospace" flex={1} />
-            <CopyButton value={token} timeout={2000}>
-              {({ copied, copy }) => (
-                <Tooltip label={t(copied ? 'common.copied' : 'common.copy')}>
-                  <ActionIcon
-                  size={44}
-                    color={copied ? 'teal' : 'gray'}
-                    variant="light"
-                    aria-label={t(copied ? 'common.copied' : 'common.copy')}
-                    onClick={copy}
-                  >
-                    {copied ? <Check size={18} /> : <Copy size={18} />}
-                  </ActionIcon>
-                </Tooltip>
-              )}
-            </CopyButton>
+            <PasswordInput value={token} readOnly aria-label={t('subscription.token')} ff="monospace" flex={1}
+              visibilityToggleButtonProps={{ 'aria-label': t('subscription.toggleToken'), style: { minWidth: 44, minHeight: 44 } }} />
+            <Tooltip label={t(clipboard.copied ? 'common.copied' : 'common.copy')}>
+              <ActionIcon size={44} color={clipboard.copied ? 'teal' : 'gray'} variant="light"
+                aria-label={t(clipboard.copied ? 'common.copied' : 'common.copy')} onClick={() => clipboard.copy(token)}>
+                {clipboard.copied ? <Check size={18} /> : <Copy size={18} />}
+              </ActionIcon>
+            </Tooltip>
           </Group>
         </Stack>
         <Group justify="space-between" align="center" wrap="wrap">

@@ -4,17 +4,15 @@ import {
   type SyncManifest,
   type WorkspaceSnapshot,
 } from '../../../shared';
-import type { SyncFile } from '../ports/sync-gateway';
 import {
   canonicalJson,
   canonicalPrettyJson,
+  compareCodePoints,
+  type KeyOrder,
   orderedPrettyJson,
   sha256Hex,
 } from '../../domain/revisions/canonical-json';
-import { encodeSyncPath } from '../../domain/sync/sync-path';
-
-export const SYNC_METADATA_PATH = 'sing-sub/metadata.json';
-export const SYNC_MANIFEST_PATH = 'sing-sub/manifest.json';
+import { encodeSyncPath, SYNC_METADATA_PATH, SYNC_MANIFEST_PATH, type SyncFile } from '../../domain/sync/sync-path';
 
 export interface WorkspaceSyncExport {
   businessFiles: SyncFile[];
@@ -31,14 +29,16 @@ export interface SyncBusinessSource {
   metadata?: WorkspaceSnapshot['metadata'];
 }
 
-export async function hashSyncFiles(files: SyncFile[]): Promise<string> {
+export async function hashSyncFiles(files: SyncFile[], compare: KeyOrder = compareCodePoints): Promise<string> {
   const descriptors = [...files]
-    .sort((left, right) => left.path.localeCompare(right.path))
+    .sort((left, right) => compare(left.path, right.path))
     .map(file => ({ path: file.path, contentHash: file.contentHash }));
-  return sha256Hex(canonicalJson(descriptors));
+  return sha256Hex(canonicalJson(descriptors, compare));
 }
 
-export async function exportSyncBusinessFiles(source: SyncBusinessSource, formatVersion: 2 | 3 | 4 = 4): Promise<{
+export async function exportSyncBusinessFiles(
+  source: SyncBusinessSource, formatVersion: 2 | 3 | 4 = 4, compare: KeyOrder = compareCodePoints,
+): Promise<{
   files: SyncFile[];
   contentHash: string;
   serializedHash: string;
@@ -61,7 +61,7 @@ export async function exportSyncBusinessFiles(source: SyncBusinessSource, format
       entries.push({ path, value: asset.content });
     }
   }
-  entries.sort((left, right) => left.path.localeCompare(right.path));
+  entries.sort((left, right) => compare(left.path, right.path));
 
   const businessFiles: SyncFile[] = [];
   const semanticFiles: SyncFile[] = [];
@@ -75,7 +75,7 @@ export async function exportSyncBusinessFiles(source: SyncBusinessSource, format
     semanticFiles.push({
       path: entry.path,
       content: '',
-      contentHash: await sha256Hex(canonicalPrettyJson(entry.value)),
+      contentHash: await sha256Hex(canonicalPrettyJson(entry.value, compare)),
     });
   }
   if (formatVersion >= 3) {
@@ -87,16 +87,17 @@ export async function exportSyncBusinessFiles(source: SyncBusinessSource, format
     const value = { schemaVersion: 1, entities };
     // The generated binding participates in the semantic projection of the
     // current body, while the serialized metadata retains the repository value.
-    const semanticEntities = Object.fromEntries(Object.entries(entities).map(([path, metadata]) => [path, { ...(metadata as object), contentHash: semanticFiles.find(file => file.path === path)!.contentHash }]));
-    const content = canonicalPrettyJson(value);
+    const hashes = new Map(semanticFiles.map(file => [file.path, file.contentHash]));
+    const semanticEntities = Object.fromEntries(Object.entries(entities).map(([path, metadata]) => [path, { ...(metadata as object), contentHash: hashes.get(path) }]));
+    const content = canonicalPrettyJson(value, compare);
     businessFiles.push({ path: SYNC_METADATA_PATH, content, contentHash: await sha256Hex(content) });
-    semanticFiles.push({ path: SYNC_METADATA_PATH, content: '', contentHash: await sha256Hex(canonicalPrettyJson({ schemaVersion: 1, entities: semanticEntities })) });
-    businessFiles.sort((a, b) => a.path.localeCompare(b.path));
+    semanticFiles.push({ path: SYNC_METADATA_PATH, content: '', contentHash: await sha256Hex(canonicalPrettyJson({ schemaVersion: 1, entities: semanticEntities }, compare)) });
+    businessFiles.sort((a, b) => compare(a.path, b.path));
   }
   return {
     files: businessFiles,
-    contentHash: await hashSyncFiles(semanticFiles),
-    serializedHash: await hashSyncFiles(businessFiles),
+    contentHash: await hashSyncFiles(semanticFiles, compare),
+    serializedHash: await hashSyncFiles(businessFiles, compare),
   };
 }
 

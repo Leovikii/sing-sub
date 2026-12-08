@@ -11,6 +11,9 @@ const allowedLicenses = new Set([
 ]);
 
 const lockfile = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url), 'utf8'));
+if (!lockfile.packages || !Object.keys(lockfile.packages).some(path => path.startsWith('node_modules/'))) {
+  throw new Error('Package lock has no dependency records');
+}
 const rejected = [];
 const counts = new Map();
 

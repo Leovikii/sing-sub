@@ -16,6 +16,9 @@ export async function requireAccess(request: Request, env: Env): Promise<Respons
   }
   const reason = await cloudflareAccessFailure(request, env.ACCESS_ISSUER, env.ACCESS_AUDIENCE);
   if (!reason) return null;
+  if (reason === 'ACCESS_KEYS_UNAVAILABLE') {
+    return errorResponse('Cloudflare Access keys unavailable', 503, 'SERVICE_UNAVAILABLE', requestIdFor(request), { reason });
+  }
   return errorResponse('Cloudflare Access required', 401, 'NOT_AUTHENTICATED', requestIdFor(request), { reason });
 }
 

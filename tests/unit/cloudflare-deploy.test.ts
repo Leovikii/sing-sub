@@ -20,7 +20,8 @@ const names = ['ACCESS_ISSUER', 'ACCESS_AUDIENCE', 'SUBSCRIPTION_SIGNING_SECRET'
 const loginProviders = [{ id: 'email-idp', type: 'onetimepin' }, { id: 'passkey-idp', type: 'passkeys' }];
 const loginIds = loginProviders.map(provider => provider.id);
 const legacyPolicy = { id: 'admin-policy', name: 'Sing Sub administrator', decision: 'allow',
-  include: [{ email: { email: 'admin@example.com' } }], session_duration: '6h', purpose_justification_required: true };
+  include: [{ email: { email: 'admin@example.com' } }, { email: { email: 'second@example.com' } }],
+  session_duration: 'same_as_app', purpose_justification_required: true };
 const destination = { type: 'worker', worker_id: workerId,
   overrides: [{ behavior: 'public', path_pattern: '/sub/*/*.json' }] };
 const success = (result: unknown) => Response.json({ success: true, result });
@@ -28,22 +29,28 @@ const missing = () => Response.json({ success: false, errors: [{ code: 10007 }] 
 const wrangler = (code = 0, stdout = '', stderr = '') => ({ code, stdout, stderr });
 const listSecrets = (current: string[]) => wrangler(0, JSON.stringify(current.map(name => ({ name }))));
 
-function fixture(options: { existing?: boolean; existingSecret?: boolean; conflictingApp?: boolean; forbidden?: boolean; probeFailures?: number; legacyApp?: boolean; wrongAdmin?: boolean; retryPasskey?: boolean; reusablePolicy?: boolean } = {}) {
+function fixture(options: { existing?: boolean; existingSecret?: boolean; conflictingApp?: boolean; forbidden?: boolean; probeFailures?: number; legacyApp?: boolean; wrongAdmin?: boolean; retryPasskey?: boolean; reusablePolicy?: boolean; shortPolicy?: boolean; organizationDuration?: string } = {}) {
   let installed = Boolean(options.existing);
   let bucketExists = installed;
-  let organizationExists = installed;
+  const organizationDesign = { header_text: 'Existing design' };
+  let organization = installed
+    ? { name: 'Existing team', auth_domain: issuer, login_design: organizationDesign, session_duration: options.organizationDuration ?? '240h',
+      created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-07T00:00:00Z' }
+    : null;
   let subdomainExists = installed;
   let app: Record<string, unknown> | undefined = options.conflictingApp
     ? { id: 'existing-app', name: 'unmanaged', type: 'self_hosted', destinations: [{ type: 'worker', worker_id: workerId }] }
     : undefined;
   let policy: unknown[] = [];
-  const providers = options.legacyApp ? [...loginProviders, { id: 'other-idp', type: 'google' }] : [];
+  const providers: Array<{ id: string; type: string; config?: Record<string, unknown> }> = options.legacyApp
+    ? [loginProviders[0], { ...loginProviders[1], config: { login_page_auto_prompt: false } }, { id: 'other-idp', type: 'google' }] : [];
   let failPasskeyCreation = options.retryPasskey;
   let probeAttempts = 0;
   if (options.legacyApp) {
     app = { id: 'managed-app', aud: audience, name: 'Sing Sub · sing-sub', type: 'self_hosted',
-      destinations: [destination], session_duration: '12h' };
+      destinations: [destination], session_duration: '12h', enable_binding_cookie: true };
     policy = [options.wrongAdmin ? { ...legacyPolicy, include: [{ email: { email: 'other@example.com' } }] } : legacyPolicy];
+    if (options.shortPolicy) policy = [{ ...legacyPolicy, session_duration: '6h' }];
   }
   let workerExists = installed || Boolean(options.conflictingApp);
   const calls: string[] = [];
@@ -73,16 +80,33 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
         return success({ deployments: installed ? [{ id: 'deployment' }] : [] });
       case scope + '/workers/domains':
         return success([]);
+      case scope + '/r2/buckets/sing-sub-data':
+        return bucketExists ? success({ name: 'sing-sub-data' }) : missing();
+      case scope + '/r2/buckets':
+        expect(method).toBe('POST');
+        expect(body).toEqual({ name: 'sing-sub-data' });
+        bucketExists = true;
+        return success(body);
       case scope + '/access/organizations':
         if (options.forbidden) return Response.json({ success: false, errors: [{ code: 10000 }] }, { status: 403 });
         if (method === 'POST') {
+          expect(body.name).toBe('Sing Sub');
+          expect(body.session_duration).toBe('168h');
           expect(body.login_design).toEqual({
             header_text: 'Sing Sub', background_color: '#181825', text_color: '#cdd6f4',
             logo_path: expect.stringMatching(/^https:\/\/raw\.githubusercontent\.com\/Leovikii\/sing-sub\/[a-f0-9]{40}\/public\/favicon\.svg$/),
           });
-          organizationExists = true;
+          organization = { ...body, auth_domain: issuer };
         }
-        return organizationExists ? success({ auth_domain: issuer }) : missing();
+        if (method === 'PUT') {
+          expect(body).toMatchObject({ name: 'Existing team', auth_domain: issuer, login_design: organizationDesign });
+          expect(body).not.toHaveProperty('created_at');
+          expect(body).not.toHaveProperty('updated_at');
+          organization = body;
+        }
+        return organization ? success(organization) : Response.json({
+          success: false, errors: [{ code: 1234, message: 'Access organization not initialized' }],
+        }, { status: 400 });
       case scope + '/workers/subdomain':
         if (method === 'PUT') {
           expect(body.subdomain).toBe('sing-sub-' + accountId.slice(0, 12));
@@ -99,13 +123,21 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
         if (method !== 'POST') return success(providers);
         const provider = loginProviders.find(item => item.type === body.type)!;
         expect(provider).toBeDefined();
-        expect(body.config).toEqual(body.type === 'passkeys' ? { login_page_auto_prompt: false } : {});
+        expect(body.config).toEqual(body.type === 'passkeys' ? { login_page_auto_prompt: true } : {});
         if (body.type === 'passkeys' && failPasskeyCreation) {
           failPasskeyCreation = false;
           return Response.json({ success: false }, { status: 503 });
         }
-        providers.push(provider);
-        return success(provider);
+        const configured = { ...provider, config: body.config };
+        providers.push(configured);
+        return success(configured);
+      }
+      case scope + '/access/identity_providers/passkey-idp': {
+        expect(method).toBe('PUT');
+        expect(body.config).toMatchObject({ login_page_auto_prompt: true });
+        const configured = { ...loginProviders[1], config: body.config };
+        providers[providers.findIndex(provider => provider.id === configured.id)] = configured;
+        return success(configured);
       }
       case scope + '/access/apps':
         if (method !== 'POST') return success(app ? [options.conflictingApp ? app : { id: app.id, name: app.name }] : []);
@@ -114,7 +146,9 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
         expect(body.allowed_idps).toEqual(loginIds);
         expect(body.allow_authenticate_via_warp).toBe(false);
         expect(body.auto_redirect_to_identity).toBe(false);
+        expect(body).toMatchObject({ session_duration: '24h', same_site_cookie_attribute: 'lax', http_only_cookie_attribute: true, enable_binding_cookie: false });
         expect(body.policies).toMatchObject([{ decision: 'allow', include: [{ email: { email: 'admin@example.com' } }] }]);
+        expect(body.policies[0]).not.toHaveProperty('session_duration');
         policy = [{ ...body.policies[0], id: 'admin-policy' }];
         app = { ...body, id: 'managed-app', aud: audience };
         return success(app);
@@ -122,7 +156,7 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
         if (method === 'PUT') {
           expect(body.allowed_idps).toEqual(loginIds);
           expect(body.destinations).toEqual([destination]);
-          expect(body.session_duration).toBe('12h');
+          expect(body).toMatchObject({ session_duration: '24h', same_site_cookie_attribute: 'lax', http_only_cookie_attribute: true, enable_binding_cookie: true });
           expect(body.policies).toEqual([options.reusablePolicy ? { id: legacyPolicy.id } : legacyPolicy]);
           app = { ...app, ...body };
         }
@@ -144,8 +178,6 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
     expect(config?.environment?.CLOUDFLARE_API_TOKEN).not.toBe(accessToken);
     calls.push('wrangler ' + args.join(' '));
     if (args[0] === 'secret') return listSecrets(options.existingSecret === false ? [] : names);
-    if (args[0] === 'r2' && args[2] === 'info' && !bucketExists) return wrangler(1, '', '[code: 10006]');
-    if (args[0] === 'r2' && args[2] === 'create') bucketExists = true;
     if (args[0] === 'deploy') {
       expect(app?.aud).toBe(audience);
       installed = true;
@@ -215,10 +247,27 @@ describe('Cloudflare deployment', () => {
     await deployCloudflare(f.args);
     await deployCloudflare(f.args);
     expect(f.calls.filter(call => call === 'PUT ' + scope + '/access/apps/managed-app')).toHaveLength(1);
+    expect(f.calls.filter(call => call === 'PUT ' + scope + '/access/identity_providers/passkey-idp')).toHaveLength(1);
     expect(f.calls).not.toContain('POST ' + scope + '/access/identity_providers');
     expect(f.calls).not.toContain('POST ' + scope + '/access/apps');
     expect(f.calls.filter(call => call.endsWith('/access/organizations') && !call.startsWith('GET '))).toEqual([]);
     expect(f.uploaded).toEqual(Array(2).fill({ ACCESS_ISSUER: issuer, ACCESS_AUDIENCE: audience }));
+  });
+
+  it('raises a shorter shared organization duration only once', async () => {
+    const f = fixture({ existing: true, legacyApp: true, organizationDuration: '24h0m0s' });
+    const args = { ...f.args, environment: { ...environment, SING_SUB_ACCESS_GLOBAL_SESSION_DURATION: '720h' } };
+    await deployCloudflare(args);
+    await deployCloudflare(args);
+    const updates = f.request.mock.calls.filter(([url, init]) => url.endsWith('/access/organizations') && init?.method === 'PUT');
+    expect(updates).toHaveLength(1);
+    expect(JSON.parse(String(updates[0][1]?.body))).toMatchObject({ session_duration: '720h' });
+  });
+
+  it('flags a policy session that would override the intended application duration', async () => {
+    const f = fixture({ existing: true, legacyApp: true, shortPolicy: true });
+    await expect(deployCloudflare(f.args)).rejects.toThrow('shorter duration');
+    expect(f.calls.some(call => call.startsWith('wrangler deploy'))).toBe(false);
   });
 
   it('stops before publishing if permissions or an existing Access app need attention', async () => {
@@ -254,7 +303,7 @@ describe('Cloudflare deployment', () => {
 
     await expect(deployCloudflare(f.args)).resolves.toMatchObject({ configuredAccess: true, createdBucket: false });
     for (const creation of ['POST ' + scope + '/access/apps', 'POST ' + scope + '/access/organizations',
-      'POST ' + scope + '/workers/workers', 'PUT ' + scope + '/workers/subdomain', 'wrangler r2 bucket create sing-sub-data']) {
+      'POST ' + scope + '/workers/workers', 'PUT ' + scope + '/workers/subdomain', 'POST ' + scope + '/r2/buckets']) {
       expect(f.calls.filter(call => call === creation)).toHaveLength(1);
     }
   });

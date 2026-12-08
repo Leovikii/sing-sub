@@ -2,14 +2,22 @@ import type {
   AuthTokenService,
   SubscriptionTokenClaims,
 } from '../../application/ports/auth-token-service';
+import { SUBSCRIPTION_TOKEN_PATTERN } from '../../application/ports/auth-token-service';
 
 const SUBSCRIPTION_TOKEN_VERSION = 's2';
 const SUBSCRIPTION_TOKEN_TAG_BYTES = 16;
-const SUBSCRIPTION_TOKEN_PATTERN = /^s2\.([a-zA-Z0-9_-]{22})$/;
 const SUBSCRIPTION_TOKEN_DOMAIN = 'sing-sub:subscription-token:v2';
 const MINIMUM_SECRET_BYTES = 32;
 const SAFE_WORKSPACE_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const encoder = new TextEncoder();
+let cachedKey: { secret: string; key: CryptoKey } | undefined;
+
+async function subscriptionKey(secret: string, bytes: Uint8Array): Promise<CryptoKey> {
+  if (cachedKey?.secret === secret) return cachedKey.key;
+  const key = await crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  cachedKey = { secret, key };
+  return key;
+}
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -58,7 +66,7 @@ export class WebCryptoAuthTokenService implements AuthTokenService {
   constructor(secret: string) {
     const bytes = encoder.encode(secret);
     if (bytes.byteLength < MINIMUM_SECRET_BYTES) throw new Error('Subscription HMAC secret must contain at least 32 bytes');
-    this.subscriptionKey = crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    this.subscriptionKey = subscriptionKey(secret, bytes);
   }
   issueSubscription(claims: SubscriptionTokenClaims): Promise<string> {
     const parsed = parseSubscriptionClaims(claims);

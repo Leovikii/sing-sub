@@ -2,7 +2,13 @@ import { z } from 'zod';
 import { parseStrictJson } from '../../lib/strict-json';
 
 const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
-const keyCache = new Map<string, { expires: number; keys: Map<string, CryptoKey> }>();
+const keyCache = new Map<string, {
+  expires: number;
+  keys?: Map<string, CryptoKey>;
+  retryAt: number;
+  refreshing?: boolean;
+  failed?: boolean;
+}>();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 const encoder = new TextEncoder();
 const headerSchema = z.object({ alg: z.literal('RS256'), kid: z.string().min(1), crit: z.never().optional() });
@@ -36,35 +42,47 @@ async function fetchKeys(issuer: string): Promise<Map<string, CryptoKey>> {
   return imported;
 }
 
-async function verificationKeys(issuer: string): Promise<Map<string, CryptoKey>> {
-  const now = Date.now();
-  const cached = keyCache.get(issuer);
-  if (cached && cached.expires > now) return cached.keys;
-  try {
-    const keys = await fetchKeys(issuer);
-    keyCache.set(issuer, { expires: now + 60_000, keys });
-    return keys;
-  } catch {
-    const keys = new Map<string, CryptoKey>();
-    const latest = keyCache.get(issuer);
-    if (!latest || latest.expires <= now) {
-      keyCache.set(issuer, { expires: now + 5000, keys });
-    }
-    return keys;
+async function verificationKey(issuer: string, kid: string): Promise<CryptoKey | 'ACCESS_KEYS_UNAVAILABLE' | 'ACCESS_SIGNING_KEY_UNKNOWN'> {
+  let cache = keyCache.get(issuer);
+  if (!cache) {
+    cache = { expires: 0, retryAt: 0 };
+    keyCache.set(issuer, cache);
   }
+  const entry = cache;
+  const currentKey = () => entry.expires > Date.now() ? entry.keys?.get(kid) : undefined;
+  const cached = currentKey();
+  if (cached) return cached;
+  // Fetch I/O belongs to the current Worker request.
+  if (entry.refreshing) return 'ACCESS_KEYS_UNAVAILABLE';
+  if (Date.now() >= entry.retryAt) {
+    const forced = entry.expires > Date.now();
+    if (forced) entry.refreshing = true;
+    try {
+      const keys = await fetchKeys(issuer);
+      if (keys.size === 0) throw new Error('No usable Access keys');
+      if (forced || entry.expires <= Date.now()) {
+        entry.keys = keys;
+        entry.expires = Date.now() + 60_000;
+        entry.retryAt = 0;
+        entry.failed = false;
+      }
+    } catch {
+      if (forced || entry.expires <= Date.now()) entry.failed = true;
+    } finally {
+      if (forced || entry.failed) entry.retryAt = Date.now() + 5_000;
+      if (forced) entry.refreshing = false;
+    }
+  }
+  return currentKey() ?? (entry.failed ? 'ACCESS_KEYS_UNAVAILABLE' : 'ACCESS_SIGNING_KEY_UNKNOWN');
 }
 
-function accessCookie(request: Request): string | undefined {
+function accessCookies(request: Request): string[] {
   const prefix = 'CF_Authorization=';
-  const matches = request.headers.get('Cookie')?.split(';').map(cookie => cookie.trim())
-    .filter(cookie => cookie.startsWith(prefix));
-  if (matches?.length === 1) return matches[0].slice(prefix.length);
+  return (request.headers.get('Cookie') ?? '').split(';').map(cookie => cookie.trim())
+    .filter(cookie => cookie.startsWith(prefix)).slice(0, 4).map(cookie => cookie.slice(prefix.length));
 }
 
-export async function cloudflareAccessFailure(request: Request, issuer?: string, audience?: string): Promise<string | null> {
-  if (!issuer || !/^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.cloudflareaccess\.com$/.test(issuer) ||
-      !audience || !/^[a-f0-9]{64}$/.test(audience)) return 'ACCESS_BINDINGS_INVALID';
-  const token = request.headers.get('Cf-Access-Jwt-Assertion') ?? accessCookie(request);
+async function assertionFailure(token: string, issuer: string, audience: string): Promise<string | null> {
   if (!token) return 'ACCESS_ASSERTION_MISSING';
   if (token.length > 16_384) return 'ACCESS_ASSERTION_INVALID';
   const parts = token.split('.');
@@ -76,14 +94,27 @@ export async function cloudflareAccessFailure(request: Request, issuer?: string,
     const now = Math.floor(Date.now() / 1000);
     if (claims.iss !== issuer) return 'ACCESS_ISSUER_MISMATCH';
     if (!claims.aud.includes(audience)) return 'ACCESS_AUDIENCE_MISMATCH';
-    if (claims.exp <= now || (claims.nbf !== undefined && claims.nbf > now)) return 'ACCESS_ASSERTION_TIME_INVALID';
-    const keys = await verificationKeys(issuer);
-    if (keys.size === 0) return 'ACCESS_KEYS_UNAVAILABLE';
-    const key = keys.get(kid);
-    if (!key) return 'ACCESS_SIGNING_KEY_UNKNOWN';
+    if (claims.exp <= now || (claims.nbf !== undefined && claims.nbf > now + 60)) return 'ACCESS_ASSERTION_TIME_INVALID';
+    const key = await verificationKey(issuer, kid);
+    if (typeof key === 'string') return key;
     const valid = await crypto.subtle.verify(algorithm, key, decode(signature), encoder.encode(`${header}.${payload}`));
-    return valid ? null : 'ACCESS_SIGNATURE_INVALID';
+    if (!valid) return 'ACCESS_SIGNATURE_INVALID';
+    return claims.exp <= Math.floor(Date.now() / 1000) ? 'ACCESS_ASSERTION_TIME_INVALID' : null;
   } catch {
     return 'ACCESS_ASSERTION_INVALID';
   }
+}
+
+export async function cloudflareAccessFailure(request: Request, issuer?: string, audience?: string): Promise<string | null> {
+  if (!issuer || !/^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.cloudflareaccess\.com$/.test(issuer) ||
+      !audience || !/^[a-f0-9]{64}$/.test(audience)) return 'ACCESS_BINDINGS_INVALID';
+  const assertion = request.headers.get('Cf-Access-Jwt-Assertion');
+  if (assertion !== null) return assertionFailure(assertion, issuer, audience);
+  let failure: string | undefined;
+  for (const token of accessCookies(request)) {
+    const reason = await assertionFailure(token, issuer, audience);
+    if (!reason) return null;
+    if (!failure || reason === 'ACCESS_KEYS_UNAVAILABLE') failure = reason;
+  }
+  return failure ?? 'ACCESS_ASSERTION_MISSING';
 }

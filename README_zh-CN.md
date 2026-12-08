@@ -4,7 +4,7 @@
 
 [English](README.md) · [运维](docs/README.md) · [许可证](LICENSE)
 
-**开发版本 3.2.0-alpha.2**
+**开发版本 3.2.0-alpha.3**
 
 Sing Sub 是基于 Cloudflare Workers 和 R2 的自托管控制台，用于编辑和分发 [sing-box](https://sing-box.sagernet.org/) 配置。
 

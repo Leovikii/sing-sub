@@ -1,33 +1,57 @@
 # 当前进度
 
-2026-12-04 · [3.2.0 首轮 Alpha 计划](./3.2.0-alpha-plan.md)已批准。
+当前版本：`3.2.0-alpha.3` · 计划见 [3.2.0-alpha.3 开发计划](./3.2.0-alpha.3-plan.md) · 架构决策见 [decisions.md](./decisions.md)。
 
-| 任务 | 状态 | 范围 |
+---
+
+## 1. 领域进度总览
+
+| 领域 | 状态 | 当前进展 | 剩余缺口 |
+| --- | --- | --- | --- |
+| 认证与会话（Access & Auth） | IN_PROGRESS | 分层会话、常驻对账、JWT 容错、续期提示与草稿设置保留已落地，并发 JWKS 刷新测试通过 | 隔离账号实测 |
+| 安全与边缘防护（Security & Edge） | LOCAL_VERIFIED | PAT 重连和断开恢复、GitHub 树 SHA 校验、静态 CSP 与缓存响应头已通过本地验证 | 隔离环境复核 |
+| 存储、同步与构建（Storage & Sync） | LOCAL_VERIFIED | 原子引用、构建器、码点哈希、R2 Cron、GraphQL 重试与单 Blob 回退已通过本地验证 | 隔离环境复核 |
+| 前端与编辑器（Frontend & Editor） | LOCAL_VERIFIED | `urltest`、共享过滤、CodeMirror 高亮与防抖、连接页随 revision 刷新已通过本地验证 | 持续跟踪 500 卡排序性能 |
+| 交付、脚本与 CI（Delivery & CI） | LOCAL_VERIFIED | 脚本读 `wrangler.toml` / R2 API / 信号清理、CSS 40 KiB 预算、CI 与死代码清理已过本地门禁 | 真实 Cloudflare 部署验收 |
+| 隔离验收与兼容退场（Retirement） | IN_PROGRESS | 合成旧工作区、3.1.6/alpha.1 历史恢复与离线 CLI 回归均通过 | 隔离账号实测 + 真实迁移副本复核后删除 3.1.6/alpha.1 兼容 |
+
+---
+
+## 2. 发布前待办清单（单一追踪源）
+
+### P0 · 合入/部署前必改
+- [x] **#1 密钥轮换解锁 GitHub 同步**：`worker/infrastructure/r2/r2-private-metadata-store.ts`、`manage-sync-connection.ts` — `read()` 增加允许不可解密 PAT 的读取模式（返回 `etag` 与非 PAT 字段），供重连/断开覆写使用
+- [x] **#2 修复连接页重置 Token 误显未连接**：`src-react/features/settings/RepositorySettings.tsx`、`stores/sync.ts` — 订阅 `workspace.revision` 重拉同步状态，重拉期间保留上一次连接态或加载态
+- [x] **#3 修复 CSP 拦截 CodeMirror 错误波浪线**：`public/_headers` — `img-src` 增加 `data:` 放行 `@codemirror/lint` 内联 SVG
+- [x] **#4 修复 SPA 根路径缓存头**：`public/_headers` — 补充 `/` 路径设置 `Cache-Control: no-cache`
+
+### P1 · 建议本轮一并完成
+- [x] **#5 恢复 GraphQL 批量拉取瞬时重试**：`worker/infrastructure/github/github-sync-gateway.ts` — `githubFetch` 将只读 `POST /graphql` 纳入 `429/502/503/504` 与超时重试
+- [x] **#6 补齐草稿弹窗重登失败提示**：`src-react/app/BootstrapBoundary.tsx` — `resume()` 仅静默 `AbortError`，未登录时提示 `NOT_AUTHENTICATED`
+- [x] **#7 加固真实 Cloudflare Access API 兼容**：`scripts/configure-cloudflare-access.mjs` — 组织 `PUT` 剔除只读字段；`readAdministratorPolicy` 同步放行 `same_as_app`
+- [x] **#8 补齐 4 处高风险新分支测试**：`worker/index.ts` `scheduled` Cron、`cloudflare-access.ts` 并发强制刷新、`github-sync-gateway.ts` GraphQL 回退 `readBlob`、`stores/sync.ts` revision 自动失效
+
+### P2 · 收尾与真实环境验收
+- [x] **#9** `src-react/stores/session.ts`：`preservingDraft` 期间 `clear()` 保留 `settings`
+- [x] **#10** `github-sync-gateway.ts` `readTree` 校验 `entry.sha` 为 `/^[a-f0-9]{40,64}$/`；`src-react/app/session.ts` 末尾 `import` 移回顶部
+- [ ] **隔离账号实测**：验证全新组织、OTP + Passkey 自动唤起、分层长会话、多管理员、旧订阅刷新、自定义域名与常驻重跑幂等性
+- [ ] **兼容代码退场**：核对真实迁移副本与 [3.1.6 兼容退场清单](./3.2.0-alpha-plan.md#既有-316-兼容退场清单) 后，删除 `scripts/prepare-workspace-upgrade.mjs`、`worker/compat/v3.2.0`、`worker/compat/v3.1.6`、旧快照/同步兼容与 `LegacyOrderImport`
+
+---
+
+## 3. 最新本地验证基线（2026-12-08）
+
+- **测试与检查**：`lint`、`check:licenses`、全量 `typecheck`、138 项单测、64 项集成测试、`npm run worker:dry-run`（Worker 118.75 KiB gzip）均通过。生产构建 E2E 共 85 项通过，1 项按现有配置仅在桌面运行。连接页新增用例调整移动端入口后在两个 Chromium 项目复跑通过，Firefox 因沙箱注册表限制在沙箱外复跑 10 项通过。
+- **静态响应头**：本地 Workerd 读取生产静态文件，确认 `/` 返回 200、`/index.html` 返回 307 到 `/`，两者均返回 `Cache-Control: no-cache`。哈希 JS 响应保留一年不可变缓存，CSP 允许 `img-src` 的 `data:`，`connect-src` 仍限同源。
+- **客户端包体积**：普通应用 JS `279.22 / 285.81 KiB`、CodeMirror `114.46 / 120.00 KiB`、总 JS `393.68 / 405.81 KiB`、CSS `34.17 / 40.00 KiB` gzip。
+- **历史恢复与基准**：3.1.6（20 项）与 alpha.1（21 项）历史恢复测试及合成 v3 订阅兼容性在内存 R2 复验通过；桌面 Chromium 500 卡排序至发出保存耗时 `6.88s`（持续关注）。
+- **未覆盖项**：真实 Cloudflare Zero Trust、隔离 R2 和真实迁移副本待复核。完成隔离验收后再执行兼容代码退场。
+
+---
+
+## 4. 历史里程碑归档（alpha.1 / alpha.2）
+
+| 里程碑 | 状态 | 交付摘要 |
 | --- | --- | --- |
-| 收拢开发文档 | DONE | 开发规范、决策、进度、计划与待完成兼容清单 |
-| 移除规则集与 SRS | DONE | 本地与合成 3.1 备份验收通过。发布接口与编译链已移除，workspace v5、同步 v4，GitHub 旧规则文件退出受管范围 |
-| 接入 Cloudflare Access | IN_PROGRESS | 应用已使用集中 JWT 校验，移除自建会话。真实 Access 登录、域名覆盖和订阅例外等待隔离账号 |
-| 工作区认证诊断 | DONE | 增加不含凭证的失败分类和请求 ID，覆盖绑定、声明和签名异常 |
-| Access 公钥加载 | DONE | 改用 workerd 支持的 `manual` 并拒绝重定向。生产构建通过，登录后的初始化接口和配置页面已复测 |
-| 邮箱验证码和 Passkey | IN_PROGRESS | 自动配置和本地验证完成，等待隔离账号验收两种登录方式 |
-| 连接与登录页设计 | IN_PROGRESS | 「设置 → 连接」已通过本地验证。生产复用现有 Zero Trust 组织，登录页尚未应用项目背景和 Logo，新组织品牌仍待实际验收 |
-| 自动化部署 | IN_PROGRESS | 安装器、配置复用、冲突保护和部署探针已本地验证。等待真实 Cloudflare 初装、重跑及原订阅刷新 |
-| 拆分部署权限 | DONE | 生产已用独立 Zero Trust Token 配置 Access，并由 Workers Builds 发布 Worker |
-| Alpha.2 前端修复 | DONE | 节点文案和共享卡片、配置冲突、请求时序及大列表性能 |
-| Alpha.2 部署指南 | DONE | 中英文根 README 均列出首次安装、登录验收、日常更新和添加管理员的面板步骤，运维指南补充本地部署和故障排查 |
-| Alpha.2 单卡布局 | DONE | 统一单卡和多卡的共享左边距，已通过桌面、手机和 Firefox 布局回归 |
-| 下个测试版兼容退场 | TODO | 核对已迁移实例的 current、previous 和 sync base，再删除离线工具、旧快照读取、旧同步投影及专属测试。`alpha.1` 保留升级工具 |
-
-## Alpha 验收
-
-- 已验证迁移候选的原 hash、head ETag、重跑、保留字段顺序和遮蔽旧规则凭据。GitHub 网关测试覆盖旧规则文件和 workflow 不出现在删除列表；旧基线重建要求明确选择同步方向。
-- 隔离 Wrangler 实际加载 SPA 和图标，未配置 Access 时管理 API 返回 401，退场端点和无效订阅返回 JSON 404。测试签名的旧版订阅链接仍有效，轮换后按既有协议失效。
-- `npm run verify`、`npm run worker:dry-run` 通过。最新单元回归 118 项，集成 52 项，生产构建端到端 67 项（含 Firefox）。
-- 连接页验证涵盖双语菜单、响应式布局、键盘导航、订阅 Token 重置和仓库连接。旧订阅与仓库设置地址已移除。部署模拟验证创建组织时提交品牌配置，并在复用组织时保留既有外观。公开 Logo 返回 HTTP 200。
-- 部署套件 12 项通过，覆盖首次安装、重跑、中断恢复、既有策略升级、冲突保护及发布后探针重试。测试确认 Access 与 Worker 请求各用对应的 Token，临时 Access Token 不会传给 Wrangler。现有应用 ID、AUD、管理员策略、订阅路径例外和订阅签名 Secret 的复用已在本地验证。
-- 下一测试版删除 `scripts/prepare-workspace-upgrade.mjs`、`worker/compat/v3.2.0`、v3/v4 存储读取及旧同步投影。旧 `authVersion`、规则集和 SRS 元数据仍位于历史读取契约，随对应兼容删除。先完成 [3.1.6 兼容检查](./3.2.0-alpha-plan.md#既有-316-兼容退场清单)。
-- 隔离账号验收待执行。需验证验证码收信并登录、注册 Passkey 后在新会话用其登录、其他邮箱受拒、有效旧订阅按原 URL 刷新、无效订阅失败，以及重跑保留既有策略和订阅凭据。
-- 生产初装已发布 Worker。发布后的首次探针超时，随后在默认和自定义域名均复核到后台重定向 Access，无效订阅返回 JSON 404。真实登录、旧有效订阅刷新仍待用户验收。
-- Alpha.2 完成 121 项单测、52 项集成测试、76 项生产构建浏览器用例和 Worker dry-run。普通应用 JS 为 275.51 KiB gzip，CodeMirror 为 114.23 KiB gzip。新增卡片对齐、延迟文件响应、模板加载和并发排序的回归。
-- Alpha.2 用桌面 Chromium 开发构建和模拟数据测了 100、500 张资源卡片的加载、排序和时间刷新。500 张卡片的排序仍约需 5 秒，记录为后续列表性能检查项。
-- 单卡布局修复前，端到端测试复现 32 px 的文字偏移。修复后，单张节点卡、多张模板卡和配置卡对齐，`npm run verify` 通过，含 76 项生产构建浏览器用例。
+| `3.2.0-alpha.1`（2026-12-04） | DONE（隔离实测转入 `alpha.3`） | 完成规则集/SRS 退场、workspace v5 / sync v4、Cloudflare Access JWT 鉴权、独立 Zero Trust Token 自动化部署与离线升级工具；118 单测 / 52 集成 / 67 E2E 通过 |
+| `3.2.0-alpha.2`（2026-12-04） | DONE | 修复共享卡片单卡/多卡对齐、配置冲突与请求时序、双语部署与运维文档；121 单测 / 52 集成 / 76 E2E 通过 |

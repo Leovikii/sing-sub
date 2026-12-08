@@ -1,11 +1,12 @@
 export interface RevisionedCacheIdentity {
+  version?: number;
   workspaceId: string;
   revision: string;
   entityId: string;
 }
 
 export interface CachedPayload {
-  body: Uint8Array;
+  body: Uint8Array<ArrayBuffer>;
   contentType: string;
 }
 

@@ -1,3 +1,5 @@
+export const SUBSCRIPTION_TOKEN_PATTERN = /^s2\.([a-zA-Z0-9_-]{22})$/;
+
 export interface SubscriptionTokenClaims {
   workspaceId: string;
   tokenVersion: number;

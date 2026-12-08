@@ -13,7 +13,7 @@ export function addSecurityHeaders(response: Response): Response {
       "script-src 'self'",
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' https://avatars.githubusercontent.com",
-      "connect-src 'self' https://api.github.com",
+      "connect-src 'self'",
       "frame-ancestors 'none'",
     ].join('; ')
   );

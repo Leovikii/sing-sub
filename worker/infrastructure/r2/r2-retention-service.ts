@@ -1,7 +1,8 @@
 import { workspaceHeadSchema, workspaceSnapshotSchema } from '../../../shared';
 import { r2ObjectKeys } from './r2-object-keys';
-import { WorkspaceStorageCorruptError } from './r2-workspace-errors';
+import { WorkspaceNotFoundError, WorkspaceStorageCorruptError } from './r2-workspace-errors';
 import type { R2BucketPort } from './r2-workspace-store';
+import { matchesCanonicalHash } from '../../domain/revisions/canonical-json';
 
 const DEFAULT_ORPHAN_GRACE_SECONDS = 86400;
 
@@ -45,13 +46,19 @@ export class R2RetentionService {
     const cutoff = this.now().getTime() - graceSeconds * 1000;
     const initialHead = await this.readHead(workspaceId);
     const current = await this.readSnapshot(workspaceId, initialHead.document.currentRevision);
+    if (!(await matchesCanonicalHash(current, initialHead.document.contentHash))) {
+      throw new WorkspaceStorageCorruptError('Retention head content hash does not match its revision');
+    }
     const revisionObjects = await this.listAll(r2ObjectKeys.revisionPrefix(workspaceId));
     const revisionDeletes = this.planRevisionDeletes(initialHead.document, current.sync.baseWorkspaceRevision, revisionObjects, policy, cutoff);
-    const latestHead = await this.readHead(workspaceId);
-    if (latestHead.etag !== initialHead.etag) throw new RetentionHeadChangedError();
-
-    if (!dryRun) {
-      if (revisionDeletes.length) await this.bucket.delete(revisionDeletes);
+    const checkHead = async () => {
+      const latestHead = await this.readHead(workspaceId);
+      if (latestHead.etag !== initialHead.etag) throw new RetentionHeadChangedError();
+    };
+    if (dryRun || revisionDeletes.length === 0) await checkHead();
+    else for (let offset = 0; offset < revisionDeletes.length; offset += 1000) {
+      await checkHead();
+      await this.bucket.delete(revisionDeletes.slice(offset, offset + 1000));
     }
 
     return {
@@ -88,7 +95,7 @@ export class R2RetentionService {
 
   private async readHead(workspaceId: string) {
     const object = await this.bucket.get(r2ObjectKeys.head(workspaceId));
-    if (!object) throw new WorkspaceStorageCorruptError('Workspace head is missing during retention');
+    if (!object) throw new WorkspaceNotFoundError(workspaceId);
     let json: unknown;
     try {
       json = JSON.parse(await object.text());
@@ -115,7 +122,7 @@ export class R2RetentionService {
     if (!parsed.success || parsed.data.workspaceId !== workspaceId || parsed.data.revisionId !== revisionId) {
       throw new WorkspaceStorageCorruptError('Protected workspace revision schema is invalid');
     }
-    return parsed.data;
+    return json as typeof parsed.data;
   }
 
   private async listAll(prefix: string): Promise<ListedObject[]> {

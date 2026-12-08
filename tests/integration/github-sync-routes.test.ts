@@ -80,9 +80,9 @@ class StatefulGitHub {
     }
     if (path === `/git/trees/${this.currentTree}` && method === 'GET' && url.searchParams.get('recursive') === '1') {
       const tree = [
-        { path: 'README.md', type: 'blob', sha: 'readme', size: 10 },
+        { path: 'README.md', type: 'blob', sha: 'a'.repeat(40), size: 10 },
         ...Array.from(this.managed.entries()).map(([managedPath, content]) => {
-          const sha = `blob-${this.blobNumber++}`;
+          const sha = (this.blobNumber++).toString(16).padStart(40, '0');
           this.blobs.set(sha, content);
           return { path: managedPath, type: 'blob', sha, size: Buffer.byteLength(content) };
         }),
@@ -164,7 +164,7 @@ describe('GitHub sync routes', () => {
     const env = environment(bucket);
     const github = new StatefulGitHub();
     stubAccessKeys(github.fetch);
-    await new R2PrivateMetadataStore(bucket).create({ schemaVersion: 1, workspaceId: 'primary', updatedAt,
+    await new R2PrivateMetadataStore(bucket, environment(bucket).SUBSCRIPTION_SIGNING_SECRET).create({ schemaVersion: 1, workspaceId: 'primary', updatedAt,
       github: { owner: 'owner', repo: 'private-data', pat: 'test', defaultBranch: 'main' } });
     const assertion = await accessAssertion();
     const headers = { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' };
@@ -279,7 +279,7 @@ describe('GitHub sync routes', () => {
       connected: false, status: 'never', canPush: false, canPull: false,
     });
     expect(github.requests).toHaveLength(requestCount);
-    const privateMetadata = await new R2PrivateMetadataStore(bucket).read('primary');
+    const privateMetadata = await new R2PrivateMetadataStore(bucket, env.SUBSCRIPTION_SIGNING_SECRET).read('primary');
     expect(privateMetadata?.credentials).not.toHaveProperty('github');
   });
 });

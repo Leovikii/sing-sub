@@ -6,7 +6,7 @@ import { createPrimaryWorkspaceStore } from './primary-workspace-services';
 export function createGithubSyncServices(env: Env) {
   return {
     workspaceStore: createPrimaryWorkspaceStore(env),
-    privateMetadataStore: new R2PrivateMetadataStore(env.WORKSPACE_BUCKET),
+    privateMetadataStore: new R2PrivateMetadataStore(env.WORKSPACE_BUCKET, env.SUBSCRIPTION_SIGNING_SECRET),
     gatewayFactory: new GitHubSyncGatewayFactory(),
   };
 }

@@ -54,6 +54,74 @@ function fakeGitHub(responses: Response[]) {
 }
 
 describe('GitHub editable sync gateway', () => {
+  it('deduplicates blobs, retries transient GraphQL failures and falls back for a truncated blob', async () => {
+    const text = '{"outbounds":[]}';
+    const entries = Array.from({ length: 65 }, (_, index) => ({
+      path: `sing-sub/nodes/node-${index}.json`, type: 'blob', sha: String(index % 64).padStart(40, '0'),
+      size: Buffer.byteLength(text),
+    }));
+    const rest = fakeGitHub([json(repository()), json(ref()), json(commit()), json({ tree: entries }), json(blob(text))]);
+    let batches = 0;
+    let retries = 0;
+    const request: typeof fetch = async (url, options) => {
+      if (!String(url).endsWith('/graphql')) return rest.request(url, options);
+      batches += 1;
+      const { query, variables } = JSON.parse(String(options?.body));
+      expect(variables).toEqual({ owner: 'owner', repo: 'private-data' });
+      const fields = Array.from(String(query).matchAll(/(b\d+): object\(oid: "([a-f0-9]+)"\)/g), ([, field, oid]) => [
+        field, { oid, byteSize: Buffer.byteLength(text), text, isBinary: false, isTruncated: false },
+      ]);
+      expect(fields).toHaveLength(32);
+      if (query.includes(entries[0].sha)) {
+        retries += 1;
+        if (retries === 1) return json({}, 503);
+        if (retries === 2) throw new DOMException('timeout', 'AbortError');
+        fields[0][1] = { oid: entries[0].sha, byteSize: Buffer.byteLength(text), text: '', isBinary: false, isTruncated: true };
+      }
+      return json({ data: { repository: Object.fromEntries(fields) } });
+    };
+    const gateway = new GitHubSyncGateway({
+      owner: 'owner', repo: 'private-data', pat: 'test-token', defaultBranch: 'main', fetch: request,
+    });
+    const download = await gateway.download();
+    expect(download.files).toHaveLength(65);
+    expect(download.files.every(file => file.content === text)).toBe(true);
+    expect(batches).toBe(4);
+    expect(rest.requests).toHaveLength(5);
+    expect(rest.requests[4].url).toMatch(new RegExp(`/git/blobs/${entries[0].sha}$`));
+  });
+
+  it('rejects invalid tree entry hashes before looking up blobs', async () => {
+    const github = fakeGitHub([json(repository()), json(ref()), json(commit()), json({
+      tree: [{ path: 'sing-sub/nodes/node.json', type: 'blob', sha: 'not-a-sha' }],
+    })]);
+    const gateway = new GitHubSyncGateway({
+      owner: 'owner', repo: 'private-data', pat: 'private-token', defaultBranch: 'main', fetch: github.request,
+    });
+    await expect(gateway.download()).rejects.toMatchObject({ code: 'GITHUB_RESPONSE_INVALID' });
+    expect(github.requests).toHaveLength(4);
+  });
+
+  it('keeps the slash in branch names and never retries a timed-out write', async () => {
+    const requests: Array<{ url: string; method: string }> = [];
+    const request: typeof fetch = async (url, options) => {
+      const href = String(url);
+      const method = options?.method ?? 'GET';
+      requests.push({ url: href, method });
+      if (method === 'POST') throw new DOMException('timeout', 'AbortError');
+      if (href.endsWith('/git/ref/heads/release/alpha')) return json({}, 404);
+      return json(repository({ size: 0, default_branch: 'release/alpha' }));
+    };
+    const gateway = new GitHubSyncGateway({
+      owner: 'owner', repo: 'private-data', pat: 'private-token', defaultBranch: 'release/alpha', fetch: request,
+    });
+    await expect(gateway.push({
+      expectedRemoteRevision: null, message: 'test', files: [],
+    })).rejects.toMatchObject({ code: 'GITHUB_API_FAILED', status: 504 });
+    expect(requests.some(call => call.url.endsWith('/git/ref/heads/release/alpha'))).toBe(true);
+    expect(requests.filter(call => call.method === 'POST')).toHaveLength(1);
+  });
+
   it('downloads only the actual managed tree and keeps manifest informational', async () => {
     const profile = '{"name":"default","templateUrl":"","nodesPath":"","rules":[],"inboundRules":[],"order":0}';
     const manifest = '{"format":"stale"}';
@@ -65,11 +133,11 @@ describe('GitHub editable sync gateway', () => {
       json({
         truncated: false,
         tree: [
-          { path: 'sing-sub/rulesets/legacy.json', type: 'blob', sha: 'legacy-rules', size: 12 },
-          { path: '.github/workflows/compile-srs.yml', type: 'blob', sha: 'workflow', size: 10 },
-          { path: 'sing-sub/configs/default.json', type: 'blob', sha: 'profile', size: Buffer.byteLength(profile) },
-          { path: 'sing-sub/manifest.json', type: 'blob', sha: 'manifest', size: Buffer.byteLength(manifest) },
-          { path: 'sing-sub/metadata.json', type: 'blob', sha: 'metadata', size: Buffer.byteLength(metadata) },
+          { path: 'sing-sub/rulesets/legacy.json', type: 'blob', sha: 'a'.repeat(40), size: 12 },
+          { path: '.github/workflows/compile-srs.yml', type: 'blob', sha: 'b'.repeat(40), size: 10 },
+          { path: 'sing-sub/configs/default.json', type: 'blob', sha: 'c'.repeat(40), size: Buffer.byteLength(profile) },
+          { path: 'sing-sub/manifest.json', type: 'blob', sha: 'd'.repeat(40), size: Buffer.byteLength(manifest) },
+          { path: 'sing-sub/metadata.json', type: 'blob', sha: 'e'.repeat(40), size: Buffer.byteLength(metadata) },
         ],
       }),
       json(blob(profile)),
@@ -101,10 +169,10 @@ describe('GitHub editable sync gateway', () => {
       json({
         truncated: false,
         tree: [
-          { path: 'README.md', type: 'blob', sha: 'readme', size: 20 },
-          { path: 'sing-sub/rulesets/legacy.json', type: 'blob', sha: 'legacy-rules', size: 12 },
-          { path: '.github/workflows/compile-srs.yml', type: 'blob', sha: 'workflow', size: 20 },
-          { path: 'sing-sub/nodes/obsolete.json', type: 'blob', sha: 'old-node', size: 2 },
+          { path: 'README.md', type: 'blob', sha: 'a'.repeat(40), size: 20 },
+          { path: 'sing-sub/rulesets/legacy.json', type: 'blob', sha: 'b'.repeat(40), size: 12 },
+          { path: '.github/workflows/compile-srs.yml', type: 'blob', sha: 'c'.repeat(40), size: 20 },
+          { path: 'sing-sub/nodes/obsolete.json', type: 'blob', sha: 'd'.repeat(40), size: 2 },
         ],
       }),
       json({ sha: 'tree-2' }, 201),

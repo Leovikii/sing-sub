@@ -11,16 +11,18 @@ export interface ExecuteWorkspaceCommand<TSnapshot> {
 export async function executeWorkspaceCommand<TSnapshot>(
   store: WorkspaceStore<TSnapshot>,
   command: ExecuteWorkspaceCommand<TSnapshot>,
-): Promise<PublishWorkspaceResult> {
+): Promise<PublishWorkspaceResult & { snapshot: TSnapshot }> {
   const current = await store.read(command.workspaceId);
   if (current.revision !== command.expectedRevision) {
     throw new WorkspaceConflictError(command.expectedRevision, current.revision);
   }
 
   const next = command.update(structuredClone(current.snapshot));
-  return store.publish({
+  const result = await store.publish({
     workspaceId: command.workspaceId,
     expectedRevision: command.expectedRevision,
+    expectedHeadEtag: current.headEtag,
     snapshot: next,
   });
+  return { ...result, snapshot: next };
 }

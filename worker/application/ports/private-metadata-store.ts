@@ -6,7 +6,7 @@ export interface PrivateCredentialsRead {
 }
 
 export interface PrivateMetadataStore {
-  read(workspaceId: string): Promise<PrivateCredentialsRead | null>;
+  read(workspaceId: string, options?: { allowUnreadableGithubPat?: boolean }): Promise<PrivateCredentialsRead | null>;
   create(credentials: PrivateCredentials): Promise<string>;
   update(credentials: PrivateCredentials, expectedVersion: string): Promise<string>;
 }

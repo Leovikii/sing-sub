@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { syncManifestSchema, type WorkspaceSnapshot } from '../../shared';
-import { exportWorkspaceForSync, SYNC_MANIFEST_PATH } from '../../worker/application/sync/export-workspace';
+import { exportWorkspaceForSync } from '../../worker/application/sync/export-workspace';
+import { SYNC_MANIFEST_PATH } from '../../worker/domain/sync/sync-path';
 import { encodeSyncPath, parseSyncPath } from '../../worker/domain/sync/sync-path';
 import { sha256Hex } from '../../worker/domain/revisions/canonical-json';
 

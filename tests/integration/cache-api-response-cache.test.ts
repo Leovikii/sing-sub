@@ -33,6 +33,15 @@ describe('CacheApiResponseCache', () => {
     await expect(cache.get(identity)).resolves.toMatchObject({ body: new Uint8Array([1]) });
   });
 
+  it('allows the full 128-character profile name in a separately versioned cache key', async () => {
+    const cache = new CacheApiResponseCache(new InMemoryCacheApi());
+    const versioned = { ...identity, version: 4, entityId: 'x'.repeat(128) };
+    const payload = { body: new Uint8Array([1]), contentType: 'application/json' };
+    await cache.put(versioned, payload, 86400);
+    await expect(cache.get(versioned)).resolves.toEqual(payload);
+    await expect(cache.get({ ...versioned, version: 1 })).resolves.toBeNull();
+  });
+
   it('treats eviction as a cache miss', async () => {
     const api = new InMemoryCacheApi();
     const cache = new CacheApiResponseCache(api);

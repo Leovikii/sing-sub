@@ -41,9 +41,10 @@ export async function connectGithubSync(
 ): Promise<GithubSyncConnectionResult> {
   const connection = await factory.connect(request);
   for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
-    const current = await store.read(workspaceId);
+    const current = await store.read(workspaceId, { allowUnreadableGithubPat: true });
     const updatedAt = new Date().toISOString();
     const next = privateCredentialsSchema.parse({
+      ...current?.credentials,
       schemaVersion: 1,
       workspaceId,
       github: connection,
@@ -65,12 +66,14 @@ export async function disconnectGithubSync(
   workspaceId: string,
 ): Promise<GithubSyncConnectionResult> {
   for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
-    const current = await store.read(workspaceId);
+    const current = await store.read(workspaceId, { allowUnreadableGithubPat: true });
     if (!current) return { connected: false };
     const updatedAt = new Date().toISOString();
     const next = privateCredentialsSchema.parse({
+      ...current.credentials,
       schemaVersion: 1,
       workspaceId,
+      github: undefined,
       updatedAt,
     });
     try {

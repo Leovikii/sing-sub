@@ -4,10 +4,11 @@ import { gzipSync } from 'node:zlib';
 const MAX_APP_JS_GZIP_KIB = 285.81;
 const MAX_EDITOR_JS_GZIP_KIB = 120;
 const MAX_TOTAL_JS_GZIP_KIB = 405.81;
+const MAX_CSS_GZIP_KIB = 40;
 const assetsDirectory = new URL('../dist/assets/', import.meta.url);
-const files = (await readdir(assetsDirectory)).filter((file) => file.endsWith('.js'));
+const files = (await readdir(assetsDirectory)).filter(file => /\.(?:js|css)$/.test(file));
 
-if (files.length === 0) {
+if (!files.some(file => file.endsWith('.js')) || !files.some(file => file.endsWith('.css'))) {
   throw new Error('No production JavaScript assets found; run the production build first.');
 }
 
@@ -24,12 +25,14 @@ if (editorEntries.length !== 1) {
 }
 
 const editorBytes = editorEntries[0].gzipBytes;
-const totalBytes = entries.reduce((total, entry) => total + entry.gzipBytes, 0);
+const totalBytes = entries.filter(entry => entry.file.endsWith('.js')).reduce((total, entry) => total + entry.gzipBytes, 0);
+const cssKiB = entries.filter(entry => entry.file.endsWith('.css')).reduce((total, entry) => total + entry.gzipBytes, 0) / 1024;
 const appBytes = totalBytes - editorBytes;
 const appKiB = appBytes / 1024;
 const editorKiB = editorBytes / 1024;
 const totalKiB = totalBytes / 1024;
 const failures = [];
+if (cssKiB > MAX_CSS_GZIP_KIB) failures.push(`CSS: ${cssKiB.toFixed(2)} KiB > ${MAX_CSS_GZIP_KIB.toFixed(2)} KiB`);
 
 if (appKiB > MAX_APP_JS_GZIP_KIB) {
   failures.push(`ordinary app: ${appKiB.toFixed(2)} KiB > ${MAX_APP_JS_GZIP_KIB.toFixed(2)} KiB`);
@@ -58,5 +61,6 @@ console.log(
     `ordinary app ${appKiB.toFixed(2)} / ${MAX_APP_JS_GZIP_KIB.toFixed(2)} KiB gzip`,
     `CodeEditor ${editorKiB.toFixed(2)} / ${MAX_EDITOR_JS_GZIP_KIB.toFixed(2)} KiB gzip`,
     `total ${totalKiB.toFixed(2)} / ${MAX_TOTAL_JS_GZIP_KIB.toFixed(2)} KiB gzip`,
+    `CSS ${cssKiB.toFixed(2)} / ${MAX_CSS_GZIP_KIB.toFixed(2)} KiB gzip`,
   ].join('\n'),
 );

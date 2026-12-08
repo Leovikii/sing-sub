@@ -1,6 +1,6 @@
 import type { ApiErrorCode } from '../../shared';
 import { WorkspaceConflictError } from '../application/errors/workspace-conflict';
-import { AssetAlreadyExistsError, AssetNotFoundError } from '../application/errors/asset-errors';
+import { AssetAlreadyExistsError, AssetNotFoundError, InvalidAssetMetadataError } from '../application/errors/asset-errors';
 import { errorResponse } from './security';
 import { SyncBaseInvalidError, SyncConflictError } from '../application/sync/sync-workspace';
 import { SyncTreeValidationError } from '../application/sync/import-sync-tree';
@@ -26,11 +26,14 @@ export class HttpError extends Error {
 }
 
 export function toErrorResponse(error: unknown, requestId?: string): Response {
+  if (error instanceof InvalidAssetMetadataError) {
+    return errorResponse('Invalid or ambiguous asset metadata', 400, 'VALIDATION_FAILED', requestId);
+  }
   if (error instanceof AssetNotFoundError) {
     return errorResponse('Asset not found', 404, 'ASSET_NOT_FOUND', requestId);
   }
   if (error instanceof AssetAlreadyExistsError) {
-    return errorResponse('Asset already exists', 409, 'REVISION_CONFLICT', requestId);
+    return errorResponse('Asset already exists', 409, 'ASSET_ALREADY_EXISTS', requestId);
   }
   if (error instanceof WorkspaceConflictError) {
     return errorResponse('Workspace revision conflict', 409, 'REVISION_CONFLICT', requestId, {

@@ -1,16 +1,19 @@
 import { ActionIcon, Group, Paper, Tooltip, useComputedColorScheme } from '@mantine/core';
 import { defaultKeymap, history, historyKeymap, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { json, jsonParseLinter } from '@codemirror/lang-json';
-import { bracketMatching } from '@codemirror/language';
+import { bracketMatching, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { linter, lintKeymap } from '@codemirror/lint';
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
-import { Compartment, EditorState, Transaction } from '@codemirror/state';
+import { Annotation, Compartment, EditorState, Transaction } from '@codemirror/state';
 import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view';
 import { Redo2, Search, Undo2, WandSparkles } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import classes from './CodeEditor.module.css';
 import { mocha } from './mocha';
+
+const externalValue = Annotation.define<boolean>();
+const light = syntaxHighlighting(defaultHighlightStyle);
 
 interface CodeEditorProps {
   value: string;
@@ -90,14 +93,10 @@ export default function CodeEditor({ value, onChange, ariaLabel }: CodeEditorPro
             ...searchKeymap,
             ...lintKeymap,
           ]),
-          EditorView.domEventHandlers({
-            blur: (_event, currentView) => {
-              formatDocument(currentView);
-              return false;
-            },
-          }),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) onChangeRef.current(update.state.doc.toString());
+            if (update.transactions.some(transaction => transaction.docChanged && !transaction.annotation(externalValue))) {
+              onChangeRef.current(update.state.doc.toString());
+            }
             const nextHistoryState = {
               undo: undoDepth(update.state) > 0,
               redo: redoDepth(update.state) > 0,
@@ -110,7 +109,7 @@ export default function CodeEditor({ value, onChange, ariaLabel }: CodeEditorPro
           }),
           EditorState.tabSize.of(2),
           phrasesCompartment.current.of(EditorState.phrases.of(editorPhrases(initialLanguage.current))),
-          themeCompartment.current.of(initialColorScheme.current === 'dark' ? mocha : []),
+          themeCompartment.current.of(initialColorScheme.current === 'dark' ? mocha : light),
           attributesCompartment.current.of(EditorView.contentAttributes.of({
             'aria-label': initialAriaLabel.current,
             'data-testid': 'code-editor-input',
@@ -131,28 +130,31 @@ export default function CodeEditor({ value, onChange, ariaLabel }: CodeEditorPro
     if (view && view.state.doc.toString() !== value) {
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: value },
-        annotations: Transaction.addToHistory.of(false),
+        annotations: [Transaction.addToHistory.of(false), externalValue.of(true)],
       });
     }
   }, [value]);
 
   useEffect(() => {
     const view = viewRef.current;
-    if (view) {
+    if (view && initialLanguage.current !== i18n.language) {
+      initialLanguage.current = i18n.language;
       view.dispatch({ effects: phrasesCompartment.current.reconfigure(EditorState.phrases.of(editorPhrases(i18n.language))) });
     }
   }, [i18n.language]);
 
   useEffect(() => {
     const view = viewRef.current;
-    if (view) {
-      view.dispatch({ effects: themeCompartment.current.reconfigure(colorScheme === 'dark' ? mocha : []) });
+    if (view && initialColorScheme.current !== colorScheme) {
+      initialColorScheme.current = colorScheme;
+      view.dispatch({ effects: themeCompartment.current.reconfigure(colorScheme === 'dark' ? mocha : light) });
     }
   }, [colorScheme]);
 
   useEffect(() => {
     const view = viewRef.current;
-    if (view) {
+    if (view && initialAriaLabel.current !== ariaLabel) {
+      initialAriaLabel.current = ariaLabel;
       view.dispatch({ effects: attributesCompartment.current.reconfigure(EditorView.contentAttributes.of({
         'aria-label': ariaLabel,
         'data-testid': 'code-editor-input',
@@ -163,7 +165,7 @@ export default function CodeEditor({ value, onChange, ariaLabel }: CodeEditorPro
   return (
     <div className={classes.root} data-testid="code-editor-shell">
       <Paper radius={0} px="xs" py={4} className={classes.toolbar} data-testid="code-editor-toolbar">
-        <Group gap={4} wrap="wrap">
+        <Group gap={4} wrap="wrap" onMouseDown={event => event.preventDefault()}>
           <Tooltip label={t('common.undo')}>
             <ActionIcon
               size={44} variant="subtle" aria-label={t('common.undo')} disabled={!historyState.undo}

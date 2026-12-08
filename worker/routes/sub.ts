@@ -5,17 +5,18 @@ import { CacheApiResponseCache } from '../infrastructure/cache/cache-api-respons
 import { buildProfileFromWorkspace } from '../lib/workspace-builder';
 import { errorResponse } from '../lib/security';
 import type { Env } from '../types';
+import { WorkspaceNotFoundError } from '../infrastructure/r2/r2-workspace-errors';
+import { SUBSCRIPTION_TOKEN_PATTERN } from '../application/ports/auth-token-service';
+import { SAFE_ENTITY_NAME } from '../../shared';
 
 const ALLOWED_UA_PATTERNS = ['sing-box', 'SFI', 'SFA', 'SFM', 'SFT'];
-const SAFE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
-const CACHE_TTL_SECONDS = 300;
+const CACHE_TTL_SECONDS = 86400;
 
-function subscriptionResponse(config: string): Response {
+function subscriptionResponse(config: string | Uint8Array<ArrayBuffer>): Response {
   return new Response(config, {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-cache',
-      'Profile-Update-Interval': '3600',
+      'Profile-Update-Interval': '1',
     },
   });
 }
@@ -24,8 +25,9 @@ async function subscriptionWorkspace(token: string, env: Env) {
   try {
     const services = createPrimaryWorkspaceServices(env);
     return await authenticateSubscriptionAccess(token, services.workspaceStore, services.tokenService);
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof WorkspaceNotFoundError) return null;
+    throw error;
   }
 }
 
@@ -58,33 +60,34 @@ export async function handleSubscription(
   env: Env,
   token: string,
   name: string,
+  context?: ExecutionContext,
 ): Promise<Response> {
   const userAgent = request.headers.get('User-Agent') || '';
   if (!ALLOWED_UA_PATTERNS.some(pattern => userAgent.includes(pattern))) {
     return errorResponse('Forbidden', 403, 'FORBIDDEN');
   }
-  if (!SAFE_NAME.test(name)) return errorResponse('Invalid subscription link', 400, 'VALIDATION_FAILED');
+  if (name.length > 128 || !SAFE_ENTITY_NAME.test(name)) return errorResponse('Invalid subscription link', 400, 'VALIDATION_FAILED');
+  if (!SUBSCRIPTION_TOKEN_PATTERN.test(token)) return errorResponse('Invalid subscription link', 404, 'NOT_FOUND');
   const workspace = await subscriptionWorkspace(token, env);
   if (!workspace) return errorResponse('Invalid subscription link', 404, 'NOT_FOUND');
   const profile = workspace.snapshot.profiles.find(candidate => candidate.name === name);
   if (!profile) return errorResponse('Profile not found', 404, 'NOT_FOUND');
 
   const identity: RevisionedCacheIdentity = {
+    version: 4,
     workspaceId: workspace.workspaceId,
     revision: workspace.revision,
-    entityId: `profile-v4-${name}`,
+    entityId: name,
   };
   const cached = await cacheGet(identity);
-  if (cached) return subscriptionResponse(new TextDecoder().decode(cached.body));
+  if (cached) return subscriptionResponse(cached.body);
 
-  try {
-    const config = await buildProfileFromWorkspace(profile, workspace.snapshot);
-    await cachePut(identity, {
-      body: new TextEncoder().encode(config),
-      contentType: 'application/json; charset=utf-8',
-    });
-    return subscriptionResponse(config);
-  } catch {
-    return errorResponse('Subscription build failed', 500, 'INTERNAL_ERROR');
-  }
+  const config = await buildProfileFromWorkspace(profile, workspace.snapshot);
+  const cacheWrite = cachePut(identity, {
+    body: new Uint8Array(new TextEncoder().encode(config)),
+    contentType: 'application/json; charset=utf-8',
+  });
+  if (context) context.waitUntil(cacheWrite);
+  else await cacheWrite;
+  return subscriptionResponse(config);
 }

@@ -1,5 +1,5 @@
 import type { WorkspaceSnapshot } from '../../../../shared';
-import { executeWorkspaceCommand } from '../execute-workspace-command';
+import { WorkspaceConflictError } from '../../errors/workspace-conflict';
 import type { WorkspaceStore } from '../../ports/workspace-store';
 
 export interface UpdateWorkspaceSettingsCommand {
@@ -10,22 +10,27 @@ export interface UpdateWorkspaceSettingsCommand {
   rotateSubscriptionToken: boolean;
 }
 
-export function updateWorkspaceSettings(
+export async function updateWorkspaceSettings(
   store: WorkspaceStore<WorkspaceSnapshot>,
   command: UpdateWorkspaceSettingsCommand,
 ) {
-  return executeWorkspaceCommand(store, {
+  const current = await store.read(command.workspaceId);
+  if (current.revision !== command.expectedRevision) {
+    throw new WorkspaceConflictError(command.expectedRevision, current.revision);
+  }
+  if (!command.rotateSubscriptionToken) return current;
+  const snapshot = {
+    ...current.snapshot,
+    revisionId: command.revisionId,
+    previousRevisionId: current.revision,
+    createdAt: command.createdAt,
+    settings: { ...current.snapshot.settings, tokenVersion: current.snapshot.settings.tokenVersion + 1 },
+  };
+  const { revision } = await store.publish({
     workspaceId: command.workspaceId,
-    expectedRevision: command.expectedRevision,
-    update: snapshot => ({
-      ...snapshot,
-      revisionId: command.revisionId,
-      previousRevisionId: command.expectedRevision,
-      createdAt: command.createdAt,
-      settings: {
-        ...snapshot.settings,
-        tokenVersion: snapshot.settings.tokenVersion + (command.rotateSubscriptionToken ? 1 : 0),
-      },
-    }),
+    expectedRevision: current.revision,
+    expectedHeadEtag: current.headEtag,
+    snapshot,
   });
+  return { workspaceId: command.workspaceId, revision, snapshot };
 }

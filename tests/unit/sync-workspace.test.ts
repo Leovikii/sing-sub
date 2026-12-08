@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { WorkspaceSnapshot } from '../../shared';
 import type {
   SyncDownload,
-  SyncFile,
   SyncGateway,
   SyncPushCommand,
   SyncRepositoryConnection,
 } from '../../worker/application/ports/sync-gateway';
 import { saveProfiles } from '../../worker/application/commands/profiles/save-profiles';
-import { exportSyncBusinessFiles, SYNC_MANIFEST_PATH } from '../../worker/application/sync/export-workspace';
+import { exportSyncBusinessFiles } from '../../worker/application/sync/export-workspace';
+import { SYNC_MANIFEST_PATH, type SyncFile } from '../../worker/domain/sync/sync-path';
 import {
   getWorkspaceSyncStatus,
   pullWorkspaceFromGithub,
@@ -16,7 +16,7 @@ import {
   SyncConflictError,
 } from '../../worker/application/sync/sync-workspace';
 import { InMemoryWorkspaceStore } from '../fakes/in-memory-workspace-store';
-import { sha256Hex } from '../../worker/domain/revisions/canonical-json';
+import { compareLegacyKeys, sha256Hex } from '../../worker/domain/revisions/canonical-json';
 
 function snapshot(note = 'base'): WorkspaceSnapshot {
   return {
@@ -76,6 +76,39 @@ const connection: SyncRepositoryConnection = {
 };
 
 describe('safe directional GitHub sync', () => {
+  it('recognizes the previous collation hash on an existing v4 base', async () => {
+    const source = snapshotWithTemplate('route-first');
+    source.assets.templates.default.content = { z: 1, A: 2, Z: 3 };
+    const legacy = await exportSyncBusinessFiles(source, 4, compareLegacyKeys);
+    expect(legacy.contentHash).not.toBe((await exportSyncBusinessFiles(source)).contentHash);
+    source.sync = { status: 'synced', baseWorkspaceRevision: source.revisionId, baseRemoteRevision: 'commit-1',
+      baseContentHash: legacy.contentHash, baseFormatVersion: 4, baseRepository: 'owner/private-data' };
+    const store = new InMemoryWorkspaceStore('primary', source);
+    const gateway = new FakeSyncGateway();
+    gateway.files = legacy.files;
+    await expect(getWorkspaceSyncStatus({ workspaceStore: store, gateway, connection }, 'primary')).resolves.toMatchObject({
+      status: 'synced', local: { changedFromBase: false }, remote: { changedFromBase: false },
+    });
+  });
+
+  it('retains the v2 remote baseline after a confirmed pull and can safely push v4', async () => {
+    const store = new InMemoryWorkspaceStore('primary', snapshot());
+    const gateway = new FakeSyncGateway();
+    gateway.files = (await exportSyncBusinessFiles(snapshot('legacy'), 2)).files;
+    const dependencies = { workspaceStore: store, gateway, connection };
+    const pulled = await pullWorkspaceFromGithub(dependencies, {
+      workspaceId: 'primary', expectedRevision: 'revision-1', overwrite: true,
+    });
+    expect((await store.read('primary')).snapshot.sync.baseFormatVersion).toBe(2);
+    await expect(getWorkspaceSyncStatus(dependencies, 'primary')).resolves.toMatchObject({
+      canPush: true, requiresResolution: false,
+    });
+    await expect(pushWorkspaceToGithub(dependencies, {
+      workspaceId: 'primary', expectedRevision: pulled.revision, overwrite: false,
+    })).resolves.toMatchObject({ action: 'pushed' });
+    expect((await store.read('primary')).snapshot.sync.baseFormatVersion).toBe(4);
+  });
+
   it('preserves manual timestamps only for unchanged imported assets, including missing legacy times', async () => {
     const local = snapshotWithTemplate('route-first');
     const modifiedAt = '2026-07-15T04:00:00.000Z';

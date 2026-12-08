@@ -1,8 +1,4 @@
-export interface SyncFile {
-  path: string;
-  content: string;
-  contentHash: string;
-}
+import type { SyncFile } from '../../domain/sync/sync-path';
 
 export interface SyncDownload {
   remoteRevision: string;
