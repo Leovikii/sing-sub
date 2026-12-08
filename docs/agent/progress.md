@@ -34,6 +34,7 @@
 ### P2 · 收尾与真实环境验收
 - [x] **#9** `src-react/stores/session.ts`：`preservingDraft` 期间 `clear()` 保留 `settings`
 - [x] **#10** `github-sync-gateway.ts` `readTree` 校验 `entry.sha` 为 `/^[a-f0-9]{40,64}$/`；`src-react/app/session.ts` 末尾 `import` 移回顶部
+- [ ] **生产部署修复**：`2674489` 构建完成，组织 `PUT` 返回 `400 / 12062`。已复现该错误并验证仅更新 `session_duration` 的 `PATCH`、回读及幂等重跑，待重新部署。
 - [ ] **隔离账号实测**：验证全新组织、OTP + Passkey 自动唤起、分层长会话、多管理员、旧订阅刷新、自定义域名与常驻重跑幂等性
 - [ ] **兼容代码退场**：核对真实迁移副本与 [3.1.6 兼容退场清单](./3.2.0-alpha-plan.md#既有-316-兼容退场清单) 后，删除 `scripts/prepare-workspace-upgrade.mjs`、`worker/compat/v3.2.0`、`worker/compat/v3.1.6`、旧快照/同步兼容与 `LegacyOrderImport`
 

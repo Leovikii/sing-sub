@@ -127,11 +127,9 @@ export async function prepareAccessOrganization(api, accountId, sessionDuration 
     throw new Error('Cloudflare returned an unknown Zero Trust organization session duration');
   }
   if (!currentDuration || durationSeconds(currentDuration) < durationSeconds(sessionDuration)) {
-    const body = { ...organization.result, session_duration: sessionDuration };
-    delete body.created_at;
-    delete body.updated_at;
-    const { result } = await api(organizationPath, { method: 'PUT', body });
-    if (!(durationSeconds(result?.session_duration) >= durationSeconds(sessionDuration))) {
+    await api(organizationPath, { method: 'PATCH', body: { session_duration: sessionDuration } });
+    const updated = await getOrganization();
+    if (!(durationSeconds(updated?.result?.session_duration) >= durationSeconds(sessionDuration))) {
       throw new Error('Cloudflare did not return the expected Zero Trust organization session duration');
     }
   }

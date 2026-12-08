@@ -35,7 +35,8 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
   const organizationDesign = { header_text: 'Existing design' };
   let organization = installed
     ? { name: 'Existing team', auth_domain: issuer, login_design: organizationDesign, session_duration: options.organizationDuration ?? '240h',
-      created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-07T00:00:00Z' }
+      created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-07T00:00:00Z',
+      service_token_inactivity: { enabled: false, action: null, inactivity_threshold_days: null } }
     : null;
   let subdomainExists = installed;
   let app: Record<string, unknown> | undefined = options.conflictingApp
@@ -99,10 +100,12 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
           organization = { ...body, auth_domain: issuer };
         }
         if (method === 'PUT') {
-          expect(body).toMatchObject({ name: 'Existing team', auth_domain: issuer, login_design: organizationDesign });
-          expect(body).not.toHaveProperty('created_at');
-          expect(body).not.toHaveProperty('updated_at');
-          organization = body;
+          return Response.json({ success: false, errors: [{ code: 12062, message: 'invalid_org_config' }] }, { status: 400 });
+        }
+        if (method === 'PATCH') {
+          expect(body).toEqual({ session_duration: expect.any(String) });
+          organization = { ...organization!, ...body };
+          return success(null);
         }
         return organization ? success(organization) : Response.json({
           success: false, errors: [{ code: 1234, message: 'Access organization not initialized' }],
@@ -259,9 +262,11 @@ describe('Cloudflare deployment', () => {
     const args = { ...f.args, environment: { ...environment, SING_SUB_ACCESS_GLOBAL_SESSION_DURATION: '720h' } };
     await deployCloudflare(args);
     await deployCloudflare(args);
-    const updates = f.request.mock.calls.filter(([url, init]) => url.endsWith('/access/organizations') && init?.method === 'PUT');
+    const updates = f.request.mock.calls.filter(([url, init]) => url.endsWith('/access/organizations') && init?.method === 'PATCH');
     expect(updates).toHaveLength(1);
-    expect(JSON.parse(String(updates[0][1]?.body))).toMatchObject({ session_duration: '720h' });
+    expect(JSON.parse(String(updates[0][1]?.body))).toEqual({ session_duration: '720h' });
+    const reads = f.calls.filter(call => call === 'GET ' + scope + '/access/organizations');
+    expect(reads).toHaveLength(3);
   });
 
   it('flags a policy session that would override the intended application duration', async () => {
