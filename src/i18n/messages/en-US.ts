@@ -90,6 +90,9 @@ export default {
   },
   remote: {
     create: 'New remote subscription',
+    daily: 'Daily',
+    threeDays: '3 days',
+    REMOTE_LIMIT: 'Up to 10 subscriptions can update automatically. Switch to manual updates.',
     week: '7 days',
     source: 'Node source',
     local: 'Local nodes',

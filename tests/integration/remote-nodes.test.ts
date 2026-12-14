@@ -31,10 +31,10 @@ async function setup() {
     return parsed.data ?? parsed.error;
   };
   const { revision } = await api('/api/bootstrap');
-  const bind = (expectedRevision = revision, target = path) => api(base, 'PUT', { path: target, expectedRevision, url, userAgent, intervalHours: 6 });
+  const bind = (expectedRevision = revision, target = path) => api(base, 'PUT', { path: target, expectedRevision, url, userAgent, intervalHours: 24 });
   const credentials = async () => (await bucket.get(r2ObjectKeys.privateCredentials('primary')))?.text();
   const store = new R2WorkspaceStore(bucket);
-  const cron = (hours: number) => worker.scheduled({ cron: '0 * * * *', scheduledTime: Date.now() + hours * 3600000 } as ScheduledController, env);
+  const cron = (hours: number) => worker.scheduled({ cron: '17 3 * * *', scheduledTime: Date.now() + hours * 3600000 } as ScheduledController, env);
   return { api, source, env, bucket, store, credentials, revision, bind, cron, request };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -120,7 +120,81 @@ describe('remote subscriptions', () => {
     expect((await api(base + '/preview', 'POST', { path })).stats.nodeCount).toBe(1);
   });
 
-  it('limits hourly downloads, progresses past failures and skips disabled subscriptions', async () => {
+  it('caps automatic bindings before download, allowing edits, manual bindings and freed slots', async () => {
+    const { api, bind, revision, request, credentials } = await setup();
+    for (const intervalHours of [6, 12]) {
+      expect((await api(base, 'PUT', { path, url, expectedRevision: revision, intervalHours }, 400)).code).toBe('VALIDATION_FAILED');
+    }
+    let expectedRevision = revision;
+    for (let i = 0; i < 10; i++) {
+      expectedRevision = (await bind(expectedRevision, 'sing-sub/nodes/n' + i + '.json')).revision;
+    }
+    const first = 'sing-sub/nodes/n0.json';
+    expectedRevision = (await api(base, 'PUT', { path: first, expectedRevision, intervalHours: 72 })).revision;
+    request.mockClear();
+    const before = await credentials();
+    expect((await api(base, 'PUT', { path, url, expectedRevision }, 422)).code).toBe('REMOTE_LIMIT');
+    expect(request).not.toHaveBeenCalled();
+    expect(await credentials()).toBe(before);
+    expectedRevision = (await api(base, 'PUT', { path, url, expectedRevision, intervalHours: 0 })).revision;
+    expect((await api(base, 'PUT', { path, expectedRevision, intervalHours: 168 }, 422)).code).toBe('REMOTE_LIMIT');
+    expectedRevision = (await api(base, 'PUT', { path: first, expectedRevision, intervalHours: 0 })).revision;
+    expect((await api(base, 'PUT', { path, expectedRevision, intervalHours: 168 })).success).toBe(true);
+  });
+
+  it('shares DNS per daily run, bounds concurrency and commits completed downloads at the request limit', async () => {
+    const { api, source, revision, store, cron, env } = await setup();
+    let expectedRevision = revision;
+    let active = 0;
+    let peak = 0;
+    let redirects = false;
+    const network = vi.fn(async (input: RequestInfo | URL) => {
+      const target = new URL(String(input));
+      if (target.hostname === 'cloudflare-dns.com') {
+        return Response.json({ Status: 0, Answer: target.searchParams.get('type') === 'A' ? [{ type: 1, data: '1.1.1.1' }] : [] });
+      }
+      if (!redirects) return new Response(source.body);
+      active++;
+      peak = Math.max(active, peak);
+      await new Promise(resolve => setTimeout(resolve, 8));
+      active--;
+      const hop = Number(target.searchParams.get('hop') ?? 0);
+      if (hop === 3) return new Response('http://proxy.example:8080#new');
+      target.searchParams.set('hop', String(hop + 1));
+      return Response.redirect(target.href);
+    });
+    stubAccessKeys(network);
+    for (let i = 0; i < 10; i++) {
+      expectedRevision = (await api(base, 'PUT', { path: 'sing-sub/nodes/n' + i + '.json', expectedRevision,
+        url: 'https://provider.example/' + i })).revision;
+    }
+    redirects = true;
+    network.mockClear();
+    await worker.scheduled({ cron: '0 * * * *', scheduledTime: Date.now() + 86400000 } as ScheduledController, env);
+    expect(network).not.toHaveBeenCalled();
+    const publish = vi.spyOn(R2WorkspaceStore.prototype, 'publish').mockRejectedValueOnce(new WorkspaceConflictError('a', 'b'));
+    await cron(24);
+    expect(peak).toBe(4);
+    expect(network).toHaveBeenCalledTimes(40);
+    const dnsCalls = () => network.mock.calls.filter(([target]) => String(target).startsWith('https://cloudflare-dns.com/'));
+    expect(dnsCalls()).toHaveLength(2);
+    expect(publish).toHaveBeenCalledTimes(2);
+    const current = await store.read('primary');
+    expect(current.snapshot.previousRevisionId).toBe(expectedRevision);
+    const updatedCount = async () => Object.values((await store.read('primary')).snapshot.assets.nodes)
+      .filter(asset => JSON.stringify(asset.content).includes('"new"')).length;
+    const updated = await updatedCount();
+    expect(updated).toBeGreaterThan(0);
+    expect(updated).toBeLessThan(10);
+    const states = await new R2PrivateMetadataStore(env.WORKSPACE_BUCKET, secret).observations('primary');
+    expect(Object.keys(states)).toHaveLength(updated);
+    network.mockClear();
+    await cron(25);
+    expect(dnsCalls()).toHaveLength(2);
+    expect(await updatedCount()).toBe(10);
+  });
+
+  it('applies the one-hour grace once per day and skips disabled subscriptions', async () => {
     const { api, bind, cron, source, revision, request, store } = await setup();
     let expected = revision;
     for (const name of ['one', 'two', 'three', 'four', 'five']) {
@@ -130,9 +204,11 @@ describe('remote subscriptions', () => {
     const disabled = await api(base, 'PUT', { path: 'sing-sub/nodes/five.json', expectedRevision: expected, intervalHours: 0 });
     expect(request).not.toHaveBeenCalled();
     source.body = 'invalid';
-    await cron(7);
-    expect(request).toHaveBeenCalledTimes(3);
-    await cron(8);
+    await cron(22.9);
+    expect(request).not.toHaveBeenCalled();
+    await cron(23);
+    expect(request).toHaveBeenCalledTimes(4);
+    await cron(24);
     expect(request).toHaveBeenCalledTimes(4);
     const assets = await api('/api/assets');
     expect(assets.nodes.filter((item: { remoteSubscription: { lastErrorCode?: string } }) =>
@@ -162,13 +238,13 @@ describe('remote subscriptions', () => {
     request.mockClear();
     await cron(1);
     expect(request).not.toHaveBeenCalled();
-    await cron(7);
-    await cron(8);
+    await cron(24);
+    await cron(25);
     expect(request).toHaveBeenCalledTimes(2);
     expect((await store.read('primary')).revision).toBe(second.revision);
     source.body = 'http://proxy.example:8080#updated';
     const publish = vi.spyOn(R2WorkspaceStore.prototype, 'publish').mockRejectedValueOnce(new WorkspaceConflictError('a', 'b'));
-    await cron(14);
+    await cron(48);
     expect(publish).toHaveBeenCalledTimes(2);
     expect(request).toHaveBeenCalledTimes(4);
     const current = await store.read('primary');

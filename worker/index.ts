@@ -1,7 +1,7 @@
 import { handleRemoteNodes } from './routes/remote-nodes';
 import { createPrimaryWorkspaceServices } from './composition/primary-workspace-services';
 import { refreshRemote } from './application/commands/subscription/refresh';
-import { fetchSubscription } from './infrastructure/subscription/fetch';
+import { scheduledDownloader } from './infrastructure/subscription/fetch';
 import { handlePutMetadata } from './routes/metadata';
 import type { Env } from './types';
 import { handleBootstrap, handleGetSettings, handlePutSettings } from './routes/auth';
@@ -25,16 +25,14 @@ import { WorkspaceNotFoundError } from './infrastructure/r2/r2-workspace-errors'
 
 export default {
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    if (controller.cron === '0 * * * *') {
-      try {
-        await refreshRemote({ ...createPrimaryWorkspaceServices(env), download: fetchSubscription },
-          PRIMARY_WORKSPACE_ID, new Date(controller.scheduledTime ?? Date.now()).toISOString());
-      } catch (error) {
-        if (!(error instanceof WorkspaceNotFoundError)) throw error;
-      }
-      return;
-    }
     if (controller.cron !== '17 3 * * *') return;
+    let refreshFailed = false;
+    try {
+      await refreshRemote({ ...createPrimaryWorkspaceServices(env), download: scheduledDownloader() },
+        PRIMARY_WORKSPACE_ID, new Date(controller.scheduledTime ?? Date.now()).toISOString());
+    } catch (error) {
+      refreshFailed = !(error instanceof WorkspaceNotFoundError);
+    }
     const retention = new R2RetentionService(env.WORKSPACE_BUCKET);
     const budget = new R2UsageBudgetService(env.WORKSPACE_BUCKET, r2BudgetConfigFromEnvironment(env));
     try {
@@ -49,6 +47,7 @@ export default {
     if (usage.level !== 'normal') {
       logEvent('warn', { operation: 'workspace.storage', level: usage.level, totalBytes: usage.totalBytes, objectCount: usage.objectCount });
     }
+    if (refreshFailed) throw new Error('Scheduled subscription refresh failed');
   },
 
   async fetch(request: Request, env: Env, context?: ExecutionContext): Promise<Response> {

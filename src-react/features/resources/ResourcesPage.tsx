@@ -448,7 +448,9 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                       <Switch styles={{ body: { minHeight: 44, alignItems: 'center' } }} label={t('remote.auto')} checked={!!hours} disabled={saving} mih={44}
                         onChange={event => patch({ hours: event.currentTarget.checked ? 24 : 0 })} />
                       {!!hours && <Select styles={inputStyles} label={t('remote.period')} disabled={saving} value={hours} allowDeselect={false}
-                        data={([6, 12, 24, 72, 168] as const).map(value => ({ value, label: value === 168 ? t('remote.week') : value + 'h' }))}
+                        data={([24, 72, 168] as const).map(value => ({
+                          value, label: t(value === 24 ? 'remote.daily' : value === 72 ? 'remote.threeDays' : 'remote.week'),
+                        }))}
                         onChange={value => patch({ hours: value ?? 24 })} />}
                       <TextInput styles={inputStyles} label={t('remote.prefix')} value={prefix} maxLength={128} disabled={saving}
                         onChange={event => patch({ prefix: event.currentTarget.value, preview: undefined })} />

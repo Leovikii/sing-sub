@@ -1058,6 +1058,7 @@ test('React creates a remote node set without an editor download and validates i
   await expect(dialog.getByText('仅支持公网 HTTPS 链接')).toBeVisible();
   await link.fill('https://provider.example/sub');
   await dialog.getByRole('combobox', { name: '更新周期' }).click();
+  await expect(page.getByRole('option')).toHaveText(['每天', '3 天', '7 天']);
   await page.getByRole('option', { name: '7 天' }).click();
   await dialog.getByLabel('节点名前缀').fill('A ');
   await expect(save).toBeEnabled();

@@ -3,7 +3,7 @@ import { canonicalJson } from '../../../domain/revisions/canonical-json';
 import { convertSubscription, EmptySubscriptionError } from '../../../domain/subscription/converter';
 import { markSyncLocalChange } from '../../../domain/sync/sync-state';
 import { WorkspaceConflictError } from '../../errors/workspace-conflict';
-import { RemoteError, type Download, type Downloader, type RemoteStore, type RemoteSource } from '../../ports/remote-subscription';
+import { DownloadBudgetExceeded, RemoteError, type Download, type Downloader, type RemoteStore, type RemoteSource } from '../../ports/remote-subscription';
 import type { WorkspaceStore } from '../../ports/workspace-store';
 import { AssetNotFoundError } from '../../errors/asset-errors';
 
@@ -56,40 +56,54 @@ export async function refreshRemote(services: RemoteServices, workspaceId: strin
     const config = observed(editor.remoteSubscription!, states);
     const last = config.lastCheckedAt ?? config.lastUpdatedAt;
     return { asset, editor, config, dueAt: (last ? Date.parse(last) : 0) + config.intervalHours * 3600000 };
-  }).filter(item => manual || (item.config.enabled && item.config.intervalHours && item.dueAt <= Date.parse(now)))
-    .sort((a, b) => a.dueAt - b.dueAt).slice(0, 3);
+  }).filter(item => manual || (item.config.enabled && item.config.intervalHours && item.dueAt - 3600000 <= Date.parse(now)))
+    .sort((a, b) => a.dueAt - b.dueAt);
   const fetched = cached ?? new Map<string, Promise<Awaited<ReturnType<typeof convertSource>>>>();
   const updates: Record<string, RemoteSubscription> = {};
   let changed = false;
   let failure: RemoteError | undefined;
-  let details;
-  for (const { asset, editor, config } of due) {
-    const id = config.bindingId;
-    try {
-      const key = JSON.stringify([asset.path, id, config.tagPrefix]);
-      if (cached && !cached.has(key)) continue;
-      if (!fetched.has(key)) {
-        fetched.set(key, vault.source(workspaceId, asset.path, id).then(source => convertSource(download, source, config.tagPrefix)));
+  let details: Pick<Awaited<ReturnType<typeof convertSource>>, 'stats' | 'subscriptionInfo'> | undefined;
+  let exhausted = false;
+  const queue = due.values();
+  async function run() {
+    while (!exhausted) {
+      const nextItem = queue.next();
+      if (nextItem.done) return;
+      const { asset, editor, config } = nextItem.value;
+      const id = config.bindingId;
+      try {
+        const key = JSON.stringify([asset.path, id, config.tagPrefix]);
+        if (cached && !cached.has(key)) continue;
+        if (!fetched.has(key)) {
+          fetched.set(key, vault.source(workspaceId, asset.path, id).then(source => convertSource(download, source, config.tagPrefix)));
+        }
+        const { outbounds, stats, subscriptionInfo } = await fetched.get(key)!;
+        if (manual) details = { stats, subscriptionInfo };
+        const old = collection(asset);
+        const next: RemoteSubscription = { ...config, ...stats, subscriptionInfo, lastStatus: 'ok', lastCheckedAt: now };
+        delete next.lastErrorCode;
+        updates[id] = next;
+        if (canonicalJson(old.outbounds) === canonicalJson(outbounds)) continue;
+        asset.content = { ...old, outbounds } as JsonAsset['content'];
+        asset.updatedAt = now;
+        snapshot.metadata!.entities[asset.path].updatedAt = now;
+        const persisted = { ...next, lastUpdatedAt: now };
+        delete persisted.lastCheckedAt;
+        editor.remoteSubscription = persisted;
+        changed = true;
+      } catch (error) {
+        if (error instanceof DownloadBudgetExceeded) {
+          // Deferred entries stay due. Other in-flight results still participate in the CAS.
+          if (cached) continue;
+          exhausted = true;
+          return;
+        }
+        failure = error instanceof RemoteError ? error : new RemoteError('REMOTE_FETCH');
+        updates[id] = { ...config, lastCheckedAt: now, lastStatus: 'error', lastErrorCode: failure.code };
       }
-      const { outbounds, stats, subscriptionInfo } = await fetched.get(key)!;
-      details = { stats, subscriptionInfo };
-      const old = collection(asset);
-      const next: RemoteSubscription = { ...config, ...stats, subscriptionInfo, lastStatus: 'ok', lastCheckedAt: now };
-      delete next.lastErrorCode;
-      updates[id] = next;
-      if (canonicalJson(old.outbounds) === canonicalJson(outbounds)) continue;
-      asset.content = { ...old, outbounds } as JsonAsset['content'];
-      asset.updatedAt = now;
-      snapshot.metadata!.entities[asset.path].updatedAt = now;
-      const persisted = { ...next, lastUpdatedAt: now };
-      delete persisted.lastCheckedAt;
-      editor.remoteSubscription = persisted;
-      changed = true;
-    } catch (error) {
-      failure = error instanceof RemoteError ? error : new RemoteError('REMOTE_FETCH');
-      updates[id] = { ...config, lastCheckedAt: now, lastStatus: 'error', lastErrorCode: failure.code };
     }
   }
+  await Promise.all(Array.from({ length: Math.min(4, due.length) }, run));
   if (changed) {
     snapshot.createdAt = now;
     snapshot.previousRevisionId = revision;
@@ -102,7 +116,7 @@ export async function refreshRemote(services: RemoteServices, workspaceId: strin
       throw error;
     }
   }
-  if (due.length) await vault.observe(workspaceId, updates);
+  if (Object.keys(updates).length) await vault.observe(workspaceId, updates);
   if (manual && failure) throw failure;
   return { revision: snapshot.revisionId, ...details };
 }

@@ -2,6 +2,7 @@ import type { RemoteErrorCode, RemoteSubscription } from '../../../shared';
 import type { parseUserInfo } from '../../domain/subscription/converter';
 
 export type RemoteSource = { url: string; userAgent?: string };
+export class DownloadBudgetExceeded extends Error {}
 export class RemoteError extends Error {
   constructor(readonly code: RemoteErrorCode) { super(code); }
 }

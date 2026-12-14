@@ -2,11 +2,12 @@ import { REMOTE_ERRORS } from '../contracts/errors';
 import { z } from 'zod';
 
 export const entityPathSchema = z.string().regex(/^sing-sub\/(configs|nodes|templates)\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\.json$/);
+export const MAX_AUTO_SUBSCRIPTIONS = 10;
 const counter = z.number().int().nonnegative().optional();
 export const remoteSubscriptionSchema = z.strictObject({
   bindingId: z.uuid(),
   enabled: z.boolean(),
-  intervalHours: z.literal([0, 6, 12, 24, 72, 168]),
+  intervalHours: z.literal([0, 24, 72, 168]),
   host: z.string().max(260).regex(/^[a-zA-Z0-9.:[\]-]+$/),
   tagPrefix: z.string().max(128).optional(),
   lastUpdatedAt: z.iso.datetime().optional(),
@@ -36,7 +37,12 @@ export type EntityMetadata = z.infer<typeof entityMetadataSchema>;
 
 function validateKinds(document: { entities: Record<string, EntityMetadata> }, context: z.RefinementCtx) {
   const paths = new Set<string>();
+  let automatic = 0;
   for (const [path, metadata] of Object.entries(document.entities)) {
+    const subscription = metadata.editor?.remoteSubscription;
+    if (subscription?.enabled && subscription.intervalHours && ++automatic > MAX_AUTO_SUBSCRIPTIONS) {
+      context.addIssue({ code: 'custom', path: ['entities', path], message: 'REMOTE_LIMIT' });
+    }
     const kind = path.split('/')[1];
     if (paths.has(path.toLowerCase()) || (metadata.display && kind !== 'templates') ||
         (metadata.editor?.remoteSubscription && kind !== 'nodes') ||

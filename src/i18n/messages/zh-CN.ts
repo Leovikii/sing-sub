@@ -90,6 +90,9 @@ export default {
   },
   remote: {
     create: '新建远程订阅',
+    daily: '每天',
+    threeDays: '3 天',
+    REMOTE_LIMIT: '最多自动更新 10 个订阅，可改为手动更新。',
     week: '7 天',
     source: '节点来源',
     local: '本地节点',

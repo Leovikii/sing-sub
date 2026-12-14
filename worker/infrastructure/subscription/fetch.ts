@@ -1,4 +1,4 @@
-import { RemoteError, type RemoteSource } from '../../application/ports/remote-subscription';
+import { DownloadBudgetExceeded, RemoteError, type RemoteSource } from '../../application/ports/remote-subscription';
 import { parseUserInfo } from '../../domain/subscription/converter';
 
 type Requester = (url: string, init: RequestInit) => Promise<Response>;
@@ -83,14 +83,30 @@ async function readBody(response: Response, signal: AbortSignal) {
   }
 }
 
-export async function fetchSubscription(source: RemoteSource, request: Requester = fetch) {
+// One batch per scheduled event. Count DNS queries, redirects and body requests together.
+export function scheduledDownloader(request: Requester = fetch) {
+  const dns = new Map<string, Promise<void>>();
+  let remaining = 40;
+  const limited: Requester = async (url, init) => {
+    if (!remaining) throw new DownloadBudgetExceeded();
+    remaining--;
+    return request(url, init);
+  };
+  return (source: RemoteSource) => fetchSubscription(source, limited, dns);
+}
+
+export async function fetchSubscription(source: RemoteSource, request: Requester = fetch, dns?: Map<string, Promise<void>>) {
   const controller = new AbortController();
   const { signal } = controller;
   const timer = setTimeout(() => controller.abort(), 10000);
   try {
     let url = publicTarget(source.url);
     for (let hop = 0; ; hop++) {
-      await checkDNS(url.hostname, request, signal);
+      const host = url.hostname;
+      const checked = dns?.get(host) ?? checkDNS(host, request, signal);
+      dns?.set(host, checked);
+      await checked;
+      if (signal.aborted) throw new RemoteError('REMOTE_TIMEOUT');
       const response = await request(url.href, {
         redirect: 'manual', signal, cache: 'no-store',
         headers: { 'User-Agent': source.userAgent || 'sing-box/1.14.0' },
@@ -112,7 +128,7 @@ export async function fetchSubscription(source: RemoteSource, request: Requester
     }
   } catch (error) {
     if (signal.aborted) throw new RemoteError('REMOTE_TIMEOUT');
-    if (error instanceof RemoteError) throw error;
+    if (error instanceof DownloadBudgetExceeded || error instanceof RemoteError) throw error;
     throw new RemoteError(error instanceof Error && /certificate|tls|ssl/i.test(error.message) ? 'REMOTE_TLS' : 'REMOTE_FETCH');
   } finally {
     clearTimeout(timer);
