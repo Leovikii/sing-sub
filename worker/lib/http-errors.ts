@@ -3,7 +3,7 @@ import type { ApiErrorCode } from '../../shared';
 import { WorkspaceConflictError } from '../application/errors/workspace-conflict';
 import { AssetAlreadyExistsError, AssetNotFoundError, InvalidAssetMetadataError } from '../application/errors/asset-errors';
 import { errorResponse } from './security';
-import { SyncBaseInvalidError, SyncConflictError } from '../application/sync/sync-workspace';
+import { SyncConflictError } from '../application/sync/sync-workspace';
 import { SyncTreeValidationError } from '../application/sync/import-sync-tree';
 import { GitHubSyncError } from '../infrastructure/github/github-sync-gateway';
 
@@ -70,9 +70,6 @@ export function toErrorResponse(error: unknown, requestId?: string): Response {
     return errorResponse('GitHub synchronization failed', 502, 'INTERNAL_ERROR', requestId, {
       reason: error.code,
     });
-  }
-  if (error instanceof SyncBaseInvalidError) {
-    return errorResponse('GitHub sync base is invalid', 500, 'INTERNAL_ERROR', requestId);
   }
   if (error instanceof HttpError) {
     return errorResponse(error.message, error.status, error.code, requestId, error.details);

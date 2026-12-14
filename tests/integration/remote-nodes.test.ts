@@ -10,7 +10,7 @@ import { exportSyncBusinessFiles } from '../../worker/application/sync/export-wo
 import { WorkspaceConflictError } from '../../worker/application/errors/workspace-conflict';
 
 const path = 'sing-sub/nodes/test.json';
-const url = 'https://1.1.1.1/private?token=never-return';
+const url = 'https://fixture.example/private?token=never-return';
 const userAgent = 'private-agent';
 const base = '/api/nodes/remote';
 const secret = 'test-secret-for-remote-subscription-only';
@@ -19,7 +19,13 @@ async function setup() {
   const env = { WORKSPACE_BUCKET: bucket, SUBSCRIPTION_SIGNING_SECRET: secret, ...accessBindings } as unknown as Env;
   const source = { body: 'http://proxy.example:8080#HK', usage: 42 };
   const request = vi.fn(async () => new Response(source.body, { headers: { 'Subscription-Userinfo': 'total=' + source.usage } }));
-  stubAccessKeys(request);
+  stubAccessKeys(async input => {
+    const target = new URL(String(input));
+    if (target.hostname === 'cloudflare-dns.com') {
+      return Response.json({ Status: 0, Answer: target.searchParams.get('type') === 'A' ? [{ type: 1, data: '1.1.1.1' }] : [] });
+    }
+    return request();
+  });
   const headers = { 'Cf-Access-Jwt-Assertion': await accessAssertion(), 'Content-Type': 'application/json' };
   const api = async (endpoint: string, method = 'GET', payload?: object, status = 200) => {
     const response = await worker.fetch(new Request('https://app.example' + endpoint, { method, headers, body: JSON.stringify(payload) }), env);

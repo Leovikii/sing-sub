@@ -1,4 +1,5 @@
 import { DownloadBudgetExceeded, RemoteError, type RemoteSource } from '../../application/ports/remote-subscription';
+import { socketGet, type Connector } from './socket-http';
 import { parseUserInfo } from '../../domain/subscription/converter';
 
 type Requester = (url: string, init: RequestInit) => Promise<Response>;
@@ -32,7 +33,7 @@ export function publicTarget(input: string, base?: URL) {
   try {
     const url = new URL(input, base);
     const host = url.hostname.replace(/\.$/, '');
-    if (url.protocol !== 'https:' || url.username || url.password || url.hash ||
+    if (url.protocol !== 'https:' || url.port === '0' || url.username || url.password || url.hash ||
       (literal(host) ? !publicAddress(host) : !host.includes('.') ||
         /(^|\.)(localhost|internal|local|home|lan|onion|invalid|arpa)$/.test(host) || !/^[a-z0-9.-]+$/.test(host))) throw new Error();
     return url;
@@ -83,8 +84,20 @@ async function readBody(response: Response, signal: AbortSignal) {
   }
 }
 
+const httpsPorts = new Set(['', '443', '2053', '2083', '2087', '2096', '8443']);
+
+// Both transports run inside the same validated redirect loop and Cron budget.
+export function subscriptionRequester(native: Requester, connector?: Connector): Requester {
+  return async (input, init) => {
+    const url = new URL(input);
+    if (!literal(url.hostname) && httpsPorts.has(url.port)) return native(input, init);
+    const connect = connector ?? (await import('cloudflare:sockets')).connect;
+    return socketGet(url, init, limit, connect);
+  };
+}
+
 // One batch per scheduled event. Count DNS queries, redirects and body requests together.
-export function scheduledDownloader(request: Requester = fetch) {
+export function scheduledDownloader(request: Requester = subscriptionRequester(fetch)) {
   const dns = new Map<string, Promise<void>>();
   let remaining = 40;
   const limited: Requester = async (url, init) => {
@@ -95,7 +108,7 @@ export function scheduledDownloader(request: Requester = fetch) {
   return (source: RemoteSource) => fetchSubscription(source, limited, dns);
 }
 
-export async function fetchSubscription(source: RemoteSource, request: Requester = fetch, dns?: Map<string, Promise<void>>) {
+export async function fetchSubscription(source: RemoteSource, request: Requester = subscriptionRequester(fetch), dns?: Map<string, Promise<void>>) {
   const controller = new AbortController();
   const { signal } = controller;
   const timer = setTimeout(() => controller.abort(), 10000);

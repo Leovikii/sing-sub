@@ -18,9 +18,9 @@
 - 模板来自工作区资源，预览与订阅共用 `builder.ts`，管理字段不进入配置产物，任意合法业务映射（如 `transport.headers`）同名键原样保留。已移除自建规则集与 SRS，保留 sing-box 原生 `route.rule_set` 与外部规则引用。
 
 ## 节点远程订阅、多节点集与兼容退场（ADR-079/080/081）
-- **远程订阅（ADR-079）**：Worker 侧纯领域引擎自动嗅探 sing-box JSON / Clash YAML（Worker 侧 `yaml` ISC，禁入前端）/ Base64 URI，转换为符合 **sing-box 1.14** 规范的 `{ inbounds, outbounds }`（剔除 1.13/1.14 移除字段、`tls.ech.config_path` 等本地路径与结构性出站，更新保留原 `inbounds`，无有效节点报错保留原文件）。仅允许公网 `https://` + SSRF/DoH 校验 + 10s/3 跳/2 MiB 限制。更新周期收敛为 `0 | 24 | 72 | 168`（关闭 / 每天 / 3 天 / 7 天），启用自动更新的订阅硬上限 `10` 个（超限返 `REMOTE_LIMIT`，手动不限）。定时更新合并入每日单条 Cron（`17 3 * * *`，先刷订阅再跑 R2 保留），含 1h 到期宽限、有限并发、同域名 DoH 去重与 40 子请求预算兜底；`outbounds` 不变不写新 revision，有变单次 CAS 提交。
+- **远程订阅（ADR-079）**：Worker 侧纯领域引擎自动嗅探 sing-box JSON / Clash YAML（Worker 侧 `yaml` ISC，禁入前端）/ Base64 URI，转换为符合 **sing-box 1.14** 规范的 `{ inbounds, outbounds }`（剔除 1.13/1.14 移除字段、`tls.ech.config_path` 等本地路径与结构性出站，更新保留原 `inbounds`，无有效节点报错保留原文件）。仅允许公网 `https://` + SSRF/DoH 校验 + 10s/3 跳/2 MiB 限制；普通域名与标准 HTTPS 端口走原生 `fetch()`，公网裸 IP 或非标 HTTPS 端口改走 `cloudflare:sockets`（`secureTransport: 'on'`，仍强制校验 TLS 证书）以绕过 Workers `fetch()` Error 1003 限制。更新周期收敛为 `0 | 24 | 72 | 168`（关闭 / 每天 / 3 天 / 7 天），启用自动更新的订阅硬上限 `10` 个（超限返 `REMOTE_LIMIT`，手动不限）。定时更新合并入每日单条 Cron（`17 3 * * *`，先刷订阅再跑 R2 保留），含 1h 到期宽限、有限并发、同域名 DoH 去重与 40 子请求预算兜底；`outbounds` 不变不写新 revision，有变单次 CAS 提交。
 - **多节点集与格式收敛（ADR-080）**：Profile 使用有序去重 `nodesPaths`，构建按顺序合并并按 `tag` 先到先得去重；改名/删除原子更新引用。入站仅读 `inbounds`、出站仅读 `outbounds`；新保存节点校验根对象、非空 `type`/`tag` 及同方向唯一。
-- **兼容退场（ADR-081）**：生产已稳定运行 `alpha.3`，本轮彻底删除 `3.1.6`/`alpha.1` 历史兼容与离线迁移代码（`prepare-workspace-upgrade`、`worker/compat/*`、`rulesets` 契约与 v3/v4/v2 同步分支、`LegacyOrderImport`）。保留 `/rules/*` 与 `/internal/srs-jobs/*` 显式 404 兜底，及 `alpha.3 → alpha.4` 过渡兼容（`nodesPath` 读、历史数组/单对象节点只读、明文 PAT 读），待 `alpha.4` 上线后再退场。
+- **兼容退场（ADR-081）**：生产已稳定运行 `alpha.3`，本轮彻底删除 `3.1.6`/`alpha.1` 历史兼容与离线迁移代码（`prepare-workspace-upgrade`、`worker/compat/*`、`rulesets` 契约与 v3/v4/v2 同步分支、`LegacyOrderImport`）。保留 `/rules/*` 与 `/internal/srs-jobs/*` 显式 404 兜底，及 `alpha.3 → alpha.4` 过渡兼容（`nodesPath` 读、历史数组/单对象节点只读、明文 PAT 读、`credentials.json` 遗留 `srsCompiler` 读时剥离、失效旧同步基线降级为 `base = null`），待 `alpha.4` 上线完成一次凭据写入与同步后再于下个版本统一退场。
 
 ## 前端与交付（ADR-047–073 汇总）
 - GPL-3.0-only，Catppuccin Mocha Pink 暗色主题，仓库 `Leovikii/sing-sub`，主导航为配置/资源/同步/设置。资源卡近 30 天显示相对时间、其余绝对时间、缺失显示未记录。部署授权与数据恢复解耦。
