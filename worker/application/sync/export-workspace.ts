@@ -36,7 +36,7 @@ export async function hashSyncFiles(files: SyncFile[]): Promise<string> {
 }
 
 export async function exportSyncBusinessFiles(
-  source: SyncBusinessSource, legacyNodesPath = false,
+  source: SyncBusinessSource,
 ): Promise<{
   files: SyncFile[];
   contentHash: string;
@@ -45,11 +45,7 @@ export async function exportSyncBusinessFiles(
   const pure = separateWorkspace(source);
   const entries: { path: string; value: unknown }[] = [];
   for (const profile of pure.profiles) {
-    // Only reconstruct this representation to verify a pre-alpha.4 sync baseline.
-    if (legacyNodesPath && profile.nodesPaths.length > 1) throw new Error('Not a single-path profile');
-    const value = legacyNodesPath ? Object.fromEntries(Object.entries(profile).map(([key, field]) =>
-      key === 'nodesPaths' ? ['nodesPath', profile.nodesPaths[0] ?? ''] : [key, field])) : profile;
-    entries.push({ path: encodeSyncPath('configs', profile.name), value });
+    entries.push({ path: encodeSyncPath('configs', profile.name), value: profile });
   }
   for (const kind of ['nodes', 'templates'] as const) {
     for (const [entityId, asset] of Object.entries(pure.assets[kind])) {

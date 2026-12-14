@@ -11,7 +11,6 @@
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
   gap: var(--mantine-spacing-md);
 }
-.stack { display: grid; gap: var(--mantine-spacing-sm); }
 .card {
   min-width: 0;
   min-height: 194px;

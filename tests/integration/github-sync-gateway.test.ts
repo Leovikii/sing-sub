@@ -123,7 +123,7 @@ describe('GitHub editable sync gateway', () => {
   });
 
   it('downloads only the actual managed tree and keeps manifest informational', async () => {
-    const profile = '{"name":"default","templateUrl":"","nodesPath":"","rules":[],"inboundRules":[],"order":0}';
+    const profile = '{"name":"default","templateUrl":"","nodesPaths":[],"rules":[],"inboundRules":[],"order":0}';
     const manifest = '{"format":"stale"}';
     const metadata = '{"schemaVersion":1,"entities":{}}';
     const github = fakeGitHub([

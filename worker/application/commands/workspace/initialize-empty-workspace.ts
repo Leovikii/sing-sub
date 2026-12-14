@@ -22,8 +22,6 @@ export function initializeEmptyWorkspace(
     previousRevisionId: null,
     createdAt: command.createdAt,
     settings: {
-      userLogin: 'Administrator',
-      userAvatar: '',
       tokenVersion: 1,
     },
     profiles: [],

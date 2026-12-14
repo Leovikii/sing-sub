@@ -8,9 +8,8 @@ export function filterKeywords(keyword: string): string[] {
 
 export function readFilterNodes(data: unknown, direction: 'inbounds' | 'outbounds'): FilterNode[] {
   const record = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : undefined;
-  const collection = record && ('inbounds' in record || 'outbounds' in record);
-  const values = collection ? record[direction] : direction === 'inbounds' ? [] :
-    record?.type && record.tag ? [record] : data;
+  if (!record || 'type' in record || 'tag' in record) return [];
+  const values = record[direction];
   if (!Array.isArray(values)) return [];
   return values.filter((value): value is FilterNode =>
     value && typeof value === 'object' && !Array.isArray(value) && typeof value.tag === 'string' && value.tag.length > 0);

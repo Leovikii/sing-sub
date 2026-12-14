@@ -263,7 +263,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     writePending.current = true;
     setSaving(true);
     try {
-      patch({ conversionError: undefined });
+      patch(remote ? { mode: 'preview', preview: undefined, conversionError: undefined } : { conversionError: undefined });
       const result = await api.previewRemote(remote
         ? { path: bound ? editor.file.path : undefined, url: editor.url?.trim() || undefined, tagPrefix: prefix }
         : { rawText: editor.paste });
@@ -281,11 +281,11 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
       const old = JSON.parse(editor.originalContent);
       const content = JSON.stringify({ ...(!Array.isArray(old) && !old?.tag ? old : {}),
         inbounds: old?.inbounds ?? [], outbounds: result.outbounds }, null, 2);
-      patch({ preview: content, mode: 'preview' });
+      patch({ preview: content });
     } catch (error) {
-      if (error instanceof ApiClientError && error.code.startsWith('REMOTE_')) {
-        patch({ conversionError: 'remote.' + error.code, preview: undefined, mode: 'edit' });
-      } else remoteError(error);
+      const conversionError = error instanceof ApiClientError && error.code.startsWith('REMOTE_') ? 'remote.' + error.code : undefined;
+      patch({ mode: 'edit', preview: undefined, conversionError });
+      if (!conversionError) remoteError(error);
     }
     finally { writePending.current = false; setSaving(false); }
   };
@@ -445,7 +445,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                       value: 'preview', label: t('common.preview'), disabled: remote && (invalidUrl || (!link && !bound)),
                     }]}
                   />
-                  {opening ? <Center h="52dvh" role="status" aria-label={t('common.loading')}><Loader /></Center> : editor.mode === 'edit' ? remote ? (
+                  {opening || (remote && saving && editor.mode === 'preview') ? <Center h="52dvh" role="status" aria-label={t('common.loading')}><Loader /></Center> : editor.mode === 'edit' ? remote ? (
                     <Stack mih="52dvh">
                       <TextInput styles={inputStyles} type="url" autoComplete="off" aria-required={!bound}
                         error={invalidUrl ? t('remote.REMOTE_URL') : undefined} label={t('remote.url')} disabled={saving}
@@ -462,7 +462,6 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                         onChange={event => patch({ prefix: event.currentTarget.value, conversionError: undefined, preview: undefined })} />
                       {editor.conversionError && <Text role="alert" size="sm" c="red">{t(editor.conversionError)}</Text>}
                       {bound && <RemoteSummary value={bound} compact />}
-                      {bound && <Button h={44} variant="light" disabled={dirty || saving} onClick={() => void update(editor.file)}>{t('remote.update')}</Button>}
                     </Stack>
                   ) : (
                     <Suspense fallback={<Center h="52dvh" role="status" aria-label={t('common.loading')}><Loader /></Center>}>
@@ -476,12 +475,15 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                   )}
                   {!remote && !opening && editor.mode === 'edit' && jsonError && content === validatedContent &&
                     <Text role="alert" size="sm" c="red">{t(jsonError)}</Text>}
-                  <Group justify="flex-end">
-                    <Button h={44} type="button" variant="subtle" onClick={requestClose}>
+                  <Group justify="flex-end" gap={4}>
+                    {remote && bound && editor.mode === 'edit' && (
+                      <Button h={44} px="xs" mr="auto" variant="light" disabled={dirty || saving} onClick={() => void update(editor.file)}>{t('remote.update')}</Button>
+                    )}
+                    <Button h={44} px="xs" type="button" variant="subtle" onClick={requestClose}>
                       {t(editor.mode === 'preview' ? 'common.done' : 'common.cancel')}
                     </Button>
                     {editor.mode === 'edit' && (
-                      <Button h={44} leftSection={<Save size={17} />} loading={saving} disabled={opening || !dirty || !valid} onClick={() => void save()}>{t('common.save')}</Button>
+                      <Button h={44} px="xs" leftSection={<Save size={17} />} loading={saving} disabled={opening || !dirty || !valid} onClick={() => void save()}>{t('common.save')}</Button>
                     )}
                   </Group>
                 </Stack>

@@ -4,7 +4,7 @@ import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, us
 import { arrayMove, rectSortingStrategy, SortableContext, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { ArrowDown, ArrowUp, ArrowUpDown, GripVertical, MoreHorizontal, Pencil, Save } from 'lucide-react';
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBeforeUnload, useBlocker } from 'react-router-dom';
 import { reconcileOrder } from './entity-order';
@@ -15,10 +15,10 @@ const OrderContext = createContext<{
   positions: ReadonlyMap<string, number>; sorting: boolean; saving: boolean; move: (id: string, delta: number) => void;
 }>({ positions: new Map(), sorting: false, saving: false, move: () => {} });
 
-export function EntityList({ items, title, actions, onSave, children, empty, layout = 'grid', onDirtyChange, guard = true }: {
+export function EntityList({ items, title, actions, onSave, children, empty }: {
   items: string[]; title?: string; actions?: ReactNode;
   onSave: (order: string[]) => boolean | Promise<boolean>;
-  children: (id: string) => ReactNode; empty?: ReactNode; layout?: 'grid' | 'stack'; onDirtyChange?: (dirty: boolean) => void; guard?: boolean;
+  children: (id: string) => ReactNode; empty?: ReactNode;
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<string[] | null>(null);
@@ -31,8 +31,6 @@ export function EntityList({ items, title, actions, onSave, children, empty, lay
   const dirty = order.some((id, index) => id !== items[index]);
   useSessionDraft(dirty);
   const active = sorting || dirty;
-  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
-  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -62,10 +60,10 @@ export function EntityList({ items, title, actions, onSave, children, empty, lay
   };
   return (
     <OrderContext.Provider value={orderContext}>
-      <Stack gap="md" style={layout === 'stack' ? { '--entity-toolbar-top': '0px' } as CSSProperties : undefined}>
-        <Group justify={title ? 'space-between' : 'flex-end'} pt={layout === 'grid' && title ? 0 : undefined}
+      <Stack gap="md">
+        <Group justify={title ? 'space-between' : 'flex-end'} pt={title ? 0 : undefined}
           className={classes.toolbar} role="region" aria-label={t('sorting.toolbar')}>
-          {title && <Title order={layout === 'stack' ? 3 : 1}>{title}</Title>}
+          {title && <Title order={1}>{title}</Title>}
           <Group gap="xs">
             {active ? <>
               <Button h={44} variant="default" disabled={saving} onClick={() => { setDraft(null); setSorting(false); }}>{t('common.cancel')}</Button>
@@ -83,12 +81,12 @@ export function EntityList({ items, title, actions, onSave, children, empty, lay
             onDragEnd: () => t('sorting.dropped'), onDragCancel: () => t('sorting.cancelled'),
           } }}>
           <SortableContext items={order} strategy={rectSortingStrategy}>
-            {order.length ? <div className={layout === 'grid' ? classes.grid : classes.stack}>{order.map(id => <Box key={id} miw={0} style={{ display: 'grid' }}>{children(id)}</Box>)}</div> : empty}
+            {order.length ? <div className={classes.grid}>{order.map(id => <Box key={id} miw={0} style={{ display: 'grid' }}>{children(id)}</Box>)}</div> : empty}
           </SortableContext>
         </DndContext>
         <VisuallyHidden aria-live="polite">{announcement}</VisuallyHidden>
       </Stack>
-      {guard && dirty && <OrderLeaveGuard dirty={dirty} />}
+      {dirty && <OrderLeaveGuard dirty={dirty} />}
     </OrderContext.Provider>
   );
 }

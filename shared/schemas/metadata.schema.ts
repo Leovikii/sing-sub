@@ -25,12 +25,8 @@ export const entityMetadataSchema = z.object({
   order: z.number().int().nonnegative().optional(),
   createdAt: z.iso.datetime().optional(),
   updatedAt: z.iso.datetime().optional(),
-  display: z.object({ outboundOrder: z.array(z.string().min(1)).refine(tags => new Set(tags).size === tags.length) }).strict().optional(),
   editor: z.object({
     remoteSubscription: remoteSubscriptionSchema.optional(),
-    annotations: z.array(z.object({
-      direction: z.enum(['inbound', 'outbound']), tag: z.string().min(1), note: z.string(),
-    }).strict()).refine(items => new Set(items.map(item => `${item.direction}:${item.tag}`)).size === items.length).optional(),
   }).strict().optional(),
 }).strict();
 export type EntityMetadata = z.infer<typeof entityMetadataSchema>;
@@ -44,9 +40,8 @@ function validateKinds(document: { entities: Record<string, EntityMetadata> }, c
       context.addIssue({ code: 'custom', path: ['entities', path], message: 'REMOTE_LIMIT' });
     }
     const kind = path.split('/')[1];
-    if (paths.has(path.toLowerCase()) || (metadata.display && kind !== 'templates') ||
+    if (paths.has(path.toLowerCase()) ||
         (metadata.editor?.remoteSubscription && kind !== 'nodes') ||
-        (metadata.editor?.annotations && !['nodes', 'templates'].includes(kind)) ||
         (metadata.createdAt && kind !== 'configs')) {
       context.addIssue({ code: 'custom', path: ['entities', path], message: 'Invalid metadata kind or duplicate identity' });
     }
@@ -63,14 +58,14 @@ export const portableMetadataSchema = z.object({
 export type WorkspaceMetadata = z.infer<typeof workspaceMetadataSchema>;
 export type PortableMetadata = z.infer<typeof portableMetadataSchema>;
 
-export const metadataCommandSchema = z.discriminatedUnion('operation', [
-  z.object({ operation: z.literal('order'), kind: z.enum(['configs', 'nodes', 'templates']), paths: z.array(entityPathSchema), expectedRevision: z.string().min(1) }).strict(),
-  z.object({ operation: z.literal('display'), path: entityPathSchema.refine(path => path.startsWith('sing-sub/templates/')),
-    outboundOrder: z.array(z.string().min(1)), expectedRevision: z.string().min(1) }).strict(),
-]).superRefine((command, context) => {
-  const values = command.operation === 'order' ? command.paths : command.outboundOrder;
-  if (new Set(values).size !== values.length) context.addIssue({ code: 'custom', message: 'Order contains duplicates' });
-  if (command.operation === 'order' && command.paths.some(path => !path.startsWith(`sing-sub/${command.kind}/`))) {
+export const metadataCommandSchema = z.strictObject({
+  operation: z.literal('order'),
+  kind: z.enum(['configs', 'nodes', 'templates']),
+  paths: z.array(entityPathSchema),
+  expectedRevision: z.string().min(1),
+}).superRefine((command, context) => {
+  if (new Set(command.paths).size !== command.paths.length) context.addIssue({ code: 'custom', message: 'Order contains duplicates' });
+  if (command.paths.some(path => !path.startsWith(`sing-sub/${command.kind}/`))) {
     context.addIssue({ code: 'custom', path: ['paths'], message: 'Order contains an entity of a different kind' });
   }
 });

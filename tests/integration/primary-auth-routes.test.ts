@@ -121,7 +121,7 @@ describe('primary workspace auth routes', () => {
       body: JSON.stringify({ path, content: '{"outbounds":[{"type":"http","tag":"node"}]}', ...payload }),
     }), env);
     const created = await put({ expectedRevision: 'revision-1', sha: null, metadata: {
-      note: 'note', editor: { annotations: [{ direction: 'outbound', tag: 'node', note: 'annotation' }] },
+      note: 'note',
     } });
     expect(created.status).toBe(200);
     const { revision } = await data(created) as { revision: string };
@@ -142,7 +142,7 @@ describe('primary workspace auth routes', () => {
       body: JSON.stringify({ expectedRevision: 'revision-1', rotateSubscriptionToken: false }),
     }), environment(bucket));
     expect(response.status).toBe(200);
-    expect(await data(response)).toMatchObject({ revision: 'revision-1' });
+    expect(await data(response)).toEqual({ revision: 'revision-1', subToken: expect.any(String) });
     expect(put).not.toHaveBeenCalled();
   });
 
@@ -163,7 +163,7 @@ describe('primary workspace auth routes', () => {
       profiles: [{
         name: 'default',
         templateUrl: '',
-        nodesPath: '',
+        nodesPaths: [],
         rules: [],
         inboundRules: [],
         order: 0,
@@ -325,9 +325,6 @@ describe('primary workspace auth routes', () => {
         },
       },
     };
-    configured.metadata.entities['sing-sub/templates/default.json'] = {
-      editor: { annotations: [{ direction: 'outbound', tag: 'direct', note: 'Outbound note' }] },
-    };
     await new R2WorkspaceStore(bucket).create({ workspaceId: 'primary', snapshot: configured });
     const env = environment(bucket);
     const cache = new InMemoryCacheApi();
@@ -339,7 +336,7 @@ describe('primary workspace auth routes', () => {
     const bootstrap = await worker.fetch(new Request('https://example.com/api/bootstrap', { headers: { 'Cf-Access-Jwt-Assertion': assertion } }), env);
     const settings = (await data(bootstrap) as { settings: { subToken: string } }).settings;
     const existingToken = 's2.S9eoNkl-jvvmRRPBGW0y3w';
-    expect(settings.subToken).toBe(existingToken);
+    expect(settings).toEqual({ subToken: existingToken });
     const subscriptionUrl = `https://example.com/sub/${existingToken}/default.json`;
     const read = vi.spyOn(bucket, 'get');
 
@@ -371,19 +368,13 @@ describe('primary workspace auth routes', () => {
     expect(normalizedBody).toContain('https://rules.example.org/public-rules.srs');
     expect(normalizedBody).not.toContain('legacy-token');
 
-    const preview = await worker.fetch(new Request('https://example.com/api/preview/default.json', {
-      headers: { 'Cf-Access-Jwt-Assertion': assertion },
-    }), env);
-    const previewData = await data(preview) as { content: string };
-    expect(previewData.content).toContain('https://rules.example.org/public-rules.srs');
-    expect(previewData.content).not.toContain('legacy-token');
     const draft = await worker.fetch(new Request('https://example.com/api/preview', {
       method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify(configured.profiles[0]),
     }), env);
     expect(draft.status).toBe(200);
     const draftData = await data(draft) as { content: string };
-    for (const content of [normalizedBody, previewData.content, draftData.content]) {
+    for (const content of [normalizedBody, draftData.content]) {
       const config = JSON.parse(content);
       expect(config).not.toHaveProperty('note');
       expect(config).not.toHaveProperty('_sing_sub');

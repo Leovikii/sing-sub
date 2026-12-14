@@ -1,16 +1,34 @@
 import {
-  normalizeNodePaths, workspaceSnapshotSchema, isPureAssetContent, workspaceMetadataSchema,
+  workspaceSnapshotSchema, isPureAssetContent, workspaceMetadataSchema,
   type CurrentWorkspaceSnapshot, type EntityMetadata, type JsonAsset, type Profile,
   type ProfileDefinition, type WorkspaceMetadata, type WorkspaceSnapshot,
 } from '../../shared';
 import { InvalidAssetMetadataError } from '../application/errors/asset-errors';
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Only mutate freshly decoded storage documents, never business JSON.
+export function stripRetiredMetadata(metadata: unknown) {
+  if (!isRecord(metadata) || !isRecord(metadata.entities)) return metadata;
+  for (const [path, entry] of Object.entries(metadata.entities)) {
+    if (!isRecord(entry)) continue;
+    if (path.startsWith('sing-sub/templates/')) delete entry.display;
+    if (isRecord(entry.editor) && 'annotations' in entry.editor) {
+      delete entry.editor.annotations;
+      if (!Object.keys(entry.editor).length) delete entry.editor;
+    }
+  }
+  return metadata;
+}
+
 export function profilePath(name: string): string { return `sing-sub/configs/${name}.json`; }
 export function pureProfile(profile: Profile | ProfileDefinition): ProfileDefinition {
   // Destructure only known management fields; preserve business field order.
-  const definition = { ...profile } as Record<string, unknown>;
-  for (const key of ['note', 'order', 'created_at', 'updated_at']) delete definition[key];
-  return normalizeNodePaths(definition) as ProfileDefinition;
+  const definition: Partial<Profile> = { ...profile, nodesPaths: [...new Set(profile.nodesPaths)] };
+  for (const key of ['note', 'order', 'created_at', 'updated_at'] as const) delete definition[key];
+  return definition as ProfileDefinition;
 }
 function timestamp(value: number | undefined, previous?: string): string | undefined {
   if (value === undefined) return undefined;

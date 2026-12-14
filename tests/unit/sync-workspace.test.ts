@@ -76,20 +76,6 @@ const connection: SyncRepositoryConnection = {
 };
 
 describe('safe directional GitHub sync', () => {
-  it('validates a single-path v4 baseline without mistaking the remote for a new change', async () => {
-    const source = snapshot();
-    const gateway = new FakeSyncGateway();
-    const legacy = await exportSyncBusinessFiles(source, true);
-    expect(legacy.files[0].content).toContain('"nodesPath": ""');
-    gateway.files = legacy.files;
-    source.sync = { status: 'synced', baseWorkspaceRevision: source.revisionId, baseRemoteRevision: 'commit-1',
-      baseContentHash: legacy.contentHash, baseHashVersion: 2, baseFormatVersion: 4, baseRepository: 'owner/private-data' };
-    const store = new InMemoryWorkspaceStore('primary', source);
-    await expect(getWorkspaceSyncStatus({ workspaceStore: store, gateway, connection }, 'primary')).resolves.toMatchObject({
-      canPush: true, requiresResolution: false, local: { changedFromBase: false }, remote: { changedFromBase: false },
-    });
-  });
-
   it('preserves manual timestamps only for unchanged imported assets, including missing legacy times', async () => {
     const local = snapshotWithTemplate('route-first');
     const modifiedAt = '2026-07-15T04:00:00.000Z';

@@ -8,7 +8,6 @@ export function metadataSnapshot(): WorkspaceSnapshot {
       content: { outbounds: [{ tag: 'proxy', type: 'direct', transport: { headers: { note: 'business', _sing_sub: 'business' } } }] } } } },
     metadata: { schemaVersion: 1, entities: {
       'sing-sub/configs/home.json': { order: 2, note: 'private-profile', createdAt: new Date(1234567890123).toISOString(), updatedAt: new Date(1234567890124).toISOString() },
-      'sing-sub/templates/base.json': { note: 'private-root', updatedAt: '2026-10-15T00:00:00.000Z',
-        editor: { annotations: [{ direction: 'outbound', tag: 'proxy', note: 'private-child' }] } },
+      'sing-sub/templates/base.json': { note: 'private-root', updatedAt: '2026-10-15T00:00:00.000Z' },
     } }, sync: { status: 'never' } };
 }

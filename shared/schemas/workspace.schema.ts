@@ -39,8 +39,8 @@ export const syncMetadataSchema = z.object({
 const workspaceSettings = z.object({
   owner: z.string().min(1).optional(),
   repo: z.string().min(1).optional(),
-  userLogin: z.string().min(1),
-  userAvatar: z.string(),
+  userLogin: z.string().min(1).optional(),
+  userAvatar: z.string().optional(),
   defaultBranch: z.string().min(1).optional(),
   tokenVersion: z.number().int().nonnegative(),
 }).strict();
@@ -55,15 +55,6 @@ function validateCoordinates(settings: z.infer<typeof workspaceSettings>, contex
   }
 }
 export const workspaceSettingsSchema = workspaceSettings.superRefine(validateCoordinates);
-
-export const migrationMetadataSchema = z.object({
-  source: z.enum(['github-kv-legacy', 'github-import']),
-  owner: z.string().min(1),
-  repo: z.string().min(1),
-  branch: z.string().min(1),
-  commitSha: z.string().min(1),
-  migratedAt: z.iso.datetime(),
-}).strict();
 
 const pureAsset = jsonAssetSchema.omit({ note: true, updatedAt: true });
 const persistedWorkspaceV5 = z.strictObject({
@@ -80,7 +71,6 @@ const persistedWorkspaceV5 = z.strictObject({
   }),
   metadata: workspaceMetadataSchema,
   sync: syncMetadataSchema,
-  migration: migrationMetadataSchema.optional(),
 });
 
 export function isPureAssetContent(root: JsonAsset['content']) {

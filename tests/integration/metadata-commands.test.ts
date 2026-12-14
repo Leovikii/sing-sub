@@ -40,10 +40,10 @@ describe('metadata atomic commands', () => {
     await saveAsset(store, { workspaceId: 'primary', revisionId: 'r2', expectedRevision: 'r1', createdAt: now, path: asset.path, asset, metadata: { note: 'private-root' } });
     expect(put).toHaveBeenCalledTimes(2);
     expect((await store.read('primary')).snapshot.assets.templates.base.updatedAt).toBe(asset.updatedAt);
-    await saveAsset(store, { workspaceId: 'primary', revisionId: 'r3', expectedRevision: 'r2', createdAt: now, path: 'sing-sub/templates/new.json', oldPath: asset.path, asset, metadata: { note: 'new-note' } });
+    await saveAsset(store, { workspaceId: 'primary', revisionId: 'r3', expectedRevision: 'r2', createdAt: now, path: 'sing-sub/templates/new.json', oldPath: asset.path, asset: { path: 'sing-sub/templates/new.json', content: asset.content }, metadata: { note: 'new-note' } });
     const moved = (await store.read('primary')).snapshot;
     expect(moved.metadata!.entities[asset.path]).toBeUndefined();
-    expect(moved.metadata!.entities['sing-sub/templates/new.json'].editor).toBeDefined();
+    expect(moved.metadata!.entities['sing-sub/templates/new.json'].note).toBe('new-note');
     expect(moved.assets.templates.new.updatedAt).toBe(now);
     expect(moved.profiles[0].templateUrl).toBe('sing-sub/templates/new.json');
     await deleteAsset(store, { workspaceId: 'primary', revisionId: 'r4', expectedRevision: 'r3', createdAt: now, path: 'sing-sub/templates/new.json' });
