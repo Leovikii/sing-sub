@@ -1,0 +1,108 @@
+import type { JsonAsset, RemoteSubscription, WorkspaceSnapshot } from '../../../../shared';
+import { canonicalJson } from '../../../domain/revisions/canonical-json';
+import { convertSubscription, EmptySubscriptionError } from '../../../domain/subscription/converter';
+import { markSyncLocalChange } from '../../../domain/sync/sync-state';
+import { WorkspaceConflictError } from '../../errors/workspace-conflict';
+import { RemoteError, type Download, type Downloader, type RemoteStore, type RemoteSource } from '../../ports/remote-subscription';
+import type { WorkspaceStore } from '../../ports/workspace-store';
+import { AssetNotFoundError } from '../../errors/asset-errors';
+
+export interface RemoteServices {
+  workspaceStore: WorkspaceStore<WorkspaceSnapshot>;
+  privateMetadataStore: RemoteStore;
+  download: Downloader;
+}
+
+export function observed(config: RemoteSubscription, states: Record<string, RemoteSubscription>) {
+  const state = states[config.bindingId];
+  if (!state || (state.lastCheckedAt ?? '') < (config.lastUpdatedAt ?? '')) return config;
+  const { lastCheckedAt, lastStatus, lastErrorCode, subscriptionInfo, nodeCount, skippedCount } = state;
+  return { ...config, lastCheckedAt, lastStatus, lastErrorCode, subscriptionInfo, nodeCount, skippedCount };
+}
+
+export function collection(asset?: JsonAsset) {
+  const content = asset?.content;
+  if (!content || typeof content !== 'object') return { inbounds: [], outbounds: [] };
+  if (Array.isArray(content)) return { inbounds: [], outbounds: content };
+  return { ...(!content.type && !content.tag ? content : {}), inbounds: Array.isArray(content.inbounds) ? content.inbounds : [],
+    outbounds: Array.isArray(content.outbounds) ? content.outbounds : content.type && content.tag ? [content] : [] };
+}
+
+export async function convertSource(download: Downloader, source: RemoteSource | { rawText: string }, prefix?: string) {
+  try {
+    const input: Download = 'rawText' in source ? source : await download(source);
+    const { outbounds, stats } = convertSubscription(input.rawText, prefix);
+    return { outbounds, stats, subscriptionInfo: input.subscriptionInfo };
+  } catch (error) {
+    if (error instanceof EmptySubscriptionError) throw new RemoteError('REMOTE_EMPTY');
+    throw error;
+  }
+}
+
+export async function refreshRemote(services: RemoteServices, workspaceId: string, now: string,
+  manual?: { path: string; expectedRevision: string }, cached?: Map<string, Promise<Awaited<ReturnType<typeof convertSource>>>>): Promise<{
+    revision: string; stats?: { nodeCount: number; skippedCount: number }; subscriptionInfo?: RemoteSubscription['subscriptionInfo'];
+  }> {
+  const { workspaceStore, privateMetadataStore: vault, download } = services;
+  const { snapshot, revision, headEtag } = await workspaceStore.read(workspaceId);
+  if (manual && manual.expectedRevision !== revision) throw new WorkspaceConflictError(manual.expectedRevision, revision);
+  const candidates = Object.values(snapshot.assets.nodes).filter(asset =>
+    (!manual || manual.path === asset.path) && snapshot.metadata?.entities[asset.path]?.editor?.remoteSubscription);
+  if (manual && !candidates.length) throw new AssetNotFoundError(manual.path);
+  if (!candidates.length) return { revision };
+  const states = await vault.observations(workspaceId);
+  const due = candidates.map(asset => {
+    const editor = snapshot.metadata!.entities[asset.path].editor!;
+    const config = observed(editor.remoteSubscription!, states);
+    const last = config.lastCheckedAt ?? config.lastUpdatedAt;
+    return { asset, editor, config, dueAt: (last ? Date.parse(last) : 0) + config.intervalHours * 3600000 };
+  }).filter(item => manual || (item.config.enabled && item.config.intervalHours && item.dueAt <= Date.parse(now)))
+    .sort((a, b) => a.dueAt - b.dueAt).slice(0, 3);
+  const fetched = cached ?? new Map<string, Promise<Awaited<ReturnType<typeof convertSource>>>>();
+  const updates: Record<string, RemoteSubscription> = {};
+  let changed = false;
+  let failure: RemoteError | undefined;
+  let details;
+  for (const { asset, editor, config } of due) {
+    const id = config.bindingId;
+    try {
+      const key = JSON.stringify([asset.path, id, config.tagPrefix]);
+      if (cached && !cached.has(key)) continue;
+      if (!fetched.has(key)) {
+        fetched.set(key, vault.source(workspaceId, asset.path, id).then(source => convertSource(download, source, config.tagPrefix)));
+      }
+      const { outbounds, stats, subscriptionInfo } = await fetched.get(key)!;
+      details = { stats, subscriptionInfo };
+      const old = collection(asset);
+      const next: RemoteSubscription = { ...config, ...stats, subscriptionInfo, lastStatus: 'ok', lastCheckedAt: now };
+      delete next.lastErrorCode;
+      updates[id] = next;
+      if (canonicalJson(old.outbounds) === canonicalJson(outbounds)) continue;
+      asset.content = { ...old, outbounds } as JsonAsset['content'];
+      asset.updatedAt = now;
+      snapshot.metadata!.entities[asset.path].updatedAt = now;
+      const persisted = { ...next, lastUpdatedAt: now };
+      delete persisted.lastCheckedAt;
+      editor.remoteSubscription = persisted;
+      changed = true;
+    } catch (error) {
+      failure = error instanceof RemoteError ? error : new RemoteError('REMOTE_FETCH');
+      updates[id] = { ...config, lastCheckedAt: now, lastStatus: 'error', lastErrorCode: failure.code };
+    }
+  }
+  if (changed) {
+    snapshot.createdAt = now;
+    snapshot.previousRevisionId = revision;
+    snapshot.revisionId = crypto.randomUUID();
+    snapshot.sync = markSyncLocalChange(snapshot.sync, now);
+    try {
+      await workspaceStore.publish({ workspaceId, expectedRevision: revision, expectedHeadEtag: headEtag, snapshot });
+    } catch (error) {
+      if (!manual && !cached && error instanceof WorkspaceConflictError) return refreshRemote(services, workspaceId, now, undefined, fetched);
+      throw error;
+    }
+  }
+  if (due.length) await vault.observe(workspaceId, updates);
+  if (manual && failure) throw failure;
+  return { revision: snapshot.revisionId, ...details };
+}

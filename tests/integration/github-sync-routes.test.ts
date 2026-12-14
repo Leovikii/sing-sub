@@ -9,18 +9,18 @@ import { InMemoryR2Bucket } from '../fakes/in-memory-r2-bucket';
 
 function snapshot(): WorkspaceSnapshot {
   return {
-    schemaVersion: 3,
+    schemaVersion: 5,
     workspaceId: 'primary',
     revisionId: 'revision-1',
     previousRevisionId: null,
     createdAt: '2026-07-15T05:00:00.000Z',
-    settings: { userLogin: 'Administrator', userAvatar: '', authVersion: 1, tokenVersion: 1 },
+    settings: { userLogin: 'Administrator', userAvatar: '', tokenVersion: 1 },
     profiles: [{
-      name: 'default', note: 'local', templateUrl: '', nodesPath: '',
+      name: 'default', note: 'local', templateUrl: '', nodesPaths: [],
       rules: [], inboundRules: [], order: 0,
     }],
-    assets: { nodes: {}, templates: {}, rulesets: {} },
-    builds: {},
+    assets: { nodes: {}, templates: {} },
+    metadata: { schemaVersion: 1, entities: {} },
     sync: { status: 'never' },
   };
 }

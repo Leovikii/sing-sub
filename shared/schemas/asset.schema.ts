@@ -1,6 +1,8 @@
 import { entityEditMetadataSchema } from './metadata.schema';
 import { z } from 'zod';
 
+export { nodeSetSchema } from './editor.schema';
+
 export const putFileRequestSchema = z.object({
   path: z.string().min(1),
   content: z.string(),

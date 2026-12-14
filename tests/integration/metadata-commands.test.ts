@@ -1,52 +1,26 @@
 import { describe, expect, it, vi } from 'vitest';
-import { legacySnapshot } from '../fakes/metadata-fixture';
+import { metadataSnapshot } from '../fakes/metadata-fixture';
 import { R2WorkspaceStore } from '../../worker/infrastructure/r2/r2-workspace-store';
 import { InMemoryR2Bucket } from '../fakes/in-memory-r2-bucket';
-import { r2ObjectKeys } from '../../worker/infrastructure/r2/r2-object-keys';
-import { canonicalJson, compareLegacyKeys, sha256Hex } from '../../worker/domain/revisions/canonical-json';
 import { saveMetadata } from '../../worker/application/commands/save-metadata';
 import { saveAsset, deleteAsset } from '../../worker/application/commands/assets/mutate-asset';
 import { saveProfiles } from '../../worker/application/commands/profiles/save-profiles';
-import { persistCurrentWorkspace, persistWorkspace } from '../../worker/lib/workspace-metadata';
 
 const now = '2026-10-16T12:00:00.000Z';
-describe('metadata atomic commands and upgrade recovery', () => {
-  it('checks the original v3 hash before conversion and leaves history untouched during read/recovery/restore', async () => {
-    const source = legacySnapshot(); const bucket = new InMemoryR2Bucket(); const store = new R2WorkspaceStore(bucket);
-    source.assets.templates.base.content = Object.assign({}, source.assets.templates.base.content, { Z: 1, a: 2 });
-    const raw = JSON.stringify(source);
-    bucket.forcePut(r2ObjectKeys.revision('primary', 'r1'), raw);
-    const oldHash = await sha256Hex(canonicalJson(source, compareLegacyKeys));
-    expect(oldHash).not.toBe(await sha256Hex(canonicalJson(source)));
-    bucket.forcePut(r2ObjectKeys.head('primary'), JSON.stringify({ schemaVersion: 1, workspaceId: 'primary', currentRevision: 'r1', previousRevision: null, updatedAt: source.createdAt, contentHash: oldHash }));
-    const put = vi.spyOn(bucket, 'put'); const get = vi.spyOn(bucket, 'get');
-    expect((await store.read('primary')).snapshot.schemaVersion).toBe(4); expect(put).not.toHaveBeenCalled();
-    expect(get).toHaveBeenCalledTimes(2);
-    expect(await (await bucket.get(r2ObjectKeys.revision('primary', 'r1')))!.text()).toBe(raw);
-    await bucket.delete(r2ObjectKeys.head('primary'));
-    await store.recoverHead('primary', 'r1');
-    expect((await store.read('primary')).revision).toBe('r1');
-    await store.restore({ workspaceId: 'primary', targetRevision: 'r1', newRevision: 'r2', expectedRevision: 'r1', createdAt: now });
-    expect(JSON.parse(await (await bucket.get(r2ObjectKeys.revision('primary', 'r2')))!.text())).toEqual({ ...persistCurrentWorkspace(source), revisionId: 'r2', previousRevisionId: 'r1', createdAt: now });
-    await bucket.delete(r2ObjectKeys.head('primary'));
-    await store.recoverHead('primary', 'r2');
-    expect((await store.read('primary')).snapshot.metadata).toEqual(persistWorkspace(source).metadata);
-    bucket.forcePut(r2ObjectKeys.revision('primary', 'r2'), JSON.stringify({ ...persistCurrentWorkspace(source), revisionId: 'r2', previousRevisionId: 'r1', createdAt: now, profiles: [] }));
-    await expect(store.read('primary')).rejects.toMatchObject({ name: 'WorkspaceStorageCorruptError' });
-  });
+describe('metadata atomic commands', () => {
   it('sorts only the requested kind, keeps times/body and rejects stale/incomplete commands', async () => {
-    const bucket = new InMemoryR2Bucket(); const store = new R2WorkspaceStore(bucket); const source = legacySnapshot();
+    const bucket = new InMemoryR2Bucket(); const store = new R2WorkspaceStore(bucket); const source = metadataSnapshot();
     await store.create({ workspaceId: 'primary', snapshot: source });
     const before = await store.read('primary'); const path = 'sing-sub/templates/base.json';
     await saveMetadata(store, { workspaceId: 'primary', revisionId: 'r2', createdAt: now, expectedRevision: 'r1', operation: 'order', kind: 'templates', paths: [path] });
     const after = (await store.read('primary')).snapshot;
     expect(after.metadata!.entities[path]).toEqual({ ...before.snapshot.metadata!.entities[path], order: 0 });
-    expect(after.assets).toEqual(before.snapshot.assets); expect(after.builds).toEqual(before.snapshot.builds);
+    expect(after.assets).toEqual(before.snapshot.assets);
     await expect(saveMetadata(store, { workspaceId: 'primary', revisionId: 'r3', createdAt: now, expectedRevision: 'r1', operation: 'order', kind: 'templates', paths: [path] })).rejects.toMatchObject({ actualRevision: 'r2' });
     await expect(saveMetadata(store, { workspaceId: 'primary', revisionId: 'r3', createdAt: now, expectedRevision: 'r2', operation: 'order', kind: 'templates', paths: [] })).rejects.toThrow('every entity');
   });
   it('owns profile timestamps, preserves them for order/no-op saves and carries metadata across renames/deletes', async () => {
-    const store = new R2WorkspaceStore(new InMemoryR2Bucket()); await store.create({ workspaceId: 'primary', snapshot: legacySnapshot() });
+    const store = new R2WorkspaceStore(new InMemoryR2Bucket()); await store.create({ workspaceId: 'primary', snapshot: metadataSnapshot() });
     const profile = (await store.read('primary')).snapshot.profiles[0];
     const reordered = await saveProfiles(store, { workspaceId: 'primary', revisionId: 'r2', expectedRevision: 'r1', createdAt: now, state: { profiles: [{ ...profile, order: 0, updated_at: Date.now(), created_at: Date.now() }] } });
     expect(reordered.state.profiles[0].updated_at).toBe(profile.updated_at); expect(reordered.state.profiles[0].created_at).toBe(profile.created_at);
@@ -58,7 +32,7 @@ describe('metadata atomic commands and upgrade recovery', () => {
   });
   it('saves body and metadata once, keeps no-op time, and moves/removes the record atomically', async () => {
     const bucket = new InMemoryR2Bucket(); const store = new R2WorkspaceStore(bucket);
-    const source = legacySnapshot();
+    const source = metadataSnapshot();
     source.profiles[0].templateUrl = 'sing-sub/templates/base.json';
     await store.create({ workspaceId: 'primary', snapshot: source });
     const asset = (await store.read('primary')).snapshot.assets.templates.base;

@@ -17,7 +17,7 @@ import { GitFork, Pencil, Unplug } from 'lucide-react';
 import { zod4Resolver } from 'mantine-form-zod-resolver';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { z } from 'zod';
+import { z } from 'zod/mini';
 import { useSyncStore } from '../../stores/sync';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useSessionDraft } from '../../app/session';
@@ -42,8 +42,8 @@ export function RepositorySettings() {
     mode: 'controlled',
     initialValues: { ownerRepo: '', pat: '' },
     validate: zod4Resolver(z.object({
-      ownerRepo: z.string().trim().regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/, t('repository.invalidOwnerRepo')),
-      pat: z.string().trim().min(1, t('repository.patRequired')),
+      ownerRepo: z.string().check(z.trim(), z.regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/, t('repository.invalidOwnerRepo'))),
+      pat: z.string().check(z.trim(), z.minLength(1, t('repository.patRequired'))),
     })),
   });
   useSessionDraft((editing || !connection) && form.isDirty());
@@ -89,7 +89,7 @@ export function RepositorySettings() {
 
   const confirmDisconnect = () => modals.openConfirmModal({
     title: t('common.disconnect'),
-    children: <Text size="sm">{t('repository.connectionHint')}</Text>,
+    children: <Text size="sm">{t('repository.disconnectConfirm')}</Text>,
     labels: { confirm: t('common.disconnect'), cancel: t('common.cancel') },
     confirmProps: { color: 'red' },
     centered: true,
@@ -111,10 +111,7 @@ export function RepositorySettings() {
       <Paper withBorder radius="lg" p="lg" aria-busy={loading || operating}>
         <Stack gap="lg">
           <Group justify="space-between" align="flex-start" wrap="wrap">
-            <div>
-              <Text fw={600}>{t('repository.connection')}</Text>
-              <Text c="dimmed" size="sm">{t('repository.connectionHint')}</Text>
-            </div>
+            <Text fw={600}>{t('repository.connection')}</Text>
             {!connection && !status && (awaitingStatus || loading || operating) ? <Loader size="sm" aria-label={t('common.loading')} /> :
               <Badge color={connection ? 'teal' : 'gray'} variant="light">
               {connection?.repository ?? t('common.notConnected')}

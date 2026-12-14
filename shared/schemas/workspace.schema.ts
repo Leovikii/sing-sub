@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { profileDefinitionSchema, profileSchema } from './profile.schema';
+import { profileDefinitionSchema, type Profile } from './profile.schema';
 
-import { workspaceMetadataSchema, type WorkspaceMetadata } from './metadata.schema';
+import { workspaceMetadataSchema } from './metadata.schema';
 
 const opaqueIdSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/);
 const entityIdSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/);
@@ -14,33 +14,14 @@ export const jsonAssetSchema = z.object({
   updatedAt: z.iso.datetime().optional(),
 }).strict();
 
-export const srsArtifactPointerSchema = z.object({
-  rulesetId: entityIdSchema,
-  sourceHash: sha256Schema,
-  contentHash: sha256Schema,
-  size: z.number().int().nonnegative(),
-  createdAt: z.iso.datetime(),
-}).strict();
-
-export const buildSummarySchema = z.object({
-  jobId: opaqueIdSchema,
-  rulesetId: entityIdSchema,
-  sourceHash: sha256Schema,
-  compilerVersion: z.string().min(1),
-  status: z.enum(['none', 'pending', 'dispatching', 'compiling', 'ready', 'failed', 'superseded']),
-  activeArtifact: srsArtifactPointerSchema.optional(),
-  updatedAt: z.iso.datetime(),
-}).strict();
-
 export const syncMetadataSchema = z.object({
   status: z.enum(['never', 'synced', 'local-ahead', 'remote-ahead', 'conflict', 'running', 'failed']),
   baseWorkspaceRevision: opaqueIdSchema.optional(),
   baseRemoteRevision: z.string().optional(),
   baseContentHash: sha256Schema.optional(),
   baseWorkspaceContentHash: sha256Schema.optional(),
-  baseWorkspaceFormatVersion: z.literal(4).optional(),
   baseHashVersion: z.literal(2).optional(),
-  baseFormatVersion: z.union([z.literal(2), z.literal(3), z.literal(4)]).optional(),
+  baseFormatVersion: z.literal(4).optional(),
   baseRepository: z.string().regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/).optional(),
   updatedAt: z.iso.datetime().optional(),
 }).strict().superRefine((sync, context) => {
@@ -73,8 +54,7 @@ function validateCoordinates(settings: z.infer<typeof workspaceSettings>, contex
     });
   }
 }
-export const workspaceSettingsSchema = workspaceSettings.extend({ authVersion: z.number().int().nonnegative() }).superRefine(validateCoordinates);
-const currentWorkspaceSettingsSchema = workspaceSettings.superRefine(validateCoordinates);
+export const workspaceSettingsSchema = workspaceSettings.superRefine(validateCoordinates);
 
 export const migrationMetadataSchema = z.object({
   source: z.enum(['github-kv-legacy', 'github-import']),
@@ -85,39 +65,34 @@ export const migrationMetadataSchema = z.object({
   migratedAt: z.iso.datetime(),
 }).strict();
 
-const workspaceAssetsSchema = z.object({
-  nodes: z.record(entityIdSchema, jsonAssetSchema),
-  templates: z.record(entityIdSchema, jsonAssetSchema),
-  rulesets: z.record(entityIdSchema, jsonAssetSchema),
-}).strict();
-
-export const legacyWorkspaceSnapshotSchema = z.object({
-  schemaVersion: z.literal(3),
+const pureAsset = jsonAssetSchema.omit({ note: true, updatedAt: true });
+const persistedWorkspaceV5 = z.strictObject({
+  schemaVersion: z.literal(5),
   workspaceId: opaqueIdSchema,
   revisionId: opaqueIdSchema,
   previousRevisionId: opaqueIdSchema.nullable(),
   createdAt: z.iso.datetime(),
   settings: workspaceSettingsSchema,
-  profiles: z.array(profileSchema),
-  assets: workspaceAssetsSchema,
-  builds: z.record(entityIdSchema, buildSummarySchema),
+  profiles: z.array(profileDefinitionSchema),
+  assets: z.strictObject({
+    nodes: z.record(entityIdSchema, pureAsset),
+    templates: z.record(entityIdSchema, pureAsset),
+  }),
+  metadata: workspaceMetadataSchema,
   sync: syncMetadataSchema,
   migration: migrationMetadataSchema.optional(),
-}).strict();
-
-
-const persistedWorkspaceV4 = legacyWorkspaceSnapshotSchema.extend({
-  schemaVersion: z.literal(4),
-  profiles: z.array(profileDefinitionSchema),
-  assets: z.object({
-    nodes: z.record(entityIdSchema, jsonAssetSchema.omit({ note: true, updatedAt: true })),
-    templates: z.record(entityIdSchema, jsonAssetSchema.omit({ note: true, updatedAt: true })),
-    rulesets: z.record(entityIdSchema, jsonAssetSchema.omit({ note: true, updatedAt: true })),
-  }).strict(),
-  metadata: workspaceMetadataSchema,
 });
 
-function validatePersistedWorkspace(snapshot: z.infer<typeof persistedWorkspaceV4> | z.infer<typeof persistedWorkspaceV5>, context: z.RefinementCtx) {
+export function isPureAssetContent(root: JsonAsset['content']) {
+  const managed = (value: unknown) => value !== null && typeof value === 'object' &&
+    !Array.isArray(value) && ('note' in value || '_sing_sub' in value);
+  if (managed(root)) return false;
+  if (Array.isArray(root)) return !root.some(managed);
+  if (!root || typeof root !== 'object') return true;
+  return [root.inbounds, root.outbounds].every(items => !Array.isArray(items) || !items.some(managed));
+}
+
+function validatePersistedWorkspace(snapshot: z.infer<typeof persistedWorkspaceV5>, context: z.RefinementCtx) {
   const paths = new Set<string>();
   const add = (path: string) => {
     if (paths.has(path.toLowerCase()) || !Object.hasOwn(snapshot.metadata.entities, path)) {
@@ -125,23 +100,12 @@ function validatePersistedWorkspace(snapshot: z.infer<typeof persistedWorkspaceV
     }
     paths.add(path.toLowerCase());
   };
-  const managed = (value: unknown): boolean => Boolean(value) && typeof value === 'object' &&
-    !Array.isArray(value) && ('note' in value! || '_sing_sub' in value!);
   for (const profile of snapshot.profiles) add(`sing-sub/configs/${profile.name}.json`);
-  const collections = snapshot.schemaVersion === 4
-    ? { ...snapshot.assets }
-    : { ...snapshot.assets, rulesets: {} };
-  for (const kind of ['nodes', 'templates', 'rulesets'] as const) {
-    for (const [id, asset] of Object.entries(collections[kind])) {
+  for (const kind of ['nodes', 'templates'] as const) {
+    for (const [id, asset] of Object.entries(snapshot.assets[kind])) {
       const expected = `sing-sub/${kind}/${id}.json`;
       add(expected);
-      const root = asset.content;
-      const object = root && typeof root === 'object' && !Array.isArray(root) ? root : undefined;
-      const children = Array.isArray(root) ? root : object ?
-        [...(Array.isArray(object.inbounds) ? object.inbounds : []), ...(Array.isArray(object.outbounds) ? object.outbounds : [])] : [];
-      if (asset.path !== expected || managed(root) || children.some(managed) ||
-          (kind === 'rulesets' && (!object || !Array.isArray(object.rules) ||
-            ![1, 2, 3, 4].includes(object.version as number) || Object.keys(object).some(key => !['version', 'rules'].includes(key))))) {
+      if (asset.path !== expected || !isPureAssetContent(asset.content)) {
         context.addIssue({ code: 'custom', path: ['assets', kind, id], message: 'Invalid pure asset or path identity' });
       }
     }
@@ -151,19 +115,12 @@ function validatePersistedWorkspace(snapshot: z.infer<typeof persistedWorkspaceV
   }
 }
 
-const persistedWorkspaceV5 = persistedWorkspaceV4.omit({ builds: true, settings: true }).extend({
-  settings: currentWorkspaceSettingsSchema,
-  schemaVersion: z.literal(5),
-  assets: persistedWorkspaceV4.shape.assets.omit({ rulesets: true }),
-});
-export const persistedWorkspaceSnapshotSchema = persistedWorkspaceV4.superRefine(validatePersistedWorkspace);
-export const currentWorkspaceSnapshotSchema = persistedWorkspaceV5.superRefine(validatePersistedWorkspace);
-export const workspaceSnapshotSchema = z.union([legacyWorkspaceSnapshotSchema, persistedWorkspaceSnapshotSchema, currentWorkspaceSnapshotSchema]);
-export type CurrentWorkspaceSnapshot = z.infer<typeof currentWorkspaceSnapshotSchema>;
-export type PersistedWorkspaceSnapshot = z.infer<typeof persistedWorkspaceSnapshotSchema>;
-// In-memory form projections are never serialized directly to storage.
-export type WorkspaceSnapshot = Omit<z.infer<typeof legacyWorkspaceSnapshotSchema>, 'schemaVersion' | 'settings'> & {
-  schemaVersion: 3 | 4 | 5; settings: WorkspaceSettings; metadata?: WorkspaceMetadata;
+export const workspaceSnapshotSchema = persistedWorkspaceV5.superRefine(validatePersistedWorkspace);
+export type CurrentWorkspaceSnapshot = z.infer<typeof workspaceSnapshotSchema>;
+// Management fields are projected for editing only.
+export type WorkspaceSnapshot = Omit<CurrentWorkspaceSnapshot, 'profiles' | 'assets'> & {
+  profiles: Profile[];
+  assets: Record<'nodes' | 'templates', Record<string, JsonAsset>>;
 };
 
 export const workspaceHeadSchema = z.object({
@@ -178,28 +135,21 @@ export const workspaceHeadSchema = z.object({
 export const privateCredentialsSchema = z.object({
   schemaVersion: z.literal(1),
   workspaceId: opaqueIdSchema,
+  remoteSubscriptions: z.record(z.string(), z.record(z.uuid(), z.strictObject({
+    version: z.literal(1), iv: z.base64(), ciphertext: z.base64(),
+  }))).optional(),
   github: z.object({
     pat: z.string().min(1),
     owner: z.string().min(1),
     repo: z.string().min(1),
     defaultBranch: z.string().min(1),
   }).strict().optional(),
-  srsCompiler: z.object({
-    enabled: z.boolean(),
-    status: z.enum(['disabled', 'provisioning', 'ready', 'error']),
-    workflowVersion: z.literal(1),
-    workflowHash: sha256Schema.optional(),
-    errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).optional(),
-    updatedAt: z.iso.datetime(),
-  }).strict().optional(),
   updatedAt: z.iso.datetime(),
 }).strict();
 
 export type JsonAsset = z.infer<typeof jsonAssetSchema>;
-export type SrsArtifactPointer = z.infer<typeof srsArtifactPointerSchema>;
-export type BuildSummary = z.infer<typeof buildSummarySchema>;
 export type SyncMetadata = z.infer<typeof syncMetadataSchema>;
-export type WorkspaceSettings = z.infer<typeof currentWorkspaceSettingsSchema> & { authVersion?: number };
+export type WorkspaceSettings = z.infer<typeof workspaceSettingsSchema>;
 
 export type WorkspaceHeadDocument = z.infer<typeof workspaceHeadSchema>;
 export type PrivateCredentials = z.infer<typeof privateCredentialsSchema>;

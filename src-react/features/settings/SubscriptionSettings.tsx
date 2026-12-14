@@ -61,10 +61,7 @@ export function SubscriptionSettings() {
           </Group>
         </Stack>
         <Group justify="space-between" align="center" wrap="wrap">
-          <div>
-            <Text fw={600}>{t('subscription.reset')}</Text>
-            <Text c="dimmed" size="sm">{t('subscription.rotateHint')}</Text>
-          </div>
+          <Text fw={600}>{t('subscription.reset')}</Text>
           <Button color="red" variant="light" loading={loading} leftSection={<RefreshCw size={17} />} onClick={confirmRotate}>
             {t('subscription.rotate')}
           </Button>

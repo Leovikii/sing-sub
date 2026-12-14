@@ -76,7 +76,6 @@ export function EntityList({ items, title, actions, onSave, children, empty, lay
             </>}
           </Group>
         </Group>
-        {active && <Text size="sm" c="dimmed">{t('sorting.hint')}</Text>}
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={endDrag}
           accessibility={{ screenReaderInstructions: { draggable: t('sorting.keyboard') }, announcements: {
             onDragStart: () => t('sorting.picked'),
@@ -155,7 +154,7 @@ export function EntityCard({ id, name, note, actions, footer, footerAction, onPr
         </Tooltip>)}</> : actions}
       </Group>
     </Group>
-    {children ? <Box mt="sm" className={classes.action} inert={sorting}>{children}</Box> : <Text size="sm" c="dimmed" lineClamp={2} mt={4} className={classes.note}>{note || t('common.noNote')}</Text>}
+    {children ? <Box mt="sm" className={classes.action} inert={sorting}>{children}</Box> : <Text size="sm" c="dimmed" lineClamp={2} mt={4} className={classes.note}>{note}</Text>}
     {(footer || footerAction) && <Box className={classes.footer} inert={sorting} style={{ opacity: sorting ? 0.6 : 1 }}>
       {footer && <Box className={classes.action} miw={0}>{footer}</Box>}
       {footerAction && <Box className={`${classes.action} ${classes.footerAction}`}>{footerAction}</Box>}

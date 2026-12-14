@@ -1,0 +1,121 @@
+import { RemoteError, type RemoteSource } from '../../application/ports/remote-subscription';
+import { parseUserInfo } from '../../domain/subscription/converter';
+
+type Requester = (url: string, init: RequestInit) => Promise<Response>;
+const limit = 2 * 1024 * 1024;
+
+function publicAddress(address: string) {
+  if (address.startsWith('[')) {
+    // URL normalizes v6 to compressed lowercase hex. Only global unicast,
+    // excluding protocol assignments, documentation and transition prefixes.
+    const [first, second] = address.slice(1, -1).split(':');
+    const prefix = parseInt(first, 16);
+    const subnet = parseInt(second || '0', 16);
+    return prefix >= 0x2000 && prefix < 0x4000 && prefix !== 0x2002 &&
+      !(prefix === 0x2001 && (subnet < 0x200 || subnet === 0xdb8)) &&
+      !(prefix >= 0x3fff && subnet < 0x1000);
+  }
+  const parts = address.split('.').map(Number);
+  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a,b,c] = parts;
+  return a > 0 && a < 224 && a !== 10 && a !== 127 &&
+    !(a === 100 && b >= 64 && b <= 127) && !(a === 169 && b === 254) &&
+    !(a === 172 && b >= 16 && b <= 31) &&
+    !(a === 192 && (b === 168 || (b === 0 && [0, 2].includes(c)) || (b === 88 && c === 99))) &&
+    !(a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) &&
+    !(a === 203 && b === 0 && c === 113) && address !== '168.63.129.16';
+}
+
+const literal = (host: string) => host.startsWith('[') || /^[\d.]+$/.test(host);
+
+export function publicTarget(input: string, base?: URL) {
+  try {
+    const url = new URL(input, base);
+    const host = url.hostname.replace(/\.$/, '');
+    if (url.protocol !== 'https:' || url.username || url.password || url.hash ||
+      (literal(host) ? !publicAddress(host) : !host.includes('.') ||
+        /(^|\.)(localhost|internal|local|home|lan|onion|invalid|arpa)$/.test(host) || !/^[a-z0-9.-]+$/.test(host))) throw new Error();
+    return url;
+  } catch { throw new RemoteError('REMOTE_URL'); }
+}
+
+async function checkDNS(host: string, request: Requester, signal: AbortSignal) {
+  if (literal(host)) return;
+  const [ipv4, ipv6] = await Promise.all(['A', 'AAAA'].map(async type => {
+    const response = await request('https://cloudflare-dns.com/dns-query?name=' + encodeURIComponent(host) + '&type=' + type,
+      { signal, redirect: 'manual', headers: { Accept: 'application/dns-json' } });
+    if (!response.ok) throw new RemoteError('REMOTE_FETCH');
+    const body = await response.json() as { Status: number; Answer?: { type: number; data: string }[] };
+    if (!Number.isInteger(body.Status)) throw new RemoteError('REMOTE_URL');
+    return { status: body.Status, addresses: (body.Answer ?? []).filter(answer => answer.type === 1 || answer.type === 28) };
+  }));
+  if (ipv4.status !== 0 || (ipv6.status !== 0 && !ipv4.addresses.some(answer => answer.type === 1))) {
+    throw new RemoteError('REMOTE_URL');
+  }
+  // Inspect even partial answers on failed lookups before accepting the public A fallback.
+  const addresses = [...ipv4.addresses, ...ipv6.addresses];
+  if (!addresses.length || addresses.some(({ data, type }) => {
+    if (type === 1) return !publicAddress(data);
+    return !/^[a-f0-9:]+$/i.test(data) || !publicAddress(new URL('https://[' + data + ']').hostname);
+  })) throw new RemoteError('REMOTE_URL');
+}
+
+async function readBody(response: Response, signal: AbortSignal) {
+  if (Number(response.headers.get('content-length')) > limit) throw new RemoteError('REMOTE_SIZE');
+  const reader = response.body?.getReader();
+  if (!reader) throw new RemoteError('REMOTE_EMPTY');
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  const decoder = new TextDecoder();
+  let size = 0;
+  let result = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return result + decoder.decode();
+      size += value.byteLength;
+      if (size > limit) throw new RemoteError('REMOTE_SIZE');
+      result += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    cancel();
+  }
+}
+
+export async function fetchSubscription(source: RemoteSource, request: Requester = fetch) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    let url = publicTarget(source.url);
+    for (let hop = 0; ; hop++) {
+      await checkDNS(url.hostname, request, signal);
+      const response = await request(url.href, {
+        redirect: 'manual', signal, cache: 'no-store',
+        headers: { 'User-Agent': source.userAgent || 'sing-box/1.14.0' },
+      });
+      if ([301,302,303,307,308].includes(response.status)) {
+        void response.body?.cancel().catch(() => {});
+        const location = response.headers.get('location');
+        if (!location || hop >= 3) throw new RemoteError('REMOTE_REDIRECT');
+        const next = publicTarget(location, url);
+        if (next.origin !== url.origin && source.userAgent) source = { url: next.href };
+        url = next;
+        continue;
+      }
+      if ([525,526].includes(response.status)) throw new RemoteError('REMOTE_TLS');
+      if (!response.ok) throw new RemoteError('REMOTE_FETCH');
+      const rawText = await readBody(response, signal);
+      if (signal.aborted) throw new RemoteError('REMOTE_TIMEOUT');
+      return { rawText, subscriptionInfo: parseUserInfo(response.headers.get('Subscription-Userinfo')) };
+    }
+  } catch (error) {
+    if (signal.aborted) throw new RemoteError('REMOTE_TIMEOUT');
+    if (error instanceof RemoteError) throw error;
+    throw new RemoteError(error instanceof Error && /certificate|tls|ssl/i.test(error.message) ? 'REMOTE_TLS' : 'REMOTE_FETCH');
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+}

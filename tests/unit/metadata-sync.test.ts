@@ -3,13 +3,13 @@ import { exportSyncBusinessFiles } from '../../worker/application/sync/export-wo
 import { SYNC_METADATA_PATH, type SyncFile } from '../../worker/domain/sync/sync-path';
 import { importSyncTree } from '../../worker/application/sync/import-sync-tree';
 import { parseStrictJson } from '../../worker/lib/strict-json';
-import { normalizeWorkspace, persistWorkspace, projectWorkspace } from '../../worker/lib/workspace-metadata';
-import { legacySnapshot } from '../fakes/metadata-fixture';
+import { persistCurrentWorkspace, projectWorkspace } from '../../worker/lib/workspace-metadata';
+import { metadataSnapshot } from '../fakes/metadata-fixture';
 import { InMemoryWorkspaceStore } from '../fakes/in-memory-workspace-store';
 import { getWorkspaceSyncStatus, pullWorkspaceFromGithub, pushWorkspaceToGithub } from '../../worker/application/sync/sync-workspace';
 import type { SyncGateway } from '../../worker/application/ports/sync-gateway';
 
-async function exported() { return exportSyncBusinessFiles(normalizeWorkspace(legacySnapshot())); }
+async function exported() { return exportSyncBusinessFiles(metadataSnapshot()); }
 function editMetadata(files: SyncFile[], edit: (document: { entities: Record<string, Record<string, unknown>> }) => void) {
   const file = files.find(file => file.path === SYNC_METADATA_PATH)!;
   const document = JSON.parse(file.content); edit(document); file.content = JSON.stringify(document);
@@ -20,17 +20,20 @@ describe('metadata sync format', () => {
       { path: 'sing-sub/nodes/a.json', content: '[', contentHash: '' },
       { path: 'sing-sub/templates/b.json', content: 'false', contentHash: '' },
     ];
+    files.push({ path: SYNC_METADATA_PATH, contentHash: '', content: JSON.stringify({
+      schemaVersion: 1, entities: Object.fromEntries(files.map(file => [file.path, { contentHash: '0'.repeat(64) }])),
+    }) });
     await expect(importSyncTree(files)).rejects.toMatchObject({ issues: [
       { path: files[0].path, reason: 'INVALID_JSON' },
       { path: files[1].path, reason: 'INVALID_SCHEMA' },
     ] });
-    await expect(importSyncTree([], { manifestContent: '{"schemaVersion":9}' })).rejects.toMatchObject({
+    for (const schemaVersion of [2, 3, 9]) await expect(importSyncTree(files, { manifestContent: JSON.stringify({ schemaVersion }) })).rejects.toMatchObject({
       path: 'sing-sub/manifest.json', code: 'INVALID_SCHEMA',
     });
   });
   it('preserves valid remote times and never borrows a local time for a different note', async () => {
     for (const remoteTime of ['2026-10-16T01:00:00.000Z', undefined]) {
-      const source = normalizeWorkspace(legacySnapshot());
+      const source = metadataSnapshot();
       const remote = structuredClone(source); const path = 'sing-sub/templates/base.json';
       remote.assets.templates.base.note = 'remote note';
       delete remote.assets.templates.base.updatedAt;
@@ -58,10 +61,11 @@ describe('metadata sync format', () => {
   });
   it('requires complete new-format metadata and never downgrades damaged trees', async () => {
     const tree = await exported();
-    await expect(importSyncTree(tree.files.filter(file => file.path !== SYNC_METADATA_PATH), { requireMetadata: true })).rejects.toMatchObject({ path: SYNC_METADATA_PATH });
+    await expect(importSyncTree([], { requireMetadata: true })).rejects.toMatchObject({ path: SYNC_METADATA_PATH });
+    await expect(importSyncTree(tree.files.filter(file => file.path !== SYNC_METADATA_PATH))).rejects.toMatchObject({ path: SYNC_METADATA_PATH });
     editMetadata(tree.files, document => { delete document.entities['sing-sub/templates/base.json']; });
     await expect(importSyncTree(tree.files)).rejects.toMatchObject({ code: 'INVALID_SCHEMA' });
-    await expect(importSyncTree([], { manifestContent: '{"schemaVersion":3}' })).rejects.toMatchObject({ path: SYNC_METADATA_PATH });
+    await expect(importSyncTree([], { manifestContent: '{"schemaVersion":4}' })).rejects.toMatchObject({ path: SYNC_METADATA_PATH });
   });
   it('does not invent optional profile metadata or borrow a missing repository time', async () => {
     const tree = await exported();
@@ -72,7 +76,7 @@ describe('metadata sync format', () => {
       delete document.entities['sing-sub/templates/base.json'].updatedAt;
     });
     const imported = await importSyncTree(tree.files);
-    const source = normalizeWorkspace(legacySnapshot());
+    const source = metadataSnapshot();
     const store = new InMemoryWorkspaceStore('primary', source);
     const gateway: SyncGateway = { download: async () => ({ remoteRevision: 'c1', files: tree.files }), push: async () => { throw new Error('Unexpected push'); } };
     await pullWorkspaceFromGithub({ workspaceStore: store, gateway, connection: { owner: 'owner', repo: 'repo', pat: 'test', defaultBranch: 'main' } }, { workspaceId: 'primary', expectedRevision: 'r1', overwrite: true });
@@ -80,7 +84,7 @@ describe('metadata sync format', () => {
     expect((await exportSyncBusinessFiles(imported)).serializedHash).toBe(imported.serializedHash);
   });
   it('treats an IDE field reorder as representation-only without changing the sidecar', async () => {
-    const source = normalizeWorkspace(legacySnapshot());
+    const source = metadataSnapshot();
     source.assets.templates.base.content = { route: {}, log: { level: 'info' } };
     const tree = await exportSyncBusinessFiles(source);
     tree.files.find(file => file.path === 'sing-sub/templates/base.json')!.content = '{"log":{"level":"info"},"route":{}}';
@@ -89,23 +93,8 @@ describe('metadata sync format', () => {
     expect(imported.serializedHash).not.toBe(tree.serializedHash);
     expect((await exportSyncBusinessFiles(imported)).serializedHash).toBe(imported.serializedHash);
   });
-  it('omits retired rule bodies and records while importing a 3.1 tree', async () => {
-    const source = normalizeWorkspace(legacySnapshot());
-    const path = 'sing-sub/rulesets/ad.json';
-    source.assets.rulesets.ad = { path, content: { version: 2, rules: [] } };
-    source.metadata!.entities[path] = { note: 'Old rules', order: 0 };
-    const tree = await exportSyncBusinessFiles(source, 3);
-    const imported = await importSyncTree(tree.files);
-    expect(imported.assets.rulesets).toEqual({});
-    expect(imported.metadata.entities[path]).toBeUndefined();
-    expect(imported.files.some(file => file.path === path)).toBe(false);
-    expect(imported.needsFormatUpgrade).toBe(true);
-    expect(imported.contentHash).toBe((await exportSyncBusinessFiles(imported)).contentHash);
-    expect(imported.serializedHash).toBe((await exportSyncBusinessFiles(imported)).serializedHash);
-    expect(imported.metadata.entities['sing-sub/templates/base.json'].note).toBe(source.metadata!.entities['sing-sub/templates/base.json'].note);
-  });
   it('keeps template display metadata and known profile/asset times through persisted pull and repeated IDE edits', async () => {
-    const source = normalizeWorkspace(legacySnapshot());
+    const source = metadataSnapshot();
     const templatePath = 'sing-sub/templates/base.json';
     const profilePath = 'sing-sub/configs/home.json';
     source.metadata!.entities[templatePath].display = { outboundOrder: ['proxy', 'other'] };
@@ -132,7 +121,7 @@ describe('metadata sync format', () => {
       expect(pulled.warnings).not.toEqual(expect.arrayContaining([expect.stringContaining('timestamp')]));
       revision = pulled.revision;
       const current = (await store.read('primary')).snapshot;
-      const persisted = projectWorkspace(persistWorkspace(current));
+      const persisted = projectWorkspace(persistCurrentWorkspace(current));
       expect(persisted.assets.templates.base.updatedAt).toBe(source.assets.templates.base.updatedAt);
       expect(persisted.profiles[0].updated_at).toBe(source.profiles[0].updated_at);
       const exported = await exportSyncBusinessFiles(persisted);
@@ -147,7 +136,7 @@ describe('metadata sync format', () => {
     expect(pushCalls).toBe(0);
   });
   it('allows a safe pull to restore repository metadata after a previous version cleared it', async () => {
-    const source = normalizeWorkspace(legacySnapshot());
+    const source = metadataSnapshot();
     const path = 'sing-sub/templates/base.json';
     const tree = await exportSyncBusinessFiles(source);
     tree.files.find(file => file.path === path)!.content = '{"outbounds":[]}';
@@ -193,9 +182,9 @@ describe('metadata sync format', () => {
     editMetadata(tree.files, document => { document.entities['sing-sub/templates/Base.json'] = document.entities['sing-sub/templates/base.json']; });
     await expect(importSyncTree(tree.files)).rejects.toMatchObject({ code: 'INVALID_SCHEMA' });
   });
-  it('requires explicit synchronization to replace an old base', async () => {
-    const source = legacySnapshot();
-    const old = await exportSyncBusinessFiles(source, 2);
+  it('requires explicit synchronization to replace an unversioned base', async () => {
+    const source = metadataSnapshot();
+    const old = await exportSyncBusinessFiles(source);
     const store = new InMemoryWorkspaceStore('primary', source);
     await store.publish({ workspaceId: 'primary', expectedRevision: 'r1', snapshot: { ...source, revisionId: 'r2', previousRevisionId: 'r1', sync: {
       status: 'synced', baseWorkspaceRevision: 'r1', baseRemoteRevision: 'c1', baseContentHash: old.contentHash, baseRepository: 'owner/repo',

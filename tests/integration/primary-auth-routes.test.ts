@@ -12,7 +12,7 @@ import { CacheApiResponseCache } from '../../worker/infrastructure/cache/cache-a
 
 function snapshot(): WorkspaceSnapshot {
   return {
-    schemaVersion: 3,
+    schemaVersion: 5,
     workspaceId: 'primary',
     revisionId: 'revision-1',
     previousRevisionId: null,
@@ -23,12 +23,11 @@ function snapshot(): WorkspaceSnapshot {
       userLogin: 'user',
       userAvatar: '',
       defaultBranch: 'main',
-      authVersion: 1,
       tokenVersion: 1,
     },
     profiles: [],
-    assets: { nodes: {}, templates: {}, rulesets: {} },
-    builds: {},
+    assets: { nodes: {}, templates: {} },
+    metadata: { schemaVersion: 1, entities: {} },
     sync: { status: 'never' },
   };
 }
@@ -119,7 +118,7 @@ describe('primary workspace auth routes', () => {
 
     const put = (payload: Record<string, unknown>) => worker.fetch(new Request(endpoint, {
       method: 'PUT', headers,
-      body: JSON.stringify({ path, content: '{"outbounds":[{"tag":"node"}]}', ...payload }),
+      body: JSON.stringify({ path, content: '{"outbounds":[{"type":"http","tag":"node"}]}', ...payload }),
     }), env);
     const created = await put({ expectedRevision: 'revision-1', sha: null, metadata: {
       note: 'note', editor: { annotations: [{ direction: 'outbound', tag: 'node', note: 'annotation' }] },
@@ -244,6 +243,29 @@ describe('primary workspace auth routes', () => {
     expect(missing.status).toBe(404);
   });
 
+  it('rejects malformed node writes and updates only affected references on rename and delete', async () => {
+    const bucket = new InMemoryR2Bucket();
+    const original = snapshot();
+    const path = 'sing-sub/nodes/a.json';
+    const next = 'sing-sub/nodes/b.json';
+    const other = 'sing-sub/nodes/c.json';
+    original.assets.nodes = { a: { path, content: {} }, c: { path: other, content: {} } };
+    original.profiles = [{ name: 'home', templateUrl: '', nodesPaths: [other, path], rules: [], inboundRules: [], order: 0 }];
+    await new R2WorkspaceStore(bucket).create({ workspaceId: 'primary', snapshot: original });
+    const env = environment(bucket);
+    const headers = { 'Cf-Access-Jwt-Assertion': await accessAssertion(), 'Content-Type': 'application/json' };
+    const put = (content: string) => worker.fetch(new Request('https://example.com/api/file', {
+      method: 'PUT', headers, body: JSON.stringify({ oldPath: path, path: next, content, expectedRevision: 'revision-1' }),
+    }), env);
+    expect((await put('[]')).status).toBe(400);
+    expect((await put('{"inbounds":[{"tag":"a"}]}')).status).toBe(400);
+    const saved = await data(await put('{"outbounds":[]}')) as { revision: string };
+    expect(saved).toMatchObject({ state: { profiles: [{ nodesPaths: [other, next] }] } });
+    const deleted = await worker.fetch(new Request('https://example.com/api/file?path=' + next + '&expectedRevision=' + saved.revision,
+      { method: 'DELETE', headers }), env);
+    expect(await data(deleted)).toMatchObject({ state: { profiles: [{ nodesPaths: [other] }] } });
+  });
+
   it('rejects removed adapter assets without publishing a revision', async () => {
     const bucket = new InMemoryR2Bucket();
     await new R2WorkspaceStore(bucket).create({ workspaceId: 'primary', snapshot: snapshot() });
@@ -276,7 +298,7 @@ describe('primary workspace auth routes', () => {
     expect(saved.status).toBe(400);
     await expect(new R2WorkspaceStore(bucket).read('primary')).resolves.toMatchObject({
       revision: 'revision-1',
-      snapshot: { assets: { nodes: {}, templates: {}, rulesets: {} } },
+      snapshot: { assets: { nodes: {}, templates: {} } },
     });
   });
 
@@ -287,22 +309,24 @@ describe('primary workspace auth routes', () => {
       name: 'default',
       note: 'Profile management note',
       templateUrl: 'sing-sub/templates/default.json',
-      nodesPath: '',
+      nodesPaths: [],
       rules: [],
       inboundRules: [],
       order: 0,
     }];
     configured.assets.templates.default = {
       path: 'sing-sub/templates/default.json',
+      note: 'Windows GUI',
       content: {
-        note: 'Windows GUI',
-        _sing_sub: { note: 'Windows GUI' },
-        outbounds: [{ type: 'direct', tag: 'direct', note: 'Outbound note' }],
+        outbounds: [{ type: 'direct', tag: 'direct' }],
         log: { level: 'info' },
         route: {
           rule_set: [{ tag: 'public-rules', url: 'https://rules.example.org/public-rules.srs' }],
         },
       },
+    };
+    configured.metadata.entities['sing-sub/templates/default.json'] = {
+      editor: { annotations: [{ direction: 'outbound', tag: 'direct', note: 'Outbound note' }] },
     };
     await new R2WorkspaceStore(bucket).create({ workspaceId: 'primary', snapshot: configured });
     const env = environment(bucket);

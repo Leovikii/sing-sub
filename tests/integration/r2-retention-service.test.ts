@@ -22,7 +22,7 @@ function snapshot(
   baseWorkspaceRevision?: string,
 ): WorkspaceSnapshot {
   return {
-    schemaVersion: 3,
+    schemaVersion: 5,
     workspaceId: 'workspace-1',
     revisionId,
     previousRevisionId,
@@ -33,12 +33,11 @@ function snapshot(
       userLogin: 'user',
       userAvatar: '',
       defaultBranch: 'main',
-      authVersion: 1,
       tokenVersion: 1,
     },
     profiles: [],
-    assets: { nodes: {}, templates: {}, rulesets: {} },
-    builds: {},
+    assets: { nodes: {}, templates: {} },
+    metadata: { schemaVersion: 1, entities: {} },
     sync: baseWorkspaceRevision ? {
       status: 'synced',
       baseWorkspaceRevision,

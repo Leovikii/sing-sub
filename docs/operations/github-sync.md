@@ -14,9 +14,13 @@ sing-sub/metadata.json
 sing-sub/manifest.json
 ```
 
-3.2 的 editable-sync manifest 使用 schema v4，metadata 使用 schema v1。正文位于 configs、nodes 和 templates，备注、排序和时间位于 metadata。metadata 缺失、损坏或缺少现存实体记录时会阻止拉取。旧 v2 工作区须先通过 3.1.2 [完成升级](./workspace-upgrade.md)。
+3.2 的 editable-sync manifest 使用 schema v4，metadata 使用 schema v1。正文位于 configs、nodes 和 templates，备注、排序和时间位于 metadata。metadata 缺失、损坏或缺少现存实体记录时会阻止拉取。旧版本请按对应版本指南经 3.2.0-alpha.1 [完成升级](./workspace-upgrade.md)。
 
-旧 `sing-sub/rulesets/`、编译 workflow 和其他非受管文件在 push 时保留。首次从旧同步基线升级时，先核对差异并确认同步方向。PAT 和订阅凭据仅保存在部署内。
+旧 `sing-sub/rulesets/`、编译 workflow 和其他非受管文件在 push 时保留。升级前请在兼容版本确认同步方向并完成 v4 同步。PAT 和订阅凭据仅保存在部署内。
+
+从 `3.2.0-alpha.4` 开始，配置文件使用有序的 `nodesPaths`。旧 `nodesPath` 可读，首次推送可能包含这一格式变化。多份节点文件中同方向同名的节点按选择顺序保留第一项。
+
+远程订阅的节点正文、来源主机和更新设置会进入私有仓库。节点正文可能包含代理密码或 UUID，请限制仓库访问权限。订阅 URL、自定义 User-Agent 和最近检查时间不进入仓库。在另一个工作区拉取后，原凭据不会随之复制。需要更新时，在节点编辑器重新输入订阅链接。改名请在资源页完成，以便同步迁移路径关联的加密凭据。
 
 业务 JSON 保留对象字段与数组顺序，使用两空格缩进、LF 和单个末尾换行。远端文件在比较前先解析并重新规范化，因此只修改缩进或 key 顺序不会产生业务冲突。
 

@@ -8,7 +8,6 @@ import {
   canonicalJson,
   canonicalPrettyJson,
   compareCodePoints,
-  type KeyOrder,
   orderedPrettyJson,
   sha256Hex,
 } from '../../domain/revisions/canonical-json';
@@ -26,42 +25,38 @@ export interface WorkspaceSyncExport {
 export interface SyncBusinessSource {
   profiles: WorkspaceSnapshot['profiles'];
   assets: WorkspaceSnapshot['assets'];
-  metadata?: WorkspaceSnapshot['metadata'];
+  metadata: WorkspaceSnapshot['metadata'];
 }
 
-export async function hashSyncFiles(files: SyncFile[], compare: KeyOrder = compareCodePoints): Promise<string> {
+export async function hashSyncFiles(files: SyncFile[]): Promise<string> {
   const descriptors = [...files]
-    .sort((left, right) => compare(left.path, right.path))
+    .sort((left, right) => compareCodePoints(left.path, right.path))
     .map(file => ({ path: file.path, contentHash: file.contentHash }));
-  return sha256Hex(canonicalJson(descriptors, compare));
+  return sha256Hex(canonicalJson(descriptors));
 }
 
 export async function exportSyncBusinessFiles(
-  source: SyncBusinessSource, formatVersion: 2 | 3 | 4 = 4, compare: KeyOrder = compareCodePoints,
+  source: SyncBusinessSource, legacyNodesPath = false,
 ): Promise<{
   files: SyncFile[];
   contentHash: string;
   serializedHash: string;
 }> {
-  const pure = formatVersion >= 3 ? separateWorkspace(formatVersion === 4
-    ? { ...source, assets: { ...source.assets, rulesets: {} } }
-    : source) : source;
+  const pure = separateWorkspace(source);
   const entries: { path: string; value: unknown }[] = [];
   for (const profile of pure.profiles) {
-    entries.push({ path: encodeSyncPath('configs', profile.name), value: profile });
+    // Only reconstruct this representation to verify a pre-alpha.4 sync baseline.
+    if (legacyNodesPath && profile.nodesPaths.length > 1) throw new Error('Not a single-path profile');
+    const value = legacyNodesPath ? Object.fromEntries(Object.entries(profile).map(([key, field]) =>
+      key === 'nodesPaths' ? ['nodesPath', profile.nodesPaths[0] ?? ''] : [key, field])) : profile;
+    entries.push({ path: encodeSyncPath('configs', profile.name), value });
   }
   for (const kind of ['nodes', 'templates'] as const) {
     for (const [entityId, asset] of Object.entries(pure.assets[kind])) {
       entries.push({ path: encodeSyncPath(kind, entityId), value: asset.content });
     }
   }
-  if (formatVersion < 4) {
-    for (const [entityId, asset] of Object.entries(pure.assets.rulesets)) {
-      const path = encodeSyncPath('templates', entityId).replace('/templates/', '/rulesets/');
-      entries.push({ path, value: asset.content });
-    }
-  }
-  entries.sort((left, right) => compare(left.path, right.path));
+  entries.sort((left, right) => compareCodePoints(left.path, right.path));
 
   const businessFiles: SyncFile[] = [];
   const semanticFiles: SyncFile[] = [];
@@ -75,29 +70,28 @@ export async function exportSyncBusinessFiles(
     semanticFiles.push({
       path: entry.path,
       content: '',
-      contentHash: await sha256Hex(canonicalPrettyJson(entry.value, compare)),
+      contentHash: await sha256Hex(canonicalPrettyJson(entry.value)),
     });
   }
-  if (formatVersion >= 3) {
-    const entities: Record<string, unknown> = {};
-    for (const file of businessFiles) entities[file.path] = {
-      ...pure.metadata?.entities[file.path],
-      contentHash: pure.metadata?.entities[file.path]?.contentHash ?? file.contentHash,
-    };
-    const value = { schemaVersion: 1, entities };
-    // The generated binding participates in the semantic projection of the
-    // current body, while the serialized metadata retains the repository value.
-    const hashes = new Map(semanticFiles.map(file => [file.path, file.contentHash]));
-    const semanticEntities = Object.fromEntries(Object.entries(entities).map(([path, metadata]) => [path, { ...(metadata as object), contentHash: hashes.get(path) }]));
-    const content = canonicalPrettyJson(value, compare);
-    businessFiles.push({ path: SYNC_METADATA_PATH, content, contentHash: await sha256Hex(content) });
-    semanticFiles.push({ path: SYNC_METADATA_PATH, content: '', contentHash: await sha256Hex(canonicalPrettyJson({ schemaVersion: 1, entities: semanticEntities }, compare)) });
-    businessFiles.sort((a, b) => compare(a.path, b.path));
-  }
+
+  const entities: Record<string, unknown> = {};
+  for (const file of businessFiles) entities[file.path] = {
+    ...pure.metadata.entities[file.path],
+    contentHash: pure.metadata.entities[file.path]?.contentHash ?? file.contentHash,
+  };
+  const value = { schemaVersion: 1, entities };
+  // The generated binding participates in the semantic projection of the
+  // current body, while the serialized metadata retains the repository value.
+  const hashes = new Map(semanticFiles.map(file => [file.path, file.contentHash]));
+  const semanticEntities = Object.fromEntries(Object.entries(entities).map(([path, metadata]) => [path, { ...(metadata as object), contentHash: hashes.get(path) }]));
+  const content = canonicalPrettyJson(value);
+  businessFiles.push({ path: SYNC_METADATA_PATH, content, contentHash: await sha256Hex(content) });
+  semanticFiles.push({ path: SYNC_METADATA_PATH, content: '', contentHash: await sha256Hex(canonicalPrettyJson({ schemaVersion: 1, entities: semanticEntities })) });
+  businessFiles.sort((a, b) => compareCodePoints(a.path, b.path));
   return {
     files: businessFiles,
-    contentHash: await hashSyncFiles(semanticFiles, compare),
-    serializedHash: await hashSyncFiles(businessFiles, compare),
+    contentHash: await hashSyncFiles(semanticFiles),
+    serializedHash: await hashSyncFiles(businessFiles),
   };
 }
 

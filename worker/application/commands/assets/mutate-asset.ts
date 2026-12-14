@@ -1,5 +1,7 @@
-import { normalizeWorkspace, profilePath, updateAssetMetadata } from '../../../lib/workspace-metadata';
-import type { EntityEditMetadata } from '../../../../shared';
+import { profilePath, updateAssetMetadata } from '../../../lib/workspace-metadata';
+import type { RemoteStore, RemoteSource } from '../../ports/remote-subscription';
+import { WorkspaceConflictError } from '../../errors/workspace-conflict';
+import type { EntityEditMetadata, RemoteSubscription } from '../../../../shared';
 import { jsonAssetSchema, type JsonAsset, type WorkspaceSnapshot } from '../../../../shared';
 import { parseManagedAssetPath } from '../../../domain/assets/managed-asset-path';
 import { executeWorkspaceCommand } from '../execute-workspace-command';
@@ -27,14 +29,54 @@ export interface DeleteAssetCommand extends AssetMutationBase {
 }
 
 function updateProfileReferences(snapshot: WorkspaceSnapshot, kind: 'nodes' | 'templates', from: string, to: string, now: string) {
-  const field = kind === 'nodes' ? 'nodesPath' : 'templateUrl';
   for (const profile of snapshot.profiles) {
-    if (profile[field] !== from) continue;
-    profile[field] = to;
+    if (kind === 'nodes') {
+      if (!profile.nodesPaths.includes(from)) continue;
+      profile.nodesPaths = [...new Set(profile.nodesPaths.map(path => path === from ? to : path).filter(Boolean))];
+    } else {
+      if (profile.templateUrl !== from) continue;
+      profile.templateUrl = to;
+    }
     profile.updated_at = Date.parse(now);
     const metadata = snapshot.metadata?.entities[profilePath(profile.name)];
     if (metadata) metadata.updatedAt = now;
   }
+}
+
+export async function saveManagedAsset(store: WorkspaceStore<WorkspaceSnapshot>, vault: RemoteStore, command: SaveAssetCommand,
+  change?: { config: RemoteSubscription; source?: RemoteSource } | null) {
+  const from = command.oldPath ?? command.path;
+  const current = await store.read(command.workspaceId);
+  if (current.revision !== command.expectedRevision) throw new WorkspaceConflictError(command.expectedRevision, current.revision);
+  const metadata = current.snapshot.metadata?.entities[from];
+  const old = metadata?.editor?.remoteSubscription;
+  let config = change === undefined ? old : change?.config;
+  let source = change?.source;
+  if (old && config && from !== command.path && !source) {
+    source = await vault.source(command.workspaceId, from, old.bindingId);
+  }
+  if (source && config) {
+    config = { ...config, bindingId: crypto.randomUUID() };
+    await vault.stage(command.workspaceId, command.path, config.bindingId, source);
+  }
+  const editor = { ...(change !== undefined || !command.metadata ? metadata?.editor : command.metadata.editor) };
+  if (config) editor.remoteSubscription = config;
+  else delete editor.remoteSubscription;
+  const edit = { ...command.metadata, editor: Object.keys(editor).length ? editor : undefined };
+  let result;
+  try {
+    result = await saveAsset(store, { ...command, metadata: edit });
+  } catch (error) {
+    if (source && config) {
+      // If the response was lost after head CAS, keep the live credential.
+      const latest = await store.read(command.workspaceId);
+      const active = latest.snapshot.metadata?.entities[command.path]?.editor?.remoteSubscription;
+      if (active?.bindingId !== config.bindingId) await vault.discard(command.workspaceId, command.path, config.bindingId);
+    }
+    throw error;
+  }
+  if (old && old.bindingId !== config?.bindingId) await vault.discard(command.workspaceId, from, old.bindingId);
+  return result;
 }
 
 export function saveAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: SaveAssetCommand) {
@@ -45,8 +87,7 @@ export function saveAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: Sav
   return executeWorkspaceCommand(store, {
     workspaceId: command.workspaceId,
     expectedRevision: command.expectedRevision,
-    update: sourceSnapshot => {
-      const snapshot = normalizeWorkspace(sourceSnapshot);
+    update: snapshot => {
       const collection = snapshot.assets[target.kind];
       const oldPath = command.oldPath ?? command.path;
       const isRename = oldPath !== command.path;
@@ -73,15 +114,16 @@ export function saveAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: Sav
   });
 }
 
-export function deleteAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: DeleteAssetCommand) {
+export async function deleteAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: DeleteAssetCommand, vault?: RemoteStore) {
+  let bindingId: string | undefined;
   const target = parseManagedAssetPath(command.path);
   if (!target) throw new Error('Invalid asset path');
-  return executeWorkspaceCommand(store, {
+  const result = await executeWorkspaceCommand(store, {
     workspaceId: command.workspaceId,
     expectedRevision: command.expectedRevision,
-    update: sourceSnapshot => {
-      const snapshot = normalizeWorkspace(sourceSnapshot);
+    update: snapshot => {
       if (!Object.hasOwn(snapshot.assets[target.kind], target.entityId)) throw new AssetNotFoundError(command.path);
+      bindingId = snapshot.metadata?.entities[command.path]?.editor?.remoteSubscription?.bindingId;
       delete snapshot.assets[target.kind][target.entityId];
       delete snapshot.metadata!.entities[command.path];
       updateProfileReferences(snapshot, target.kind, command.path, '', command.createdAt);
@@ -94,4 +136,6 @@ export function deleteAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: D
       };
     },
   });
+  if (bindingId && vault) await vault.discard(command.workspaceId, command.path, bindingId);
+  return result;
 }

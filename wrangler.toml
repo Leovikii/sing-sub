@@ -5,7 +5,7 @@ workers_dev = true
 preview_urls = false
 
 [triggers]
-crons = ["17 3 * * *"]
+crons = ["17 3 * * *", "0 * * * *"]
 
 [assets]
 directory = "./dist"

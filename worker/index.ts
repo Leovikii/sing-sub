@@ -1,3 +1,7 @@
+import { handleRemoteNodes } from './routes/remote-nodes';
+import { createPrimaryWorkspaceServices } from './composition/primary-workspace-services';
+import { refreshRemote } from './application/commands/subscription/refresh';
+import { fetchSubscription } from './infrastructure/subscription/fetch';
 import { handlePutMetadata } from './routes/metadata';
 import type { Env } from './types';
 import { handleBootstrap, handleGetSettings, handlePutSettings } from './routes/auth';
@@ -20,7 +24,17 @@ import { r2BudgetConfigFromEnvironment, R2UsageBudgetService } from './infrastru
 import { WorkspaceNotFoundError } from './infrastructure/r2/r2-workspace-errors';
 
 export default {
-  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    if (controller.cron === '0 * * * *') {
+      try {
+        await refreshRemote({ ...createPrimaryWorkspaceServices(env), download: fetchSubscription },
+          PRIMARY_WORKSPACE_ID, new Date(controller.scheduledTime ?? Date.now()).toISOString());
+      } catch (error) {
+        if (!(error instanceof WorkspaceNotFoundError)) throw error;
+      }
+      return;
+    }
+    if (controller.cron !== '17 3 * * *') return;
     const retention = new R2RetentionService(env.WORKSPACE_BUCKET);
     const budget = new R2UsageBudgetService(env.WORKSPACE_BUCKET, r2BudgetConfigFromEnvironment(env));
     try {
@@ -48,6 +62,8 @@ export default {
     try {
       if (path === '/api/bootstrap' && method === 'GET') {
         response = await handleBootstrap(request, env);
+      } else if (['/api/nodes/remote', '/api/nodes/remote/preview', '/api/nodes/remote/refresh'].includes(path)) {
+        response = await handleRemoteNodes(request, env);
       } else if (path === '/api/settings' && method === 'GET') {
         response = await handleGetSettings(request, env);
       } else if (path === '/api/settings' && method === 'PUT') {
