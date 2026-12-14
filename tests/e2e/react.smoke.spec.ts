@@ -993,15 +993,20 @@ test('React profiles create, preview, copy, duplicate, and delete through Mantin
   await expect(page.getByText('smoke-profile_copy', { exact: true })).toBeHidden();
 });
 
+async function newRemoteNode(page: Page) {
+  await page.getByRole('button', { name: '新建', exact: true }).click();
+  await page.getByRole('combobox', { name: '节点来源' }).click();
+  await page.getByRole('option', { name: '远程订阅' }).click();
+}
+
 test('React closes untouched remote forms and guards real edits', async ({ page }) => {
   await mockReactApi(page);
   await page.goto('/#/resources/nodes');
-  const create = page.getByRole('button', { name: /^(新建)?远程订阅$/ });
   const cancel = page.getByRole('button', { name: '取消', exact: true });
-  await create.click();
+  await newRemoteNode(page);
   await cancel.click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await create.click();
+  await newRemoteNode(page);
   await page.getByLabel('节点名前缀').fill('A ');
   await cancel.click();
   await expect(page.getByRole('heading', { name: '未保存的修改' })).toBeVisible();
@@ -1042,17 +1047,43 @@ test('React updates remote modal timestamps and errors without losing the curren
   await expect(dialog.locator('time')).toHaveAttribute('datetime', next);
   await dialog.getByText('预览', { exact: true }).click();
   await expect(dialog.getByLabel('JSON 预览')).toContainText('two');
+  await dialog.getByText('编辑', { exact: true }).click();
+  const prefix = dialog.getByLabel('节点名前缀');
+  await prefix.fill('test');
+  let previews = 0;
+  await page.route('**/api/nodes/remote/preview', async route => {
+    expect(route.request().postDataJSON()).toEqual({ path, tagPrefix: 'test' });
+    if (!previews++) return route.fulfill({ status: 422, json: { error: { code: 'REMOTE_EMPTY' } } });
+    return route.fulfill({ json: { data: { outbounds: [{ type: 'http', tag: 'test-one' }] } } });
+  });
+  await dialog.getByText('预览', { exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText('未找到有效节点');
+  await expect.poll(() => previews).toBe(1);
+  await expect(prefix).toBeEnabled();
+  await expect(prefix).toHaveValue('test');
+  await dialog.getByText('预览', { exact: true }).click();
+  await expect(dialog.getByLabel('JSON 预览')).toContainText('test-one');
+  await dialog.getByText('编辑', { exact: true }).click();
+  await prefix.clear();
+  await dialog.getByText('预览', { exact: true }).click();
+  await expect(dialog.getByLabel('JSON 预览')).toContainText('two');
+  expect(previews).toBe(2);
 });
-test('React creates a remote node set without an editor download and validates its settings', async ({ page }) => {
+test('React creates a remote node set from a single entry and validates its settings', async ({ page }) => {
   const state = await mockReactApi(page);
   await page.setViewportSize({ width: 320, height: 800 });
   await page.goto('/#/resources/nodes');
-  await page.getByRole('button', { name: /^(新建)?远程订阅$/ }).click();
+  await expect(page.getByRole('button', { name: /^新建/ })).toHaveCount(1);
+  expect(await page.evaluate(() => performance.getEntriesByType('resource').some(entry => /CodeEditor-.*\.js/.test(entry.name)))).toBe(false);
+  await newRemoteNode(page);
   const dialog = page.getByRole('dialog');
   const save = dialog.getByRole('button', { name: '保存', exact: true });
   await dialog.getByRole('textbox', { name: '名称' }).fill('fresh');
   await expect(save).toBeDisabled();
   const link = dialog.getByLabel('订阅链接', { exact: true });
+  await expect(link).toHaveAttribute('type', 'url');
+  await expect(link).toHaveAttribute('autocomplete', 'off');
+  await expect(dialog.getByTestId('resource-mode-control').locator('input[value="preview"]')).toBeDisabled();
   await link.fill('http://invalid.example/sub');
   await expect(save).toBeDisabled();
   await expect(dialog.getByText('仅支持公网 HTTPS 链接')).toBeVisible();
@@ -1063,7 +1094,6 @@ test('React creates a remote node set without an editor download and validates i
   await dialog.getByLabel('节点名前缀').fill('A ');
   await expect(save).toBeEnabled();
   expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
-  expect(await page.evaluate(() => performance.getEntriesByType('resource').some(entry => /CodeEditor-.*\.js/.test(entry.name)))).toBe(false);
   let payload;
   await page.route('**/api/nodes/remote', async route => {
     const { intervalHours, createOnly, tagPrefix, path } = route.request().postDataJSON();
@@ -1112,7 +1142,8 @@ test('React previews, binds, refreshes, detaches and imports nodes', async ({ pa
   await source.click();
   await page.getByRole('option', { name: '远程订阅' }).click();
   await dialog.getByLabel('订阅链接', { exact: true }).fill('https://provider.example/sub');
-  await dialog.getByRole('button', { name: '试转换' }).click();
+  await expect(dialog.getByRole('button', { name: '试转换' })).toHaveCount(0);
+  await dialog.getByText('预览', { exact: true }).click();
   await expect(dialog.getByLabel('JSON 预览')).toContainText('HK');
   await dialog.getByText('编辑', { exact: true }).click();
   await save.click();
@@ -1132,9 +1163,15 @@ test('React previews, binds, refreshes, detaches and imports nodes', async ({ pa
   await save.click();
   await expect(dialog).toBeHidden();
   await edit.click();
-  await dialog.getByRole('button', { name: '粘贴导入' }).click();
-  await dialog.getByLabel('分享链接或 YAML').fill('http://proxy.example:8080#Tokyo');
-  await dialog.getByRole('button', { name: '转换为节点' }).click();
+  const importer = page.getByRole('dialog', { name: '导入链接' });
+  await dialog.getByRole('button', { name: '导入链接' }).click();
+  await expect(importer).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(importer).toBeHidden();
+  await dialog.getByRole('button', { name: '导入链接' }).click();
+  await importer.getByLabel('分享链接或 YAML').fill('http://proxy.example:8080#Tokyo');
+  await importer.getByRole('button', { name: '导入', exact: true }).click();
+  await expect(importer).toBeHidden();
   await expect(dialog.getByTestId('code-editor-shell')).toContainText('Tokyo');
   await expect(dialog.getByTestId('code-editor-shell')).toContainText('HK (2)');
   await expect(dialog.getByTestId('code-editor-shell')).toContainText('"HK"');

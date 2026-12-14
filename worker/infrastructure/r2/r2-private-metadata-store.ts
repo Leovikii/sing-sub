@@ -20,11 +20,17 @@ const encryptedPatSchema = z.object({
   iv: z.base64(),
   ciphertext: z.base64(),
 }).strict();
-const storedCredentialsSchema = privateCredentialsSchema.extend({
+// shortcut: remove after alpha.4 rewrites legacy credentials. Keep all other keys strict.
+const storedCredentialsSchema = z.preprocess(input => {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || !Object.hasOwn(input, 'srsCompiler')) return input;
+  const copy = { ...input } as Record<string, unknown>;
+  delete copy.srsCompiler;
+  return copy;
+}, privateCredentialsSchema.extend({
   github: privateCredentialsSchema.shape.github.unwrap().extend({
     pat: z.union([z.string().min(1), encryptedPatSchema]),
   }).optional(),
-});
+}));
 
 function encodeBase64(bytes: Uint8Array): string {
   return btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''));

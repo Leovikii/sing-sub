@@ -47,6 +47,9 @@ async function data<T>(response: Response): Promise<T> {
 
 
 class StatefulGitHub {
+  seedMetadata() {
+    this.managed.set('sing-sub/metadata.json', JSON.stringify({ schemaVersion: 1, entities: {} }));
+  }
   private commitNumber = 1;
   private treeNumber = 1;
   private blobNumber = 1;
@@ -152,6 +155,36 @@ class StatefulGitHub {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('GitHub sync routes', () => {
+  it.each([
+    ['missing', 'push'], ['missing', 'pull'], ['mismatch', 'push'], ['mismatch', 'pull'],
+  ])('recovers a %s baseline only after explicit %s', async (kind, direction) => {
+    const bucket = new InMemoryR2Bucket();
+    const store = new R2WorkspaceStore(bucket);
+    const source = snapshot();
+    source.sync = {
+      status: 'synced', baseWorkspaceRevision: kind === 'missing' ? 'old' : source.revisionId,
+      baseContentHash: '0'.repeat(64), baseRemoteRevision: 'old', baseRepository: 'owner/private-data', baseFormatVersion: 4,
+    };
+    await store.create({ workspaceId: 'primary', snapshot: source });
+    const env = environment(bucket);
+    const github = new StatefulGitHub();
+    github.seedMetadata();
+    stubAccessKeys(github.fetch);
+    const headers = { 'Cf-Access-Jwt-Assertion': await accessAssertion(), 'Content-Type': 'application/json' };
+    const call = (path = '', payload?: object) => worker.fetch(new Request('https://example.com/api/github-sync' + path, {
+      headers, method: payload ? 'POST' : 'GET', body: JSON.stringify(payload),
+    }), env);
+    expect(await data(await call())).toMatchObject({ connected: false, local: { changedFromBase: true } });
+    await new R2PrivateMetadataStore(bucket, env.SUBSCRIPTION_SIGNING_SECRET).create({
+      schemaVersion: 1, workspaceId: 'primary', updatedAt: source.createdAt,
+      github: { owner: 'owner', repo: 'private-data', pat: 'fixture', defaultBranch: 'main' },
+    });
+    expect(await data(await call())).toMatchObject({ connected: true, status: 'never', requiresResolution: true, canPush: false, canPull: false });
+    expect((await call('/' + direction, { expectedRevision: source.revisionId, resolution: 'safe' })).status).toBe(409);
+    expect(github.commitCreates).toBe(0);
+    expect((await call('/' + direction, { expectedRevision: source.revisionId, resolution: 'overwrite' })).status).toBe(200);
+    expect(await data(await call())).toMatchObject({ status: 'synced', sameContent: true });
+  });
   it('pulls repeated GitHub body edits through R2 without losing times or writing metadata back', async () => {
     const bucket = new InMemoryR2Bucket();
     const store = new R2WorkspaceStore(bucket);

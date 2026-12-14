@@ -1,5 +1,96 @@
+import { DownloadBudgetExceeded } from '../../worker/application/ports/remote-subscription';
 import { describe, expect, it, vi } from 'vitest';
-import { fetchSubscription, publicTarget } from '../../worker/infrastructure/subscription/fetch';
+import { fetchSubscription, publicTarget, scheduledDownloader, subscriptionRequester } from '../../worker/infrastructure/subscription/fetch';
+
+function fixture(...messages: string[]) {
+  const sent: string[] = [];
+  const close = vi.fn(async () => {});
+  const connect = vi.fn(() => ({
+    opened: Promise.resolve({}), closed: Promise.resolve(), close,
+    writable: new WritableStream<Uint8Array>({ write(chunk) { sent.push(new TextDecoder().decode(chunk)); } }),
+    readable: new ReadableStream<Uint8Array>({
+      start(controller) {
+        const wire = new TextEncoder().encode(messages.shift() ?? '');
+        for (let i = 0; i < wire.length; i += 3) controller.enqueue(wire.slice(i, i + 3));
+        controller.close();
+      },
+    }),
+  }));
+  const native = vi.fn(async (input: string) => new URL(input).hostname === 'cloudflare-dns.com'
+    ? Response.json({ Status: 0, Answer: [{ type: 1, data: '1.1.1.1' }] })
+    : new Response('native'));
+  return { sent, close, connect, native, request: subscriptionRequester(native, connect) };
+}
+
+describe('HTTPS socket transport', () => {
+  it('uses native fetch for standard domain ports only', async () => {
+    const { request, connect } = fixture();
+    for (const port of [443, 2053, 2083, 2087, 2096, 8443]) {
+      expect((await fetchSubscription({ url: 'https://provider.example:' + port }, request)).rawText).toBe('native');
+    }
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it('sends a TLS GET and reads a split fixed-length body and usage', async () => {
+    const { request, connect, sent, close, native } = fixture(
+      'HTTP/1.1 200 OK\r\nContent-Length: 5\r\nSubscription-Userinfo: total=10\r\n\r\nhello');
+    const result = await fetchSubscription({ url: 'https://1.1.1.1:2000/a?x=1' }, request);
+    expect(result).toEqual({ rawText: 'hello', subscriptionInfo: { total: 10 } });
+    expect(connect).toHaveBeenCalledWith({ hostname: '1.1.1.1', port: 2000 }, expect.objectContaining({ secureTransport: 'on' }));
+    expect(sent[0]).toContain('GET /a?x=1 HTTP/1.1\r\nHost: 1.1.1.1:2000\r\n');
+    expect(sent[0]).toContain('Accept-Encoding: identity\r\nConnection: close\r\n\r\n');
+    expect(native).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('validates redirected domains and reads chunk extensions and trailers across frames', async () => {
+    const { request, connect, native, sent } = fixture(
+      'HTTP/1.1 302 Found\r\nLocation: https://provider.example:2000/next\r\n\r\n',
+      'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;ext=1\r\n猫\r\n1\r\n!\r\n0\r\nX-End: yes\r\n\r\n');
+    expect((await fetchSubscription({ url: 'https://[2606:4700:4700::1111]', userAgent: 'custom' }, request)).rawText).toBe('猫!');
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(native).toHaveBeenCalledTimes(2);
+    expect(sent[1]).not.toContain('custom');
+  });
+
+  it.each([
+    ['302 Found\r\nLocation: https://127.0.0.1:2000/\r\n\r\n', 'REMOTE_URL'],
+    ['200 OK\r\nContent-Length: 2097153\r\n\r\n', 'REMOTE_SIZE'],
+    ['200 OK\r\nTransfer-Encoding: chunked\r\n\r\n200001\r\n', 'REMOTE_SIZE'],
+    ['200 OK\r\nContent-Length: 3\r\n\r\nx', 'REMOTE_FETCH'],
+    ['200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n', 'REMOTE_FETCH'],
+    ['200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n', 'REMOTE_FETCH'],
+  ])('rejects unsafe or incomplete response %#', async (wire, code) => {
+    const { request, close } = fixture('HTTP/1.1 ' + wire);
+    await expect(fetchSubscription({ url: 'https://1.1.1.1' }, request)).rejects.toThrow(code);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('counts socket connections against the daily budget', async () => {
+    const { request, connect } = fixture(...Array(40).fill('HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx'));
+    const download = scheduledDownloader(request);
+    const source = { url: 'https://1.1.1.1' };
+    for (let i = 0; i < 40; i++) await download(source);
+    await expect(download(source)).rejects.toBeInstanceOf(DownloadBudgetExceeded);
+    expect(connect).toHaveBeenCalledTimes(40);
+  });
+
+  it('closes stalled handshakes at the shared deadline and never downgrades TLS', async () => {
+    vi.useFakeTimers();
+    try {
+      const { request, connect, close } = fixture();
+      const socket = connect();
+      connect.mockReturnValueOnce({ ...socket, opened: new Promise(() => {}) });
+      const source = { url: 'https://1.1.1.1' };
+      const assertion = expect(fetchSubscription(source, request)).rejects.toThrow('REMOTE_TIMEOUT');
+      await vi.advanceTimersByTimeAsync(10000);
+      await assertion;
+      expect(close).toHaveBeenCalledOnce();
+      connect.mockImplementationOnce(() => { throw new Error('certificate mismatch'); });
+      await expect(fetchSubscription(source, request)).rejects.toThrow('REMOTE_TLS');
+    } finally { vi.useRealTimers(); }
+  });
+});
 
 describe('public subscription downloads', () => {
   it('rejects local, reserved, metadata, credentials and non-HTTPS URLs', () => {

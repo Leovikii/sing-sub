@@ -37,13 +37,6 @@ export class SyncConflictError extends Error {
   }
 }
 
-export class SyncBaseInvalidError extends Error {
-  constructor() {
-    super('Stored GitHub sync base does not match its retained workspace revision');
-    this.name = 'SyncBaseInvalidError';
-  }
-}
-
 interface SyncWorkspaceDependencies {
   workspaceStore: WorkspaceStore<WorkspaceSnapshot>;
   gateway: SyncGateway;
@@ -80,6 +73,17 @@ async function matchesBase(snapshot: WorkspaceSnapshot, currentHash: string, sto
   if (currentHash === storedHash) return true;
   return snapshot.profiles.every(profile => profile.nodesPaths.length <= 1) &&
     (await exportSyncBusinessFiles(snapshot, true)).contentHash === storedHash;
+}
+
+// shortcut: remove after alpha.4 has rebuilt the retained sync base.
+async function verifiedBase(store: WorkspaceStore<WorkspaceSnapshot>, current: WorkspaceRead<WorkspaceSnapshot>) {
+  const sync = current.snapshot.sync;
+  if (!sync.baseWorkspaceRevision || !sync.baseContentHash || sync.baseFormatVersion !== 4) return null;
+  const retained = await store.readRevision(current.workspaceId, sync.baseWorkspaceRevision).catch(() => null);
+  if (!retained) return null;
+  const business = await exportSyncBusinessFiles(retained);
+  const hash = sync.baseWorkspaceContentHash ?? sync.baseContentHash;
+  return await matchesBase(retained, business.contentHash, hash) ? business : null;
 }
 
 async function loadSyncContext(
@@ -121,13 +125,9 @@ async function loadSyncContext(
   const expectedRepository = repositoryName(dependencies.connection).toLowerCase();
   let base: SyncBaseState | null = null;
   const storedBase = sync.baseRepository?.toLowerCase() === expectedRepository;
-  const requiresNewBase = storedBase && sync.baseFormatVersion !== 4;
-  if (sync.baseWorkspaceRevision && sync.baseRemoteRevision && sync.baseContentHash &&
-      storedBase && !requiresNewBase) {
-    const baseSnapshot = await dependencies.workspaceStore.readRevision(workspaceId, sync.baseWorkspaceRevision);
-    const baseBusiness = await exportSyncBusinessFiles(baseSnapshot);
-    const storedWorkspaceHash = sync.baseWorkspaceContentHash ?? sync.baseContentHash;
-    if (!await matchesBase(baseSnapshot, baseBusiness.contentHash, storedWorkspaceHash)) throw new SyncBaseInvalidError();
+  const baseBusiness = storedBase ? await verifiedBase(dependencies.workspaceStore, current) : null;
+  const requiresNewBase = storedBase && !baseBusiness;
+  if (baseBusiness && sync.baseWorkspaceRevision && sync.baseRemoteRevision && sync.baseContentHash) {
     base = {
       revision: sync.baseWorkspaceRevision,
       remoteRevision: sync.baseRemoteRevision,
@@ -221,15 +221,10 @@ export async function getDisconnectedWorkspaceSyncStatus(
   const localBusiness = await exportSyncBusinessFiles(current.snapshot);
   let baseFiles = [] as typeof localBusiness.files;
   let changedFromBase = localBusiness.files.length > 0;
-  const sync = current.snapshot.sync;
-  if (sync.baseWorkspaceRevision && sync.baseContentHash) {
-    const baseSnapshot = await workspaceStore.readRevision(current.workspaceId, sync.baseWorkspaceRevision);
-    const baseBusiness = await exportSyncBusinessFiles(baseSnapshot);
-    const storedHash = sync.baseWorkspaceContentHash ?? sync.baseContentHash;
-    if (await matchesBase(baseSnapshot, baseBusiness.contentHash, storedHash)) {
-      baseFiles = baseBusiness.files;
-      changedFromBase = localBusiness.contentHash !== baseBusiness.contentHash;
-    }
+  const baseBusiness = await verifiedBase(workspaceStore, current);
+  if (baseBusiness) {
+    baseFiles = baseBusiness.files;
+    changedFromBase = localBusiness.contentHash !== baseBusiness.contentHash;
   }
   return {
     connected: false,

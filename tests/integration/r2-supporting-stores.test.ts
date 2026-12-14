@@ -23,6 +23,28 @@ function credentials(pat = 'github-token'): PrivateCredentials {
 }
 
 describe('R2PrivateMetadataStore', () => {
+  it('drops only the retired compiler on credential reads and cleans it on the next CAS', async () => {
+    const bucket = new InMemoryR2Bucket();
+    const store = new R2PrivateMetadataStore(bucket, secret);
+    const workspace = 'workspace-1';
+    const key = r2ObjectKeys.privateCredentials(workspace);
+    const path = 'sing-sub/nodes/a.json';
+    const id = crypto.randomUUID();
+    await store.create(credentials());
+    await store.stage(workspace, path, id, { url: 'https://fixture.example/' });
+    const original = JSON.parse(await (await bucket.get(key))!.text());
+    const legacy = { ...original, srsCompiler: { enabled: true } };
+    bucket.forcePut(key, JSON.stringify(legacy));
+    expect((await store.read(workspace))?.credentials).not.toHaveProperty('srsCompiler');
+    expect((await store.source(workspace, path, id)).url).toBe('https://fixture.example/');
+    expect(await (await bucket.get(key))!.text()).toBe(JSON.stringify(legacy));
+    await store.discard(workspace, path, id);
+    const cleaned = JSON.parse(await (await bucket.get(key))!.text());
+    expect(cleaned).not.toHaveProperty('srsCompiler');
+    expect(cleaned.github).toEqual(original.github);
+    bucket.forcePut(key, JSON.stringify({ ...legacy, unexpected: true }));
+    await expect(store.read(workspace)).rejects.toThrow();
+  });
   it.each(['reconnect', 'disconnect'] as const)('can %s after a signing secret change while preserving CAS and other credentials', async (action) => {
     const bucket = new InMemoryR2Bucket();
     const oldStore = new R2PrivateMetadataStore(bucket, secret);
