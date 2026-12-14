@@ -22,7 +22,7 @@ function snapshot(
   baseWorkspaceRevision?: string,
 ): WorkspaceSnapshot {
   return {
-    schemaVersion: 3,
+    schemaVersion: 5,
     workspaceId: 'workspace-1',
     revisionId,
     previousRevisionId,
@@ -33,12 +33,11 @@ function snapshot(
       userLogin: 'user',
       userAvatar: '',
       defaultBranch: 'main',
-      authVersion: 1,
       tokenVersion: 1,
     },
     profiles: [],
-    assets: { nodes: {}, templates: {}, rulesets: {} },
-    builds: {},
+    assets: { nodes: {}, templates: {} },
+    metadata: { schemaVersion: 1, entities: {} },
     sync: baseWorkspaceRevision ? {
       status: 'synced',
       baseWorkspaceRevision,
@@ -110,7 +109,7 @@ it('runs retention and reports storage usage from the scheduled Worker entry poi
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   try {
     await worker.scheduled({ cron: '17 3 * * *' } as ScheduledController, {
-      WORKSPACE_BUCKET: bucket, R2_WARNING_BYTES: '1',
+      WORKSPACE_BUCKET: bucket, SUBSCRIPTION_SIGNING_SECRET: 'test-only-secret-at-least-32-bytes', R2_WARNING_BYTES: '1',
     } as unknown as Env);
     expect(await bucket.get(expired)).toBeNull();
     expect((await workspaces.read(workspaceId)).snapshot.revisionId).toBe('current');
@@ -118,6 +117,25 @@ it('runs retention and reports storage usage from the scheduled Worker entry poi
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('"operation":"workspace.storage","level":"warning"'));
   } finally {
     log.mockRestore();
+    warn.mockRestore();
+  }
+});
+
+it('still runs retention and capacity checks after a scheduled refresh failure', async () => {
+  const bucket = new InMemoryR2Bucket();
+  const read = vi.spyOn(R2WorkspaceStore.prototype, 'read').mockRejectedValueOnce(new Error('read failed'));
+  const prune = vi.spyOn(R2RetentionService.prototype, 'pruneWorkspace');
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  try {
+    await bucket.put('workspaces/primary/fixture', 'data');
+    await expect(worker.scheduled({ cron: '17 3 * * *' } as ScheduledController, {
+      WORKSPACE_BUCKET: bucket, SUBSCRIPTION_SIGNING_SECRET: 'test-only-secret-at-least-32-bytes', R2_WARNING_BYTES: '1',
+    } as unknown as Env)).rejects.toThrow('Scheduled subscription refresh failed');
+    expect(read.mock.invocationCallOrder[0]).toBeLessThan(prune.mock.invocationCallOrder[0]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"operation":"workspace.storage"'));
+  } finally {
+    read.mockRestore();
+    prune.mockRestore();
     warn.mockRestore();
   }
 });

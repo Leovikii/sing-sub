@@ -1,5 +1,5 @@
 import {
-  currentWorkspaceSnapshotSchema,
+  workspaceSnapshotSchema,
   type WorkspaceSnapshot,
 } from '../../../../shared';
 import type { WorkspaceStore } from '../../ports/workspace-store';
@@ -15,7 +15,7 @@ export function initializeEmptyWorkspace(
   store: WorkspaceStore<WorkspaceSnapshot>,
   command: InitializeEmptyWorkspaceCommand,
 ) {
-  const snapshot = currentWorkspaceSnapshotSchema.parse({
+  const snapshot = workspaceSnapshotSchema.parse({
     schemaVersion: 5,
     workspaceId: command.workspaceId,
     revisionId: command.revisionId,

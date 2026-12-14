@@ -1,9 +1,8 @@
 import {
-  currentWorkspaceSnapshotSchema, persistedWorkspaceSnapshotSchema, workspaceMetadataSchema,
-  type CurrentWorkspaceSnapshot, type EntityMetadata, type JsonAsset, type PersistedWorkspaceSnapshot, type Profile,
+  normalizeNodePaths, workspaceSnapshotSchema, isPureAssetContent, workspaceMetadataSchema,
+  type CurrentWorkspaceSnapshot, type EntityMetadata, type JsonAsset, type Profile,
   type ProfileDefinition, type WorkspaceMetadata, type WorkspaceSnapshot,
 } from '../../shared';
-import { splitLegacyAsset as splitAsset } from '../compat/v3.1.6/legacy-metadata';
 import { InvalidAssetMetadataError } from '../application/errors/asset-errors';
 
 export function profilePath(name: string): string { return `sing-sub/configs/${name}.json`; }
@@ -11,26 +10,31 @@ export function pureProfile(profile: Profile | ProfileDefinition): ProfileDefini
   // Destructure only known management fields; preserve business field order.
   const definition = { ...profile } as Record<string, unknown>;
   for (const key of ['note', 'order', 'created_at', 'updated_at']) delete definition[key];
-  return definition as ProfileDefinition;
+  return normalizeNodePaths(definition) as ProfileDefinition;
 }
 function timestamp(value: number | undefined, previous?: string): string | undefined {
   if (value === undefined) return undefined;
-  if (!Number.isFinite(value) || !Number.isFinite(new Date(value).getTime())) throw new Error('Invalid legacy profile timestamp');
+  if (!Number.isFinite(value) || !Number.isFinite(new Date(value).getTime())) throw new Error('Invalid profile timestamp');
   if (previous !== undefined && Date.parse(previous) === value) return previous;
   return new Date(value).toISOString();
 }
 export function projectProfile(definition: ProfileDefinition, metadata: EntityMetadata = {}): Profile {
-  return { ...definition, ...(metadata.note !== undefined ? { note: metadata.note } : {}),
+  return { ...pureProfile(definition), ...(metadata.note !== undefined ? { note: metadata.note } : {}),
     order: metadata.order ?? 0,
     ...(metadata.createdAt ? { created_at: Date.parse(metadata.createdAt) } : {}),
     ...(metadata.updatedAt ? { updated_at: Date.parse(metadata.updatedAt) } : {}),
   };
 }
-// One temporary entry point, with no legacy checks in feature code.
-export { splitLegacyAsset as splitAsset } from '../compat/v3.1.6/legacy-metadata';
+export function splitAsset({ path, content, note, updatedAt }: JsonAsset, previous: EntityMetadata = {}) {
+  if (!isPureAssetContent(content)) throw new Error('Management fields belong in metadata');
+  const metadata = { ...previous };
+  if (note !== undefined) metadata.note = note;
+  if (updatedAt) metadata.updatedAt = updatedAt;
+  return { asset: { path, content }, metadata };
+}
 
 export function separateWorkspace(source: Pick<WorkspaceSnapshot, 'profiles' | 'assets' | 'metadata'>): {
-  profiles: ProfileDefinition[]; assets: PersistedWorkspaceSnapshot['assets']; metadata: WorkspaceMetadata;
+  profiles: ProfileDefinition[]; assets: CurrentWorkspaceSnapshot['assets']; metadata: WorkspaceMetadata;
 } {
   const metadata: WorkspaceMetadata = { schemaVersion: 1, entities: {} };
   const profiles = source.profiles.map(profile => {
@@ -46,8 +50,8 @@ export function separateWorkspace(source: Pick<WorkspaceSnapshot, 'profiles' | '
     };
     return pureProfile(profile);
   });
-  const assets: PersistedWorkspaceSnapshot['assets'] = { nodes: {}, templates: {}, rulesets: {} };
-  for (const kind of ['nodes', 'templates', 'rulesets'] as const) {
+  const assets: CurrentWorkspaceSnapshot['assets'] = { nodes: {}, templates: {} };
+  for (const kind of ['nodes', 'templates'] as const) {
     for (const [id, asset] of Object.entries(source.assets[kind])) {
       const split = splitAsset(asset, source.metadata?.entities[asset.path]);
       assets[kind][id] = split.asset;
@@ -56,28 +60,13 @@ export function separateWorkspace(source: Pick<WorkspaceSnapshot, 'profiles' | '
   }
   return { profiles, assets, metadata };
 }
-export function persistWorkspace(source: WorkspaceSnapshot): PersistedWorkspaceSnapshot {
-  const result = { ...source, schemaVersion: 4 as const, settings: { ...source.settings, authVersion: source.settings.authVersion ?? 1 }, ...separateWorkspace(source) };
-  persistedWorkspaceSnapshotSchema.parse(result);
-  return result;
-}
 export function persistCurrentWorkspace(source: WorkspaceSnapshot): CurrentWorkspaceSnapshot {
-  const separated = separateWorkspace({ ...source, assets: { ...source.assets, rulesets: {} } });
-  const { workspaceId, revisionId, previousRevisionId, createdAt, sync, migration } = source;
-  const settings = { ...source.settings };
-  delete settings.authVersion;
-  const result = {
-    schemaVersion: 5 as const, workspaceId, revisionId, previousRevisionId, createdAt, settings, sync,
-    ...(migration ? { migration } : {}),
-    profiles: separated.profiles,
-    assets: { nodes: separated.assets.nodes, templates: separated.assets.templates },
-    metadata: separated.metadata,
-  };
-  currentWorkspaceSnapshotSchema.parse(result);
+  const result = { ...source, ...separateWorkspace(source) };
+  workspaceSnapshotSchema.parse(result);
   return result;
 }
 
-export function projectWorkspace(source: PersistedWorkspaceSnapshot | CurrentWorkspaceSnapshot): WorkspaceSnapshot {
+export function projectWorkspace(source: CurrentWorkspaceSnapshot): WorkspaceSnapshot {
   const profiles = source.profiles.map(profile => projectProfile(profile, source.metadata.entities[profilePath(profile.name)]));
   const assets = Object.fromEntries(Object.entries(source.assets).map(([kind, collection]) => [kind, Object.fromEntries(Object.entries(collection).map(([id, asset]) => [id, { ...asset }]))])) as WorkspaceSnapshot['assets'];
   for (const collection of Object.values(assets)) for (const asset of Object.values(collection)) {
@@ -85,11 +74,7 @@ export function projectWorkspace(source: PersistedWorkspaceSnapshot | CurrentWor
     if (metadata.note !== undefined) asset.note = metadata.note;
     if (metadata.updatedAt) asset.updatedAt = metadata.updatedAt;
   }
-  assets.rulesets ??= {};
-  return { ...source, profiles, assets, builds: source.schemaVersion === 4 ? source.builds : {} };
-}
-export function normalizeWorkspace(source: WorkspaceSnapshot): WorkspaceSnapshot {
-  return source.schemaVersion >= 4 && source.metadata ? source : projectWorkspace(persistWorkspace(source));
+  return { ...source, profiles, assets };
 }
 export function nextOrder(snapshot: WorkspaceSnapshot, kind: string): number {
   const values = Object.entries(snapshot.metadata?.entities ?? {}).filter(([path]) => path.startsWith(`sing-sub/${kind}/`));
@@ -98,20 +83,14 @@ export function nextOrder(snapshot: WorkspaceSnapshot, kind: string): number {
   for (const [, metadata] of values) if (metadata.order === undefined) metadata.order = ++last;
   return last + 1;
 }
-// Observed fetch times do not count as editing the source definition.
 export function editableMetadata(metadata: EntityMetadata): unknown {
-  return { note: metadata.note ?? '', editor: metadata.editor ? { ...metadata.editor,
-    ...(metadata.editor.ruleset ? { ruleset: { manual: metadata.editor.ruleset.manual,
-      sources: metadata.editor.ruleset.sources.map(({ url, intervalHours }) => ({ url, intervalHours })),
-      needsReview: metadata.editor.ruleset.needsReview,
-    } } : {}),
-  } : undefined };
+  return { note: metadata.note ?? '', editor: metadata.editor };
 }
 export function updateAssetMetadata(snapshot: WorkspaceSnapshot, incoming: JsonAsset, previous: JsonAsset | undefined,
   edit: EntityMetadata | undefined, now: string): JsonAsset {
   const path = incoming.path;
   const previousPath = previous?.path ?? path;
-  const metadata = snapshot.metadata ??= { schemaVersion: 1, entities: {} };
+  const metadata = snapshot.metadata;
   const previousMeta = metadata.entities[previousPath] ?? {};
   let split: ReturnType<typeof splitAsset>;
   try {
@@ -130,15 +109,4 @@ export function updateAssetMetadata(snapshot: WorkspaceSnapshot, incoming: JsonA
   metadata.entities[path] = split.metadata;
   return { ...split.asset, ...(split.metadata.note !== undefined ? { note: split.metadata.note } : {}),
     ...(split.metadata.updatedAt ? { updatedAt: split.metadata.updatedAt } : {}) };
-}
-
-export function dryRunMetadataMigration(source: WorkspaceSnapshot): { snapshot?: PersistedWorkspaceSnapshot; errors: string[] } {
-  const errors: string[] = [];
-  for (const collection of Object.values(source.assets)) for (const asset of Object.values(collection)) {
-    try { splitAsset(asset, source.metadata?.entities[asset.path]); }
-    catch (error) { errors.push(error instanceof Error ? error.message : `${asset.path}: invalid metadata`); }
-  }
-  if (errors.length) return { errors };
-  try { return { snapshot: persistWorkspace(source), errors: [] }; }
-  catch (error) { return { errors: [error instanceof Error ? error.message : 'Invalid metadata'] }; }
 }

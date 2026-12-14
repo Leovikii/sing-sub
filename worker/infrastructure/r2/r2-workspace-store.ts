@@ -1,4 +1,4 @@
-import { normalizeWorkspace, persistCurrentWorkspace, projectWorkspace } from '../../lib/workspace-metadata';
+import { persistCurrentWorkspace, projectWorkspace } from '../../lib/workspace-metadata';
 import type { R2Bucket, R2PutOptions } from '@cloudflare/workers-types';
 import {
   workspaceHeadSchema,
@@ -113,12 +113,12 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
     if (head.tokenVersion !== undefined && snapshot.settings.tokenVersion !== head.tokenVersion) {
       throw new WorkspaceStorageCorruptError('Head token version does not match current revision');
     }
-    return { workspaceId, revision: snapshot.revisionId, headEtag: head.etag, snapshot: snapshot.schemaVersion === 3 ? normalizeWorkspace(snapshot) : projectWorkspace(snapshot) };
+    return { workspaceId, revision: snapshot.revisionId, headEtag: head.etag, snapshot: projectWorkspace(snapshot) };
   }
 
   async readRevision(workspaceId: string, revisionId: string): Promise<WorkspaceSnapshot> {
     const raw = this.parseSnapshot(await this.loadRevisionDocument(workspaceId, revisionId), workspaceId, revisionId);
-    return raw.schemaVersion === 3 ? raw : projectWorkspace(raw);
+    return projectWorkspace(raw);
   }
 
   private async loadRevisionDocument(workspaceId: string, revisionId: string): Promise<unknown> {

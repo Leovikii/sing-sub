@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkspaceSnapshot } from '../../shared';
 import { WorkspaceConflictError } from '../../worker/application/errors/workspace-conflict';
-import { canonicalJson } from '../../worker/domain/revisions/canonical-json';
+import { canonicalJson, sha256Hex } from '../../worker/domain/revisions/canonical-json';
 import { r2ObjectKeys } from '../../worker/infrastructure/r2/r2-object-keys';
 import {
   WorkspaceAlreadyExistsError,
@@ -14,7 +14,7 @@ const now = '2026-07-14T12:00:00.000Z';
 
 function snapshot(revisionId: string, previousRevisionId: string | null): WorkspaceSnapshot {
   return {
-    schemaVersion: 3,
+    schemaVersion: 5,
     workspaceId: 'workspace-1',
     revisionId,
     previousRevisionId,
@@ -25,12 +25,11 @@ function snapshot(revisionId: string, previousRevisionId: string | null): Worksp
       userLogin: 'user',
       userAvatar: '',
       defaultBranch: 'main',
-      authVersion: 1,
       tokenVersion: 1,
     },
     profiles: [],
-    assets: { nodes: {}, templates: {}, rulesets: {} },
-    builds: {},
+    assets: { nodes: {}, templates: {} },
+    metadata: { schemaVersion: 1, entities: {} },
     sync: { status: 'never' },
   };
 }
@@ -86,7 +85,7 @@ describe('R2WorkspaceStore', () => {
       order: 0,
       inboundRules: [],
       rules: [],
-      nodesPath: '',
+      nodesPaths: [],
       templateUrl: '',
       name: 'default',
     }];
@@ -95,12 +94,32 @@ describe('R2WorkspaceStore', () => {
     const stored = await bucket.get(r2ObjectKeys.revision('workspace-1', 'revision-profile-order'));
     const raw = JSON.parse(await stored!.text());
     expect(Object.keys(raw.profiles[0])).toEqual([
-      'inboundRules', 'rules', 'nodesPath', 'templateUrl', 'name',
+      'inboundRules', 'rules', 'nodesPaths', 'templateUrl', 'name',
     ]);
     const read = await store.read('workspace-1');
     expect(Object.keys(read.snapshot.profiles[0])).toEqual([
-      'inboundRules', 'rules', 'nodesPath', 'templateUrl', 'name', 'order',
+      'inboundRules', 'rules', 'nodesPaths', 'templateUrl', 'name', 'order',
     ]);
+  });
+
+  it('verifies an old nodesPath snapshot against its original hash before projection', async () => {
+    const bucket = new InMemoryR2Bucket();
+    const store = new R2WorkspaceStore(bucket);
+    const source = snapshot('old-format', null);
+    source.profiles = [{ name: 'home', templateUrl: '', nodesPaths: [], rules: [], inboundRules: [], order: 0 }];
+    await store.create({ workspaceId: source.workspaceId, snapshot: source });
+    const key = r2ObjectKeys.revision(source.workspaceId, source.revisionId);
+    const headKey = r2ObjectKeys.head(source.workspaceId);
+    const raw = JSON.parse(await (await bucket.get(key))!.text());
+    const head = JSON.parse(await (await bucket.get(headKey))!.text());
+    delete raw.profiles[0].nodesPaths;
+    raw.profiles[0].nodesPath = 'sing-sub/nodes/a.json';
+    await bucket.put(key, JSON.stringify(raw));
+    await expect(store.read(source.workspaceId)).rejects.toBeInstanceOf(WorkspaceStorageCorruptError);
+    head.contentHash = await sha256Hex(canonicalJson(raw));
+    await bucket.put(headKey, JSON.stringify(head));
+    expect((await store.read(source.workspaceId)).snapshot.profiles[0].nodesPaths).toEqual([raw.profiles[0].nodesPath]);
+    expect(await (await bucket.get(key))!.text()).toBe(JSON.stringify(raw));
   });
 
   it('does not replace an existing workspace head', async () => {
@@ -187,40 +206,10 @@ describe('R2WorkspaceStore', () => {
     const store = new R2WorkspaceStore(bucket);
     const initial = snapshot('revision-1', null);
     initial.settings.repo = 'original';
-    initial.builds.rules = {
-      jobId: 'job-a',
-      rulesetId: 'rules',
-      sourceHash: 'a'.repeat(64),
-      compilerVersion: 'sing-box-1',
-      status: 'ready',
-      activeArtifact: {
-        rulesetId: 'rules',
-        sourceHash: 'a'.repeat(64),
-        contentHash: 'b'.repeat(64),
-        size: 128,
-        createdAt: now,
-      },
-      updatedAt: now,
-    };
     await store.create({ workspaceId: 'workspace-1', snapshot: initial });
     const changed = snapshot('revision-2', 'revision-1');
     changed.settings.repo = 'changed';
     changed.createdAt = '2026-07-14T13:00:00.000Z';
-    changed.builds.rules = {
-      jobId: 'job-b',
-      rulesetId: 'rules',
-      sourceHash: 'c'.repeat(64),
-      compilerVersion: 'sing-box-1',
-      status: 'ready',
-      activeArtifact: {
-        rulesetId: 'rules',
-        sourceHash: 'c'.repeat(64),
-        contentHash: 'd'.repeat(64),
-        size: 256,
-        createdAt: changed.createdAt,
-      },
-      updatedAt: changed.createdAt,
-    };
     await store.publish({ workspaceId: 'workspace-1', expectedRevision: 'revision-1', snapshot: changed });
 
     await expect(store.listRevisions('workspace-1')).resolves.toMatchObject([
@@ -239,7 +228,6 @@ describe('R2WorkspaceStore', () => {
       snapshot: {
         previousRevisionId: 'revision-2',
         settings: { repo: 'original' },
-        builds: {},
       },
     });
     await expect(store.readRevision('workspace-1', 'revision-1')).resolves.toMatchObject({
@@ -276,7 +264,7 @@ it('rejects legacy current snapshots without writing or migrating data', async (
   const bucket = new InMemoryR2Bucket();
   const store = new R2WorkspaceStore(bucket);
   await store.create({ workspaceId: 'workspace-1', snapshot: snapshot('legacy', null) });
-  bucket.forcePut(r2ObjectKeys.revision('workspace-1', 'legacy'), JSON.stringify({ ...snapshot('legacy', null), schemaVersion: 2, assets: { nodes: {}, templates: {}, rulesets: {}, adapters: {} } }));
+  bucket.forcePut(r2ObjectKeys.revision('workspace-1', 'legacy'), JSON.stringify({ ...snapshot('legacy', null), schemaVersion: 2, assets: { nodes: {}, templates: {}, adapters: {} } }));
   const put = vi.spyOn(bucket, 'put');
   await expect(store.read('workspace-1')).rejects.toBeInstanceOf(WorkspaceStorageCorruptError);
   await expect(store.readRevision('workspace-1', 'legacy')).rejects.toBeInstanceOf(WorkspaceStorageCorruptError);

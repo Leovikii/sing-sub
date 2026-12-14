@@ -10,7 +10,7 @@ const hash = 'a'.repeat(64);
 const now = '2026-07-14T12:00:00.000Z';
 
 const snapshot = {
-  schemaVersion: 3,
+  schemaVersion: 5,
   workspaceId: 'workspace-1',
   revisionId: 'revision-1',
   previousRevisionId: null,
@@ -21,17 +21,16 @@ const snapshot = {
     userLogin: 'user',
     userAvatar: '',
     defaultBranch: 'main',
-    authVersion: 1,
     tokenVersion: 1,
   },
   profiles: [],
-  assets: { nodes: {}, templates: {}, rulesets: {} },
-  builds: {},
+  assets: { nodes: {}, templates: {} },
+  metadata: { schemaVersion: 1, entities: {} },
   sync: { status: 'never' },
 };
 
 describe('R2 workspace schemas', () => {
-  it('accepts the canonical version 3 workspace and version 1 head', () => {
+  it('accepts the canonical version 5 workspace and version 1 head', () => {
     expect(workspaceSnapshotSchema.parse(snapshot)).toEqual(snapshot);
     expect(workspaceHeadSchema.safeParse({
       schemaVersion: 1,
@@ -47,12 +46,15 @@ describe('R2 workspace schemas', () => {
     expect(workspaceSnapshotSchema.safeParse({
       ...snapshot,
       schemaVersion: 1,
-      assets: { nodes: {}, templates: {}, patches: {}, rulesets: {} },
+      assets: { nodes: {}, templates: {}, patches: {} },
     }).success).toBe(false);
   });
 
-  it('rejects v2 and removed adapter collections', () => {
-    expect(workspaceSnapshotSchema.safeParse({ ...snapshot, schemaVersion: 2 }).success).toBe(false);
+  it('rejects retired workspace versions and collections', () => {
+    for (const schemaVersion of [2, 3, 4]) {
+      expect(workspaceSnapshotSchema.safeParse({ ...snapshot, schemaVersion }).success).toBe(false);
+    }
+    expect(workspaceSnapshotSchema.safeParse({ ...snapshot, assets: { ...snapshot.assets, rulesets: {} } }).success).toBe(false);
     expect(workspaceSnapshotSchema.safeParse({ ...snapshot, assets: { ...snapshot.assets, adapters: {} } }).success).toBe(false);
   });
 

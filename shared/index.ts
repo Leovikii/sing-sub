@@ -3,7 +3,6 @@ export * from './contracts/assets';
 export * from './contracts/auth';
 export * from './contracts/errors';
 export * from './contracts/profiles';
-export * from './contracts/rulesets';
 export * from './contracts/sync';
 export * from './contracts/workspace';
 export * from './schemas/auth.schema';

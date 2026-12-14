@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  profileSchema,
+  profileSchema, nodeSetSchema, readFilterNodes,
   putStateRequestSchema,
   stateDataSchema,
 } from '../../shared';
@@ -16,7 +16,23 @@ const validProfile = {
 
 describe('shared request schemas', () => {
   it('parses a complete nested profile', () => {
-    expect(profileSchema.parse(validProfile)).toEqual(validProfile);
+    const { nodesPath, ...rest } = validProfile;
+    expect(profileSchema.parse(validProfile)).toEqual({ ...rest, nodesPaths: [nodesPath] });
+    expect(profileSchema.parse({ ...rest, nodesPaths: ['b', 'a', 'b'] }).nodesPaths).toEqual(['b', 'a']);
+  });
+
+  it('restricts legacy shapes to outbound reads and validates new writes', () => {
+    const node = { type: 'http', tag: 'x' };
+    for (const legacy of [node, [node]]) {
+      expect(readFilterNodes(legacy, 'inbounds')).toEqual([]);
+      expect(readFilterNodes(legacy, 'outbounds')).toEqual([node]);
+      expect(nodeSetSchema.safeParse(legacy).success).toBe(false);
+    }
+    expect(nodeSetSchema.safeParse({ inbounds: [node], outbounds: [node] }).success).toBe(true);
+    for (const invalid of [{ note: '' }, { inbounds: {} }, { outbounds: [node, node] },
+      { inbounds: [{ ...node, type: ' ' }] }, { outbounds: [{ ...node, _sing_sub: {} }] }]) {
+      expect(nodeSetSchema.safeParse(invalid).success).toBe(false);
+    }
   });
 
   it('rejects invalid nested filter actions', () => {

@@ -1,5 +1,5 @@
 import type {
-  AssetSnapshot, EntityMetadata, MetadataCommand,
+  RemoteBinding, RemoteInput, RemoteStats, RemoteWrite, AssetSnapshot, EntityMetadata, MetadataCommand,
   BootstrapResult,
   FileContent,
   WorkspaceSettingsResult,
@@ -19,7 +19,17 @@ import type {
 } from '../../shared';
 import { apiRequest } from './client';
 
+const remote = '/api/nodes/remote';
+
 export const api = {
+  previewRemote: (input: RemoteInput) => apiRequest<RemoteStats & { outbounds: Array<Record<string, unknown> & { tag: string }> }>(remote + '/preview',
+    { method: 'POST', body: JSON.stringify(input) }),
+  bindRemote: (input: RemoteBinding) =>
+    apiRequest<PutFileResult>(remote, { method: 'PUT', body: JSON.stringify(input) }),
+  refreshRemote: (path: string, expectedRevision: string) => apiRequest<RemoteStats & { revision: string }>(remote + '/refresh',
+    { method: 'POST', body: JSON.stringify({ path, expectedRevision }) }),
+  detachRemote: (input: RemoteWrite & { content?: string }) =>
+    apiRequest<PutFileResult>(remote, { method: 'DELETE', body: JSON.stringify(input) }),
   bootstrap: () => apiRequest<BootstrapResult>('/api/bootstrap'),
   saveSettings: (data: UpdateSettingsRequest) => apiRequest<WorkspaceSettingsResult>('/api/settings', { method: 'PUT', body: JSON.stringify(data) }),
   getState: () => apiRequest<StateResult>('/api/state'),

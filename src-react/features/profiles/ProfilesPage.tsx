@@ -1,6 +1,6 @@
 import {
   ActionIcon, Badge, Box, Button, Center, Code, Container, CopyButton, EmptyState, Group,
-  Loader, Menu, Modal, ScrollArea, SegmentedControl, Select, SimpleGrid, Stack,
+  Loader, Menu, Modal, MultiSelect, ScrollArea, SegmentedControl, Select, SimpleGrid, Stack,
   Text, TextInput, Title, Tooltip,
 } from '@mantine/core';
 import { useForm } from '@mantine/form';
@@ -13,7 +13,9 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { zod4Resolver } from 'mantine-form-zod-resolver';
-import { applyFilters, filterKeywords, profileSchema, readFilterNodes, type EntityMetadata, type FilterAction, type FilterNode, type Profile, type StateData } from '../../../shared';
+import { applyFilters, filterKeywords, mergeFilterNodes, readFilterNodes, type FilterNode } from '../../../shared/profile-filters';
+import { profileFields } from '../../../shared/schemas/editor.schema';
+import type { EntityMetadata, FilterAction, Profile, StateData } from '../../../shared';
 import { ApiClientError, isSessionInterruption } from '../../../src/api/client';
 import { useSessionDraft } from '../../app/session';
 import { api } from '../../../src/api/endpoints';
@@ -24,7 +26,6 @@ import { useWorkspaceStore } from '../../stores/workspace';
 import classes from './ProfilesPage.module.css';
 import { EntityCard, EntityCardActions, EntityList } from '../../components/EntityList';
 import { reconcileOrder } from '../../components/entity-order';
-import { LegacyOrderImport } from '../../components/LegacyOrderImport';
 import { applyProfileChange, type ProfileChange } from './profile-changes';
 import { assetName as basename } from '../../components/entity-name';
 import { confirmRevisionReload } from '../../components/revision-conflict';
@@ -177,8 +178,8 @@ function FilterRow({
   );
 }
 
-function OutboundFilterList({ groups, path, preferenceKey, metadata, onDirtyChange, children }: {
-  groups: string[]; path: string; preferenceKey: string; metadata?: EntityMetadata; onDirtyChange: (dirty: boolean) => void; children: (tag: string) => ReactNode;
+function OutboundFilterList({ groups, path, metadata, onDirtyChange, children }: {
+  groups: string[]; path: string; metadata?: EntityMetadata; onDirtyChange: (dirty: boolean) => void; children: (tag: string) => ReactNode;
 }) {
   const { t } = useTranslation();
   const [order, setOrder] = useState(metadata?.display?.outboundOrder ?? []);
@@ -199,7 +200,6 @@ function OutboundFilterList({ groups, path, preferenceKey, metadata, onDirtyChan
   };
   const items = reconcileOrder(groups, order);
   return <EntityList title={t('profiles.outbounds')} layout="stack" guard={false}
-    actions={<LegacyOrderImport storageKey={preferenceKey} items={items} onImport={save} />}
     items={items} onSave={save} onDirtyChange={onDirtyChange}>{children}</EntityList>;
 }
 
@@ -217,17 +217,16 @@ function ProfileEditorModal({
   const assets = useAssetsStore((state) => state.items);
   const [mode, setMode] = useState<'edit' | 'preview'>(editor.initialMode);
   const [filterOrderDirty, setFilterOrderDirty] = useState(false);
-  const userLogin = useSessionStore(state => state.settings?.userLogin ?? '');
   const sessionReady = useSessionStore(state => state.initializationStatus === 'ready');
   const [loadedTemplate, setLoadedTemplate] = useState<{ path: string; data: Record<string, unknown> | null; metadata?: EntityMetadata } | null>(null);
-  const [loadedNodes, setLoadedNodes] = useState<{ path: string; data: unknown } | null>(null);
+  const [loadedNodes, setLoadedNodes] = useState<{ paths: string[]; data: unknown[] } | null>(null);
   const [preview, setPreview] = useState('');
   const [previewLoading, setPreviewLoading] = useState(editor.initialMode === 'preview');
   const [previewProfile, setPreviewProfile] = useState(() => cloneProfile(editor.profile));
   const form = useForm<Profile>({
     initialValues: cloneProfile(editor.profile),
     validate: values => {
-      const errors = zod4Resolver(profileSchema)(values);
+      const errors = zod4Resolver(profileFields)(values);
       if (errors.name) errors.name = t('profiles.invalidName');
       return errors;
     },
@@ -236,13 +235,16 @@ function ProfileEditorModal({
 
   const template = loadedTemplate?.path === form.values.templateUrl ? loadedTemplate.data : null;
   const templateReady = !form.values.templateUrl || template !== null;
-  const nodes = loadedNodes?.path === form.values.nodesPath ? loadedNodes.data : null;
+  const paths = form.values.nodesPaths;
+  const files = loadedNodes?.paths === paths ? loadedNodes.data : null;
   const selectorGroups = useMemo(() => [...new Set(readFilterNodes(template, 'outbounds')
     .filter(item => item.type === 'selector' || item.type === 'urltest').map(item => item.tag))], [template]);
-  const inboundNodes = useMemo(() => readFilterNodes(nodes, 'inbounds'), [nodes]);
-  const outboundNodes = useMemo(() => readFilterNodes(nodes, 'outbounds'), [nodes]);
+  const inbound = useMemo(() => mergeFilterNodes(files ?? [], 'inbounds'), [files]);
+  const outbound = useMemo(() => mergeFilterNodes(files ?? [], 'outbounds'), [files]);
+  const inboundNodes = inbound.nodes;
+  const outboundNodes = outbound.nodes;
+  const duplicates = [...new Set([...inbound.duplicates, ...outbound.duplicates])];
   const templatePath = mode === 'edit' ? form.values.templateUrl : '';
-  const nodesPath = mode === 'edit' ? form.values.nodesPath : '';
   const templateLoading = Boolean(templatePath && loadedTemplate?.path !== templatePath);
 
   useEffect(() => {
@@ -264,15 +266,16 @@ function ProfileEditorModal({
 
   useEffect(() => {
     let active = true;
-    if (sessionReady && nodesPath && loadedNodes?.path !== nodesPath) {
-      void api.getFile(nodesPath).then((result) => {
-        if (active) setLoadedNodes({ path: nodesPath, data: JSON.parse(result.content) as unknown });
-      }).catch(error => {
-        if (active && !isSessionInterruption(error)) notifications.show({ color: 'red', message: i18n.t('profiles.nodesFailed') });
-      });
+    if (sessionReady && mode === 'edit' && paths.length && loadedNodes?.paths !== paths) {
+      void Promise.all(paths.map(async path => JSON.parse((await api.getFile(path)).content) as unknown))
+        .then(data => {
+          if (active) setLoadedNodes({ paths, data });
+        }).catch(error => {
+          if (active && !isSessionInterruption(error)) notifications.show({ color: 'red', message: i18n.t('profiles.nodesFailed') });
+        });
     }
     return () => { active = false; };
-  }, [nodesPath, loadedNodes?.path, sessionReady, i18n]);
+  }, [mode, paths, loadedNodes?.paths, sessionReady, i18n]);
 
   useEffect(() => {
     if (mode !== 'preview' || !sessionReady) return;
@@ -389,14 +392,18 @@ function ProfileEditorModal({
                           form.setFieldValue('templateUrl', value ?? '');
                         }}
                       />
-                      <Select
+                      <MultiSelect
                         label={t('profiles.nodeSet')} placeholder={t('profiles.chooseNodeSet')} searchable clearable
                         data={assets.nodes.map((item) => ({ value: item.path, label: basename(item.path) }))}
-                        value={form.values.nodesPath || null}
-                        error={form.errors.nodesPath}
-                        onChange={(value) => form.setFieldValue('nodesPath', value ?? '')}
+                        value={paths}
+                        error={form.errors.nodesPaths}
+                        onChange={value => form.setFieldValue('nodesPaths', value)}
                       />
                     </SimpleGrid>
+                    {duplicates.length > 0 && <Text size="sm" c="orange" role="status" style={{ overflowWrap: 'anywhere' }}>
+                      {t('profiles.duplicateTags', { tags: duplicates.join(', ') })}
+                    </Text>}
+                    {files && !inboundNodes.length && <Text size="sm" c="dimmed">{t('profiles.noInbounds')}</Text>}
 
                     <Stack gap="sm">
                       <Title order={3}>{t('profiles.inbounds')}</Title>
@@ -415,7 +422,6 @@ function ProfileEditorModal({
                         (!form.values.templateUrl || template) && <Text c="dimmed">{t(!form.values.templateUrl ? 'profiles.chooseTemplateFirst' : 'profiles.noSelector')}</Text>}
                     </Stack> : <OutboundFilterList key={form.values.templateUrl}
                       path={form.values.templateUrl} metadata={loadedTemplate?.metadata}
-                      preferenceKey={`sing-sub.order:${userLogin}:filters:${form.values.templateUrl}`}
                       groups={selectorGroups} onDirtyChange={setFilterOrderDirty}>
                       {tag => {
                         const filters = form.values.rules.find(rule => rule.group === tag)?.filters ?? [];
@@ -539,7 +545,7 @@ export function ProfilesPage() {
     const profile: Profile = source ? {
       ...cloneProfile(source), name: `${source.name || 'untitled'}_copy`, created_at: now, updated_at: now,
     } : {
-      name: '', note: '', templateUrl: '', nodesPath: '', rules: [], inboundRules: [],
+      name: '', note: '', templateUrl: '', nodesPaths: [], rules: [], inboundRules: [],
       created_at: now, updated_at: now, order: names.length,
     };
     openEditor({ profile, isNew: true, initialMode: 'edit' });

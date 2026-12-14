@@ -2,15 +2,14 @@ import type { MetadataCommand, WorkspaceSnapshot } from '../../../shared';
 import { executeWorkspaceCommand } from './execute-workspace-command';
 import type { WorkspaceStore } from '../ports/workspace-store';
 import { markSyncLocalChange } from '../../domain/sync/sync-state';
-import { normalizeWorkspace, profilePath } from '../../lib/workspace-metadata';
+import { profilePath } from '../../lib/workspace-metadata';
 
 export function saveMetadata(store: WorkspaceStore<WorkspaceSnapshot>, command: MetadataCommand & {
   workspaceId: string; revisionId: string; createdAt: string;
 }) {
   return executeWorkspaceCommand(store, {
     workspaceId: command.workspaceId, expectedRevision: command.expectedRevision,
-    update: source => {
-      const snapshot = normalizeWorkspace(source);
+    update: snapshot => {
       const entities = snapshot.metadata!.entities;
       if (command.operation === 'order') {
         const paths = Object.keys(entities).filter(path => path.startsWith(`sing-sub/${command.kind}/`));

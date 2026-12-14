@@ -15,5 +15,6 @@ export const r2ObjectKeys = {
   revisionPrefix: (workspaceId: string) => `${workspacePrefix(workspaceId)}/revisions/`,
   revision: (workspaceId: string, revisionId: string) =>
     `${workspacePrefix(workspaceId)}/revisions/${segment(revisionId, 'revision ID')}.json`,
+  remoteChecks: (workspaceId: string) => `${workspacePrefix(workspaceId)}/private/remote-checks.json`,
   privateCredentials: (workspaceId: string) => `${workspacePrefix(workspaceId)}/private/credentials.json`,
 };

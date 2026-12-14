@@ -1,4 +1,4 @@
-import { applyFilters, readFilterNodes, type FilterNode, type ProfileDefinition } from '../../shared';
+import { applyFilters, mergeFilterNodes, type FilterNode, type ProfileDefinition } from '../../shared';
 
 type JsonObject = Record<string, unknown>;
 
@@ -20,7 +20,7 @@ export async function buildProfile(
   const templateUrl = profile.templateUrl;
   const [source, nodes] = await Promise.all([
     resources.loadTemplate(templateUrl),
-    resources.loadRepoJson(profile.nodesPath),
+    Promise.all(profile.nodesPaths.map(path => resources.loadRepoJson(path))),
   ]);
   
   // Resource loaders may cache parsed JSON objects across concurrent profile
@@ -35,8 +35,8 @@ export async function buildProfile(
   if (Array.isArray(template.outbounds)) template.outbounds = templateOutbounds;
 
   // Step 2: Insert inbound nodes
-  if (nodesData) {
-    const inboundsArray = readFilterNodes(nodesData, 'inbounds');
+  if (nodesData.length) {
+    const inboundsArray = mergeFilterNodes(nodesData, 'inbounds').nodes;
     if (profile.inboundRules && profile.inboundRules.length > 0) {
       const insertionCursors = new Map<string, number>();
       profile.inboundRules.forEach(rule => {
@@ -61,8 +61,8 @@ export async function buildProfile(
   }
 
   // Step 3: Insert outbound nodes
-  if (nodesData) {
-    const outboundsArray = readFilterNodes(nodesData, 'outbounds');
+  if (nodesData.length) {
+    const outboundsArray = mergeFilterNodes(nodesData, 'outbounds').nodes;
 
     if (outboundsArray.length > 0) {
       template.outbounds = templateOutbounds;

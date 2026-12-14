@@ -16,23 +16,23 @@ import {
   SyncConflictError,
 } from '../../worker/application/sync/sync-workspace';
 import { InMemoryWorkspaceStore } from '../fakes/in-memory-workspace-store';
-import { compareLegacyKeys, sha256Hex } from '../../worker/domain/revisions/canonical-json';
+import { sha256Hex } from '../../worker/domain/revisions/canonical-json';
 
 function snapshot(note = 'base'): WorkspaceSnapshot {
   return {
-    schemaVersion: 3,
+    schemaVersion: 5,
     workspaceId: 'primary',
     revisionId: 'revision-1',
     previousRevisionId: null,
     createdAt: '2026-07-15T05:00:00.000Z',
     settings: {
-      userLogin: 'Administrator', userAvatar: '', authVersion: 1, tokenVersion: 1,
+      userLogin: 'Administrator', userAvatar: '', tokenVersion: 1,
     },
     profiles: [{
-      name: 'default', note, templateUrl: '', nodesPath: '', rules: [], inboundRules: [], order: 0,
+      name: 'default', note, templateUrl: '', nodesPaths: [], rules: [], inboundRules: [], order: 0,
     }],
-    assets: { nodes: {}, templates: {}, rulesets: {} },
-    builds: {},
+    assets: { nodes: {}, templates: {} },
+    metadata: { schemaVersion: 1, entities: {} },
     sync: { status: 'never' },
   };
 }
@@ -76,37 +76,18 @@ const connection: SyncRepositoryConnection = {
 };
 
 describe('safe directional GitHub sync', () => {
-  it('recognizes the previous collation hash on an existing v4 base', async () => {
-    const source = snapshotWithTemplate('route-first');
-    source.assets.templates.default.content = { z: 1, A: 2, Z: 3 };
-    const legacy = await exportSyncBusinessFiles(source, 4, compareLegacyKeys);
-    expect(legacy.contentHash).not.toBe((await exportSyncBusinessFiles(source)).contentHash);
-    source.sync = { status: 'synced', baseWorkspaceRevision: source.revisionId, baseRemoteRevision: 'commit-1',
-      baseContentHash: legacy.contentHash, baseFormatVersion: 4, baseRepository: 'owner/private-data' };
-    const store = new InMemoryWorkspaceStore('primary', source);
+  it('validates a single-path v4 baseline without mistaking the remote for a new change', async () => {
+    const source = snapshot();
     const gateway = new FakeSyncGateway();
+    const legacy = await exportSyncBusinessFiles(source, true);
+    expect(legacy.files[0].content).toContain('"nodesPath": ""');
     gateway.files = legacy.files;
+    source.sync = { status: 'synced', baseWorkspaceRevision: source.revisionId, baseRemoteRevision: 'commit-1',
+      baseContentHash: legacy.contentHash, baseHashVersion: 2, baseFormatVersion: 4, baseRepository: 'owner/private-data' };
+    const store = new InMemoryWorkspaceStore('primary', source);
     await expect(getWorkspaceSyncStatus({ workspaceStore: store, gateway, connection }, 'primary')).resolves.toMatchObject({
-      status: 'synced', local: { changedFromBase: false }, remote: { changedFromBase: false },
+      canPush: true, requiresResolution: false, local: { changedFromBase: false }, remote: { changedFromBase: false },
     });
-  });
-
-  it('retains the v2 remote baseline after a confirmed pull and can safely push v4', async () => {
-    const store = new InMemoryWorkspaceStore('primary', snapshot());
-    const gateway = new FakeSyncGateway();
-    gateway.files = (await exportSyncBusinessFiles(snapshot('legacy'), 2)).files;
-    const dependencies = { workspaceStore: store, gateway, connection };
-    const pulled = await pullWorkspaceFromGithub(dependencies, {
-      workspaceId: 'primary', expectedRevision: 'revision-1', overwrite: true,
-    });
-    expect((await store.read('primary')).snapshot.sync.baseFormatVersion).toBe(2);
-    await expect(getWorkspaceSyncStatus(dependencies, 'primary')).resolves.toMatchObject({
-      canPush: true, requiresResolution: false,
-    });
-    await expect(pushWorkspaceToGithub(dependencies, {
-      workspaceId: 'primary', expectedRevision: pulled.revision, overwrite: false,
-    })).resolves.toMatchObject({ action: 'pushed' });
-    expect((await store.read('primary')).snapshot.sync.baseFormatVersion).toBe(4);
   });
 
   it('preserves manual timestamps only for unchanged imported assets, including missing legacy times', async () => {
@@ -114,9 +95,6 @@ describe('safe directional GitHub sync', () => {
     const modifiedAt = '2026-07-15T04:00:00.000Z';
     local.assets.templates.default.updatedAt = modifiedAt;
     local.assets.nodes.legacy = { path: 'sing-sub/nodes/legacy.json', content: {} };
-    local.assets.rulesets.manual = {
-      path: 'sing-sub/rulesets/manual.json', content: { version: 2, rules: [], _sing_sub: { sources: [] } }, updatedAt: modifiedAt,
-    };
     const store = new InMemoryWorkspaceStore('primary', local);
     const gateway = new FakeSyncGateway();
     const remote = structuredClone(local);
@@ -129,7 +107,6 @@ describe('safe directional GitHub sync', () => {
     });
     const imported = (await store.read('primary')).snapshot;
     expect(imported.assets.templates.default.updatedAt).toBe(modifiedAt);
-    expect(imported.assets.rulesets).toEqual({});
     expect(imported.assets.nodes.legacy.updatedAt).toBeUndefined();
     expect(imported.assets.nodes.new.updatedAt).toBeUndefined();
     remote.assets.templates.default.content = { log: { level: 'info' }, route: {} };
@@ -152,7 +129,8 @@ describe('safe directional GitHub sync', () => {
       name: 'default',
       unsupported: true,
     });
-    gateway.files = [{
+    await gateway.setRemote(snapshot());
+    gateway.files = [...gateway.files.filter(file => file.path === 'sing-sub/metadata.json'), {
       path: 'sing-sub/configs/default.json',
       content: invalidProfile,
       contentHash: await sha256Hex(invalidProfile),
@@ -194,6 +172,10 @@ describe('safe directional GitHub sync', () => {
     await expect(pullWorkspaceFromGithub(dependencies, {
       workspaceId: 'primary', expectedRevision: 'revision-1', overwrite: false,
     })).rejects.toMatchObject<Partial<SyncConflictError>>({ status: 'never', direction: 'pull' });
+    await expect(pullWorkspaceFromGithub(dependencies, {
+      workspaceId: 'primary', expectedRevision: 'revision-1', overwrite: true,
+    })).rejects.toMatchObject({ path: 'sing-sub/metadata.json', code: 'INVALID_SCHEMA' });
+    expect((await store.read('primary')).revision).toBe('revision-1');
 
     const pushed = await pushWorkspaceToGithub(dependencies, {
       workspaceId: 'primary', expectedRevision: 'revision-1', overwrite: true,

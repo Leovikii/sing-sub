@@ -29,13 +29,13 @@ describe('R2PrivateMetadataStore', () => {
     const store = new R2PrivateMetadataStore(bucket, 'different-secret-with-at-least-32-bytes');
     const previous = credentials();
     const { workspaceId, updatedAt } = previous;
-    previous.srsCompiler = { enabled: false, status: 'disabled', workflowVersion: 1, updatedAt };
+    previous.remoteSubscriptions = { 'sing-sub/nodes/base.json': {} };
     const version = await oldStore.create(previous);
 
     await expect(store.read(workspaceId)).rejects.toMatchObject({ reason: 'Stored GitHub credential could not be decrypted' });
     const recovered = await store.read(workspaceId, { allowUnreadableGithubPat: true });
-    expect(recovered).toEqual({ version, credentials: { schemaVersion: 1, workspaceId, updatedAt, srsCompiler: previous.srsCompiler } });
-    const latest = { ...previous, srsCompiler: { ...previous.srsCompiler, updatedAt: '2026-07-15T12:00:00.000Z' } };
+    expect(recovered).toEqual({ version, credentials: { schemaVersion: 1, workspaceId, updatedAt, remoteSubscriptions: previous.remoteSubscriptions } });
+    const latest = { ...previous, remoteSubscriptions: { ...previous.remoteSubscriptions, 'sing-sub/nodes/second.json': {} } };
     await oldStore.update(latest, version);
     await expect(store.update(recovered!.credentials, version)).rejects.toBeInstanceOf(WorkspaceConflictError);
 
@@ -49,7 +49,7 @@ describe('R2PrivateMetadataStore', () => {
       await expect(disconnectGithubSync(store, workspaceId)).resolves.toMatchObject({ connected: false });
     }
     const current = await store.read(workspaceId);
-    expect(current?.credentials.srsCompiler).toEqual(latest.srsCompiler);
+    expect(current?.credentials.remoteSubscriptions).toEqual(latest.remoteSubscriptions);
     expect(current?.credentials.github).toEqual(action === 'reconnect' ? replacement : undefined);
   });
   it('creates, reads, and conditionally updates private credentials', async () => {

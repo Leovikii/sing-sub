@@ -1,40 +1,26 @@
 import { z } from 'zod';
+import { omit } from 'zod/mini';
+import { profileFields, SAFE_ENTITY_NAME } from './editor.schema';
+export { SAFE_ENTITY_NAME, filterActionSchema, outboundRuleSchema, inboundRuleSchema } from './editor.schema';
 
-export const SAFE_ENTITY_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+// Also used after raw snapshot hash verification. Keep business key order intact.
+export function normalizeNodePaths(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  if (typeof record.nodesPath === 'string' && !('nodesPaths' in record)) {
+    return Object.fromEntries(Object.entries(record).map(([key, path]) =>
+      key === 'nodesPath' ? ['nodesPaths', path ? [path] : []] : [key, path]));
+  }
+  if (Array.isArray(record.nodesPaths)) return { ...record, nodesPaths: [...new Set(record.nodesPaths)] };
+  return value;
+}
 
-export const filterActionSchema = z.object({
-  action: z.enum(['include', 'exclude']),
-  keyword: z.string(),
-}).strict();
-
-export const outboundRuleSchema = z.object({
-  group: z.string(),
-  filters: z.array(filterActionSchema),
-}).strict();
-
-export const inboundRuleSchema = z.object({
-  tag: z.string(),
-  filters: z.array(filterActionSchema),
-}).strict();
-
-export const profileSchema = z.object({
-  name: z.string().max(128).regex(SAFE_ENTITY_NAME),
-  note: z.string().optional(),
-  templateUrl: z.string().refine(value => !/^https?:\/\//i.test(value), {
-    message: 'External templates are not supported',
-  }),
-  nodesPath: z.string(),
-  rules: z.array(outboundRuleSchema),
-  inboundRules: z.array(inboundRuleSchema),
-  created_at: z.number().optional(),
-  updated_at: z.number().optional(),
-  order: z.number().int().nonnegative(),
-}).strict();
+export const profileSchema = z.preprocess(normalizeNodePaths, profileFields);
 
 // Persisted definition. Profile remains the form/API projection only.
-export const profileDefinitionSchema = profileSchema.omit({
+export const profileDefinitionSchema = z.preprocess(normalizeNodePaths, omit(profileFields, {
   note: true, order: true, created_at: true, updated_at: true,
-});
+}));
 export type ProfileDefinition = z.infer<typeof profileDefinitionSchema>;
 
 export const stateDataSchema = z.object({
@@ -61,9 +47,9 @@ export const putStateRequestSchema = z.object({
   oldProfileName: z.string().regex(SAFE_ENTITY_NAME).optional(),
 }).strict();
 
-export type FilterAction = z.infer<typeof filterActionSchema>;
-export type OutboundRule = z.infer<typeof outboundRuleSchema>;
-export type InboundRule = z.infer<typeof inboundRuleSchema>;
+export type FilterAction = OutboundRule['filters'][number];
+export type OutboundRule = Profile['rules'][number];
+export type InboundRule = Profile['inboundRules'][number];
 export type Profile = z.infer<typeof profileSchema>;
 export type StateData = z.infer<typeof stateDataSchema>;
 export type PutStateRequest = z.infer<typeof putStateRequestSchema>;

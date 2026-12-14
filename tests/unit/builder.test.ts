@@ -5,13 +5,24 @@ import type { Profile } from '../../shared';
 const profile: Profile = {
   name: 'default',
   templateUrl: 'sing-sub/templates/default.json',
-  nodesPath: 'sing-sub/nodes/default.json',
+  nodesPaths: ['sing-sub/nodes/default.json'],
   rules: [{ group: 'proxy', filters: [{ action: 'include', keyword: 'HK' }] }],
   inboundRules: [{ tag: 'tun', filters: [{ action: 'exclude', keyword: 'blocked' }] }],
   order: 0,
 };
 
 describe('profile builder', () => {
+  it('merges in path order and keeps legacy nodes outbound only', async () => {
+    const result = JSON.parse(await buildProfile({ ...profile, nodesPaths: ['b', 'a'] }, {
+      loadTemplate: async () => ({ inbounds: [], outbounds: [{ tag: 'proxy', outbounds: [] }] }),
+      loadRepoJson: async path => path === 'b' ? [{ tag: 'HK', server: 'first' }] :
+        { outbounds: [{ tag: 'HK', server: 'second' }, { tag: 'HK2' }] },
+    }));
+    expect(result.inbounds).toEqual([]);
+    expect(result.outbounds).toEqual([{ tag: 'proxy', outbounds: ['HK', 'HK2'] },
+      { tag: 'HK', server: 'first' }, { tag: 'HK2' }]);
+  });
+
   it('keeps anchors and insertion cursors ordered and drops invalid node entries', async () => {
     const config = JSON.parse(await buildProfile({
       ...profile,

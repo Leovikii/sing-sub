@@ -1,22 +1,22 @@
 import {
   Button, Center, Code, EmptyState, Group, Loader,
-  Menu, Modal, ScrollArea, SegmentedControl, Stack, Text,
+  Menu, Modal, ScrollArea, SegmentedControl, Select, Stack, Switch, Text, Textarea, TextInput,
 } from '@mantine/core';
 import { useDebouncedValue, useMediaQuery } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { Boxes, Plus, Save, Trash2 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { z } from 'zod/mini';
 import { useTranslation } from 'react-i18next';
 import { useBeforeUnload } from 'react-router-dom';
-import { SAFE_ENTITY_NAME } from '../../../shared';
-import type { EntityMetadata, AssetSummary } from '../../../shared';
+import { createTagAllocator } from '../../../shared/node-tags';
+import { nodeSetSchema, SAFE_ENTITY_NAME } from '../../../shared/schemas/editor.schema';
+import type { RemoteSubscription, EntityMetadata, AssetSummary } from '../../../shared';
 import { api } from '../../../src/api/endpoints';
 import { ApiClientError, isSessionInterruption } from '../../../src/api/client';
 import { useSessionDraft } from '../../app/session';
-import { useSessionStore } from '../../stores/session';
 import { EntityCard, EntityCardActions, EntityList } from '../../components/EntityList';
-import { LegacyOrderImport } from '../../components/LegacyOrderImport';
 import { EntityEditorHeader } from '../../components/EntityEditorChrome';
 import { useAssetsStore } from '../../stores/assets';
 import { useWorkspaceStore } from '../../stores/workspace';
@@ -24,6 +24,8 @@ import { ResourceTime } from './ResourceTime';
 import { assetName as basename } from '../../components/entity-name';
 import { confirmRevisionReload } from '../../components/revision-conflict';
 
+const subscriptionUrl = z.url({ protocol: /^https$/ }).check(z.maxLength(8192));
+const inputStyles = { input: { minHeight: 44 }, option: { minHeight: 44 } };
 const CodeEditor = lazy(() => import('../../components/CodeEditor/CodeEditor'));
 
 export type ResourceType = 'node' | 'template';
@@ -49,6 +51,27 @@ interface EditorState {
   sha: string | null;
   mode: 'edit' | 'preview';
   metadata?: EntityMetadata;
+  remote?: boolean;
+  url?: string;
+  prefix?: string;
+  hours?: RemoteSubscription['intervalHours'];
+  paste?: string;
+  preview?: string;
+}
+
+function RemoteSummary({ value, compact }: { value: RemoteSubscription; compact?: boolean }) {
+  const { t } = useTranslation();
+  const info = value.subscriptionInfo;
+  const period = value.intervalHours ? value.intervalHours + 'h' : t('remote.manual');
+  const mb = (bytes: number) => Math.round(bytes / 1048576);
+  return <Text size="sm" c="dimmed" style={{ overflowWrap: 'anywhere' }}>
+    {t('remote.summary', { period, count: value.nodeCount ?? 0 })}
+    {value.lastErrorCode && <Text span inherit c="red">{' · ' + t('remote.' + value.lastErrorCode)}</Text>}
+    {!compact && (value.lastCheckedAt || value.lastUpdatedAt) ? ' · ' + new Date((value.lastCheckedAt ?? value.lastUpdatedAt)!).toLocaleString() : ''}
+    {!!value.skippedCount && ' · ' + t('remote.skip', { count: value.skippedCount })}
+    {info && ' · ' + mb((info.upload ?? 0) + (info.download ?? 0)) + (info.total ? '/' + mb(info.total) : '') + ' MiB'}
+    {!!info?.expire && ' · ' + t('remote.expires', { date: new Date(info.expire * 1000).toLocaleDateString() })}
+  </Text>;
 }
 
 function initialContent() {
@@ -70,7 +93,6 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
   const editorRequest = useRef(0);
   const writePending = useRef(false);
   const files = assets[directoryByType[type]];
-  const userLogin = useSessionStore(state => state.settings?.userLogin ?? '');
   const paths = useMemo(() => files.map(file => file.path), [files]);
   const filesByPath = useMemo(() => new Map(files.map(file => [file.path, file])), [files]);
   const saveOrder = async (paths: string[]) => {
@@ -123,7 +145,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
       const data = await api.getFile(file.path);
       const note = data.metadata?.note ?? file.note;
       setEditor((current) => current?.requestId === requestId ? {
-        ...current, metadata: data.metadata, content: data.content, originalContent: data.content, note, originalNote: note, sha: data.sha,
+        ...current, remote: !!data.metadata?.editor?.remoteSubscription, metadata: data.metadata, content: data.content, originalContent: data.content, note, originalNote: note, sha: data.sha,
       } : current);
     } catch (error) {
       if (editorRequest.current !== requestId) return;
@@ -134,16 +156,25 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     }
   };
 
-  const createFile = () => {
+  const createFile = (remote = false) => {
     const content = initialContent();
     setEditor({
-      requestId: ++editorRequest.current,
+      requestId: ++editorRequest.current, remote,
       file: { path: `sing-sub/${directoryByType[type]}/untitled.json`, note: '', isNew: true },
       name: '', note: '', content, originalContent: content, originalNote: '', sha: null, mode: 'edit',
     });
   };
 
+  const bound = editor?.metadata?.editor?.remoteSubscription;
+  const remote = !!editor?.remote;
+  const hours = editor?.hours ?? bound?.intervalHours ?? 24;
+  const prefix = editor?.prefix ?? bound?.tagPrefix ?? '';
+  const patch = (fields: Partial<EditorState>) => setEditor(current =>
+    current && current.requestId === editor?.requestId ? { ...current, ...fields } : current);
   const dirty = Boolean(editor && (
+    (!editor.file.isNew && remote !== !!bound) ||
+    (remote && (editor.url || prefix !== (bound?.tagPrefix ?? '') || hours !== (bound?.intervalHours ?? 24))) ||
+    editor.paste ||
     editor.content !== editor.originalContent || editor.note !== editor.originalNote
     || (editor.file.isNew ? editor.name !== '' : editor.name !== basename(editor.file.path))
   ));
@@ -156,18 +187,24 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
   }, [dirty]));
   const content = editor?.content;
   const [validatedContent] = useDebouncedValue(content, 200);
-  const hasValidJson = useMemo(() => {
-    if (!validatedContent) return false;
+  const jsonError = useMemo(() => {
     try {
-      const value: unknown = JSON.parse(validatedContent);
-      return value !== null && typeof value === 'object' && (type !== 'template' || !Array.isArray(value));
-    } catch { return false; }
+      const value: unknown = JSON.parse(validatedContent ?? '');
+      if (type === 'node') {
+        const result = nodeSetSchema.safeParse(value);
+        if (!result.success) return result.error.issues.some(issue => issue.message === 'duplicateTag')
+          ? 'assets.duplicateTag' : 'assets.invalidNodes';
+      }
+      return !value || typeof value !== 'object' || Array.isArray(value) ? 'assets.invalidJson' : null;
+    } catch { return 'assets.invalidJson'; }
   }, [validatedContent, type]);
   const name = editor?.name ?? '';
   const validName = name.length <= 128 && SAFE_ENTITY_NAME.test(name);
   const nameTaken = files.some(file => (editor?.file.isNew || file.path !== editor?.file.path) &&
     basename(file.path).toLowerCase() === name.toLowerCase());
-  const valid = content === validatedContent && hasValidJson && validName && !nameTaken;
+  const link = editor?.url?.trim();
+  const invalidUrl = !!link && !subscriptionUrl.safeParse(link).success;
+  const valid = validName && !nameTaken && (remote ? !invalidUrl && !!(link || bound) : content === validatedContent && !jsonError && !editor?.paste);
   const opening = Boolean(editor && !editor.file.isNew && !editor.sha);
 
   const closeEditor = () => { editorRequest.current += 1; setEditor(null); };
@@ -182,8 +219,82 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     });
   };
 
-  const save = async () => {
+  const remoteError = (error: unknown) => {
+    if (isSessionInterruption(error)) return;
+    if (error instanceof ApiClientError && error.status === 409) {
+      confirmRevisionReload(t, () => void reloadWorkspace());
+      return;
+    }
+    const key = error instanceof ApiClientError && error.code.startsWith('REMOTE_') ? 'remote.' + error.code : 'assets.saveFailed';
+    notifications.show({ color: 'red', message: t(key) });
+  };
+
+  const update = async (file: AssetSummary) => {
+    if (!revision || writePending.current) return;
+    writePending.current = true;
+    setSaving(true);
+    const currentFile = () => editor?.file.path === file.path && editorRequest.current === editor.requestId
+      ? useAssetsStore.getState().items.nodes.find(item => item.path === file.path) : undefined;
+    try {
+      const result = await api.refreshRemote(file.path, revision);
+      if (acceptWorkspace(revision, result.revision)) await refresh();
+      else await reloadWorkspace();
+      const latest = currentFile();
+      if (latest) await openFile(latest);
+      notifications.show({ message: t('remote.success') });
+    } catch (error) {
+      remoteError(error);
+      await refresh();
+      const latest = currentFile();
+      if (latest?.remoteSubscription) patch({
+        file: latest,
+        metadata: {
+          ...editor?.metadata, updatedAt: latest.updatedAt,
+          editor: { ...editor?.metadata?.editor, remoteSubscription: latest.remoteSubscription },
+        },
+      });
+    } finally { writePending.current = false; setSaving(false); }
+  };
+
+  const convert = async () => {
+    if (!editor || writePending.current) return;
+    writePending.current = true;
+    setSaving(true);
+    try {
+      const result = await api.previewRemote(remote
+        ? { path: bound ? editor.file.path : undefined, url: editor.url?.trim() || undefined, tagPrefix: prefix }
+        : { rawText: editor.paste });
+      if (!remote) {
+        const nodes = nodeSetSchema.parse(JSON.parse(editor.content));
+        const existing = nodes.outbounds ?? [];
+        const allocateTag = createTagAllocator(existing.map(node => node.tag));
+        const added = result.outbounds.map(node => ({ ...node, tag: allocateTag(node.tag) }));
+        const content = JSON.stringify({ ...nodes, outbounds: [...existing, ...added] }, null, 2);
+        // Leave the paste draft intact if the JSON changed during conversion.
+        setEditor(current => current?.requestId === editor.requestId && current.content === editor.content
+          ? { ...current, content, paste: undefined } : current);
+        return;
+      }
+      const old = JSON.parse(editor.originalContent);
+      const content = JSON.stringify({ ...(!Array.isArray(old) && !old?.tag ? old : {}),
+        inbounds: old?.inbounds ?? [], outbounds: result.outbounds }, null, 2);
+      patch({ preview: content, mode: 'preview' });
+    } catch (error) { remoteError(error); }
+    finally { writePending.current = false; setSaving(false); }
+  };
+
+  const save = async (confirmed = false) => {
     if (!editor || !valid || opening || writePending.current) return;
+    if (remote && !bound && !confirmed) {
+      const edited = editor.originalContent !== editor.content;
+      const old = JSON.parse(editor.originalContent);
+      if (edited || old.outbounds?.length || old.length || old.tag) {
+        modals.openConfirmModal({ title: t('remote.remote'), children: <Text>{t('remote.overwrite')}</Text>,
+          labels: { confirm: t('remote.confirm'), cancel: t('common.cancel') }, centered: true,
+          onConfirm: () => void save(true) });
+        return;
+      }
+    }
     const expected = editor.sha ?? revision;
     if (!expected) {
       notifications.show({ color: 'red', message: t('workspace.revisionMissing') });
@@ -192,11 +303,13 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     writePending.current = true;
     setSaving(true);
     try {
-      const document = JSON.parse(editor.content) as Record<string, unknown>;
-      const content = JSON.stringify(document, null, 2);
       const path = `sing-sub/${directoryByType[type]}/${editor.name}.json`;
       const rename = !editor.file.isNew && path !== editor.file.path;
-      const result = await api.putFile({
+      const write = { path, expectedRevision: expected, oldPath: rename ? editor.file.path : undefined, note: editor.note };
+      const content = remote ? '' : JSON.stringify(JSON.parse(editor.content), null, 2);
+      const result = remote ? await api.bindRemote({ ...write, createOnly: editor.file.isNew, intervalHours: hours,
+        tagPrefix: prefix, url: editor.url?.trim() || undefined })
+        : bound ? await api.detachRemote({ ...write, content }) : await api.putFile({
         metadata: { note: editor.note, editor: editor.metadata?.editor },
         path, content, expectedRevision: expected,
         sha: rename ? null : editor.sha,
@@ -215,7 +328,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
       } else if (error instanceof ApiClientError && error.status === 409) {
         confirmRevisionReload(t, () => editor.file.isNew ? void reloadWorkspace() : void openFile(editor.file));
       } else {
-        notifications.show({ color: 'red', message: t('assets.saveFailed') });
+        remoteError(error);
       }
     } finally {
       writePending.current = false;
@@ -251,9 +364,11 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
   return (
     <>
       <EntityList items={paths} onSave={saveOrder}
-        actions={<><LegacyOrderImport key={type} storageKey={`sing-sub.order:${userLogin}:${type}`} items={paths} onImport={saveOrder} /><Button h={44} leftSection={<Plus size={17} />} onClick={createFile}>{t('common.add')}</Button></>}
+        actions={<>
+          {type === 'node' && <Button h={44} variant="light" onClick={() => createFile(true)}>{t(mobile ? 'remote.remote' : 'remote.create')}</Button>}
+          <Button h={44} leftSection={<Plus size={17} />} onClick={() => createFile()}>{t('common.add')}</Button></>}
         empty={loading && !loaded ? <Center py={80}><Loader /></Center> : <EmptyState icon={<Boxes />} title={t(emptyKeyByType[type])} variant="light" color="brand">
-          <EmptyState.Actions><Button onClick={createFile}>{t('assets.newFile')}</Button></EmptyState.Actions>
+          <EmptyState.Actions><Button onClick={() => createFile()}>{t('assets.newFile')}</Button></EmptyState.Actions>
         </EmptyState>}>
         {path => {
           const file = filesByPath.get(path)!;
@@ -261,9 +376,10 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
           return <EntityCard id={file.path} name={name} note={file.note}
             onPreview={() => void openFile(file, 'preview')} previewLabel={t('assets.previewFile', { name: basename(file.path) })}
             actions={<EntityCardActions onEdit={() => void openFile(file)}>
+              {file.remoteSubscription && <Menu.Item mih={44} disabled={saving} onClick={() => void update(file)}>{t('remote.update')}</Menu.Item>}
               <Menu.Item color="red" leftSection={<Trash2 size={16} />} onClick={() => remove(file)}>{t('assets.removeFile')}</Menu.Item>
             </EntityCardActions>}
-            footer={<ResourceTime value={file.updatedAt} compact />} />;
+            footer={file.remoteSubscription ? <RemoteSummary value={file.remoteSubscription} /> : <ResourceTime value={file.updatedAt} compact />} />;
         }}
       </EntityList>
 
@@ -282,7 +398,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                 note={editor.note} nameLabel={t('common.name')} noteLabel={t('common.note')}
                 closeLabel={t('common.close')}
                 nameInputProps={{
-                  value: editor.name,
+                  value: editor.name, disabled: saving,
                   error: nameTaken ? t('assets.duplicateName') : name && !validName ? t('assets.invalidName') : null,
                   onChange: (event) => {
                     const name = event.currentTarget.value;
@@ -290,7 +406,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                   },
                 }}
                 noteInputProps={{
-                  value: editor.note,
+                  value: editor.note, disabled: saving,
                   onChange: (event) => {
                     const note = event.currentTarget.value;
                     setEditor(current => current ? { ...current, note } : current);
@@ -300,6 +416,15 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
               <Modal.Body>
                 <Stack gap="md">
                   {!editor.file.isNew && <ResourceTime value={editor.file.updatedAt} full />}
+                  {type === 'node' && !opening && <Group wrap="nowrap" mih={44}>
+                    <Select styles={inputStyles} flex={1} miw={0} aria-label={t('remote.source')} allowDeselect={false} disabled={saving || editor.mode === 'preview'}
+                      value={remote ? 'remote' : 'local'}
+                      data={['local', 'remote'].map(value => ({ value, label: t('remote.' + value) }))}
+                      onChange={value => patch({ remote: value === 'remote' })} />
+                    {!remote && editor.mode === 'edit' && <Button h={44} variant="light" disabled={saving} onClick={() => patch({ paste: editor.paste === undefined ? '' : undefined })}>
+                      {t(editor.paste === undefined ? 'remote.paste' : 'common.cancel')}
+                    </Button>}
+                  </Group>}
                   <SegmentedControl
                     fullWidth data-testid="resource-mode-control"
                     value={editor.mode}
@@ -307,7 +432,35 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                     onChange={mode => setEditor(current => current ? { ...current, mode: mode as 'edit' | 'preview' } : current)}
                     data={[{ value: 'edit', label: t('common.edit') }, { value: 'preview', label: t('common.preview') }]}
                   />
-                  {opening ? <Center h="52dvh" role="status" aria-label={t('common.loading')}><Loader /></Center> : editor.mode === 'edit' ? (
+                  {type === 'node' && !opening && !remote && editor.mode === 'edit' && <>
+                    {editor.paste !== undefined && <>
+                      <Textarea label={t('remote.links')} value={editor.paste} disabled={saving}
+                        onChange={event => patch({ paste: event.currentTarget.value })} />
+                      <Button h={44} loading={saving} disabled={!editor.paste.trim() || content !== validatedContent || !!jsonError} onClick={() => void convert()}>{t('remote.convert')}</Button>
+                    </>}
+                  </>}
+                  {opening ? <Center h="52dvh" role="status" aria-label={t('common.loading')}><Loader /></Center> : editor.mode === 'edit' ? remote ? (
+                    <Stack mih="52dvh">
+                      <TextInput styles={inputStyles} type="password" autoComplete="off" aria-required={!bound}
+                        error={invalidUrl ? t('remote.REMOTE_URL') : undefined} label={t('remote.url')} disabled={saving}
+                        placeholder={bound ? t('remote.keep', { host: bound.host }) : 'https://'}
+                        value={editor.url ?? ''} onChange={event => patch({ url: event.currentTarget.value, preview: undefined })} />
+                      <Switch styles={{ body: { minHeight: 44, alignItems: 'center' } }} label={t('remote.auto')} checked={!!hours} disabled={saving} mih={44}
+                        onChange={event => patch({ hours: event.currentTarget.checked ? 24 : 0 })} />
+                      {!!hours && <Select styles={inputStyles} label={t('remote.period')} disabled={saving} value={hours} allowDeselect={false}
+                        data={([24, 72, 168] as const).map(value => ({
+                          value, label: t(value === 24 ? 'remote.daily' : value === 72 ? 'remote.threeDays' : 'remote.week'),
+                        }))}
+                        onChange={value => patch({ hours: value ?? 24 })} />}
+                      <TextInput styles={inputStyles} label={t('remote.prefix')} value={prefix} maxLength={128} disabled={saving}
+                        onChange={event => patch({ prefix: event.currentTarget.value, preview: undefined })} />
+                      {bound && <RemoteSummary value={bound} compact />}
+                      <Group>
+                        <Button h={44} variant="light" disabled={invalidUrl || (!link && !bound)} loading={saving} onClick={() => void convert()}>{t('remote.try')}</Button>
+                        {bound && <Button h={44} variant="light" disabled={dirty || saving} onClick={() => void update(editor.file)}>{t('remote.update')}</Button>}
+                      </Group>
+                    </Stack>
+                  ) : (
                     <Suspense fallback={<Center h="52dvh" role="status" aria-label={t('common.loading')}><Loader /></Center>}>
                       <CodeEditor
                         ariaLabel={t('assets.jsonEditor')} value={editor.content}
@@ -315,14 +468,16 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                       />
                     </Suspense>
                   ) : (
-                    <ScrollArea h="52dvh" type="auto"><Code block aria-label={t('assets.previewJson')}>{editor.content}</Code></ScrollArea>
+                    <ScrollArea h="52dvh" type="auto"><Code block aria-label={t('assets.previewJson')}>{remote ? editor.preview ?? (bound ? editor.originalContent : t('remote.empty')) : editor.content}</Code></ScrollArea>
                   )}
+                  {!remote && !opening && editor.mode === 'edit' && jsonError && content === validatedContent &&
+                    <Text role="alert" size="sm" c="red">{t(jsonError)}</Text>}
                   <Group justify="flex-end">
-                    <Button type="button" variant="subtle" onClick={requestClose}>
+                    <Button h={44} type="button" variant="subtle" onClick={requestClose}>
                       {t(editor.mode === 'preview' ? 'common.done' : 'common.cancel')}
                     </Button>
                     {editor.mode === 'edit' && (
-                      <Button leftSection={<Save size={17} />} loading={saving} disabled={opening || !dirty || !valid} onClick={() => void save()}>{t('common.save')}</Button>
+                      <Button h={44} leftSection={<Save size={17} />} loading={saving} disabled={opening || !dirty || !valid} onClick={() => void save()}>{t('common.save')}</Button>
                     )}
                   </Group>
                 </Stack>

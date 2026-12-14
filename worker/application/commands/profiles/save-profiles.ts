@@ -2,7 +2,7 @@ import { stateDataSchema, type StateData, type WorkspaceSnapshot } from '../../.
 import { executeWorkspaceCommand } from '../execute-workspace-command';
 import type { WorkspaceStore } from '../../ports/workspace-store';
 import { markSyncLocalChange } from '../../../domain/sync/sync-state';
-import { normalizeWorkspace, profilePath, projectProfile, pureProfile } from '../../../lib/workspace-metadata';
+import { profilePath, projectProfile, pureProfile } from '../../../lib/workspace-metadata';
 
 export interface SaveProfilesCommand {
   workspaceId: string; expectedRevision: string; revisionId: string; createdAt: string;
@@ -13,8 +13,7 @@ export async function saveProfiles(store: WorkspaceStore<WorkspaceSnapshot>, com
   let canonical: StateData = { profiles: [] };
   const result = await executeWorkspaceCommand(store, {
     workspaceId: command.workspaceId, expectedRevision: command.expectedRevision,
-    update: source => {
-      const snapshot = normalizeWorkspace(source);
+    update: snapshot => {
       const metadata = snapshot.metadata!;
       const previousEntities = { ...metadata.entities };
       const previousProfiles = new Map(snapshot.profiles.map(profile => [profile.name, profile]));

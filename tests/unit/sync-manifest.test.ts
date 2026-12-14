@@ -7,7 +7,7 @@ import { sha256Hex } from '../../worker/domain/revisions/canonical-json';
 
 function snapshot(): WorkspaceSnapshot {
   return {
-    schemaVersion: 3,
+    schemaVersion: 5,
     workspaceId: 'primary',
     revisionId: 'revision-7',
     previousRevisionId: 'revision-6',
@@ -18,11 +18,10 @@ function snapshot(): WorkspaceSnapshot {
       userLogin: 'Administrator',
       userAvatar: '',
       defaultBranch: 'main',
-      authVersion: 4,
       tokenVersion: 9,
     },
     profiles: [{
-      name: 'default', templateUrl: 'sing-sub/templates/default.json', nodesPath: '',
+      name: 'default', templateUrl: 'sing-sub/templates/default.json', nodesPaths: [],
       rules: [], inboundRules: [], order: 0,
     }],
     assets: {
@@ -33,16 +32,8 @@ function snapshot(): WorkspaceSnapshot {
           content: { experimental: {}, log: { level: 'info' }, inbounds: [], outbounds: [] },
         },
       },
-      rulesets: {
-        direct: { path: 'sing-sub/rulesets/direct.json', content: { version: 2, rules: [] } },
-      },
     },
-    builds: {
-      direct: {
-        jobId: 'job-private', rulesetId: 'direct', sourceHash: 'a'.repeat(64),
-        compilerVersion: '1.13.14', status: 'ready', updatedAt: '2026-07-15T04:00:00.000Z',
-      },
-    },
+    metadata: { schemaVersion: 1, entities: {} },
     sync: {
       status: 'synced',
       baseWorkspaceRevision: 'revision-6',
@@ -66,6 +57,14 @@ describe('sync path codec', () => {
 });
 
 describe('workspace sync export', () => {
+  it('validates mixed-case paths in the same code point order used for export', async () => {
+    const source = snapshot();
+    for (const id of ['alpha', 'Zulu']) source.assets.nodes[id] = { path: 'sing-sub/nodes/' + id + '.json', content: {} };
+    const { manifest } = await exportWorkspaceForSync(source, { baseRemoteRevision: null, exportedAt: source.createdAt });
+    const paths = manifest.files.map(file => file.path);
+    expect(paths.indexOf('sing-sub/nodes/Zulu.json')).toBeLessThan(paths.indexOf('sing-sub/nodes/alpha.json'));
+    expect(syncManifestSchema.safeParse({ ...manifest, files: [...manifest.files].reverse() }).success).toBe(false);
+  });
   it('exports a stable editable tree and manifest without runtime or private metadata', async () => {
     const options = { baseRemoteRevision: 'commit-6', exportedAt: '2026-07-15T05:00:00.000Z' };
     const first = await exportWorkspaceForSync(snapshot(), options);

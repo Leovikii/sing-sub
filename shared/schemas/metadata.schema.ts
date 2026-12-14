@@ -1,24 +1,23 @@
+import { REMOTE_ERRORS } from '../contracts/errors';
 import { z } from 'zod';
 
-export const entityPathSchema = z.string().regex(/^sing-sub\/(configs|nodes|templates|rulesets)\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\.json$/);
-const bucketSchema = z.object({
-  domain: z.array(z.string()).optional(),
-  domain_suffix: z.array(z.string()).optional(),
-  domain_keyword: z.array(z.string()).optional(),
-  domain_regex: z.array(z.string()).optional(),
-}).strict();
-export const rulesetEditorSchema = z.object({
-  manual: bucketSchema,
-  sources: z.array(z.object({
-    url: z.url().refine(value => {
-      const url = new URL(value);
-      return url.protocol === 'https:' && !url.username && !url.password && !url.hash;
-    }),
-    intervalHours: z.union([z.literal(0), z.literal(24), z.literal(168), z.literal(720), z.literal(8760)]),
-    lastFetchedAt: z.iso.datetime().optional(),
-  }).strict()).refine(sources => new Set(sources.map(source => source.url)).size === sources.length),
-  needsReview: z.boolean().optional(),
-}).strict();
+export const entityPathSchema = z.string().regex(/^sing-sub\/(configs|nodes|templates)\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\.json$/);
+export const MAX_AUTO_SUBSCRIPTIONS = 10;
+const counter = z.number().int().nonnegative().optional();
+export const remoteSubscriptionSchema = z.strictObject({
+  bindingId: z.uuid(),
+  enabled: z.boolean(),
+  intervalHours: z.literal([0, 24, 72, 168]),
+  host: z.string().max(260).regex(/^[a-zA-Z0-9.:[\]-]+$/),
+  tagPrefix: z.string().max(128).optional(),
+  lastUpdatedAt: z.iso.datetime().optional(),
+  lastStatus: z.enum(['ok', 'error']).optional(),
+  lastErrorCode: z.enum(REMOTE_ERRORS).optional(),
+  nodeCount: counter,
+  skippedCount: counter,
+  subscriptionInfo: z.strictObject({ upload: counter, download: counter, total: counter, expire: counter }).optional(),
+});
+export type RemoteSubscription = z.infer<typeof remoteSubscriptionSchema> & { lastCheckedAt?: string };
 export const entityMetadataSchema = z.object({
   // Preserve the repository's existing sync binding; body edits do not rewrite metadata.
   contentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
@@ -28,7 +27,7 @@ export const entityMetadataSchema = z.object({
   updatedAt: z.iso.datetime().optional(),
   display: z.object({ outboundOrder: z.array(z.string().min(1)).refine(tags => new Set(tags).size === tags.length) }).strict().optional(),
   editor: z.object({
-    ruleset: rulesetEditorSchema.optional(),
+    remoteSubscription: remoteSubscriptionSchema.optional(),
     annotations: z.array(z.object({
       direction: z.enum(['inbound', 'outbound']), tag: z.string().min(1), note: z.string(),
     }).strict()).refine(items => new Set(items.map(item => `${item.direction}:${item.tag}`)).size === items.length).optional(),
@@ -38,10 +37,15 @@ export type EntityMetadata = z.infer<typeof entityMetadataSchema>;
 
 function validateKinds(document: { entities: Record<string, EntityMetadata> }, context: z.RefinementCtx) {
   const paths = new Set<string>();
+  let automatic = 0;
   for (const [path, metadata] of Object.entries(document.entities)) {
+    const subscription = metadata.editor?.remoteSubscription;
+    if (subscription?.enabled && subscription.intervalHours && ++automatic > MAX_AUTO_SUBSCRIPTIONS) {
+      context.addIssue({ code: 'custom', path: ['entities', path], message: 'REMOTE_LIMIT' });
+    }
     const kind = path.split('/')[1];
     if (paths.has(path.toLowerCase()) || (metadata.display && kind !== 'templates') ||
-        (metadata.editor?.ruleset && kind !== 'rulesets') ||
+        (metadata.editor?.remoteSubscription && kind !== 'nodes') ||
         (metadata.editor?.annotations && !['nodes', 'templates'].includes(kind)) ||
         (metadata.createdAt && kind !== 'configs')) {
       context.addIssue({ code: 'custom', path: ['entities', path], message: 'Invalid metadata kind or duplicate identity' });

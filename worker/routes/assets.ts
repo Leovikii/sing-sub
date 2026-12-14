@@ -1,25 +1,30 @@
-import { deleteAsset, saveAsset } from '../application/commands/assets/mutate-asset';
+import { observed } from '../application/commands/subscription/refresh';
+import { deleteAsset, saveAsset, saveManagedAsset, type SaveAssetCommand } from '../application/commands/assets/mutate-asset';
 import { createPrimaryWorkspaceServices } from '../composition/primary-workspace-services';
 import { parseStrictJson } from '../lib/strict-json';
-import { putFileRequestSchema } from '../../shared';
-import type { AssetSnapshot, JsonAsset, WorkspaceMetadata } from '../../shared';
+import { nodeSetSchema, putFileRequestSchema } from '../../shared';
+import type { RemoteSubscription, AssetSnapshot, JsonAsset, WorkspaceMetadata } from '../../shared';
 import { parseManagedAssetPath } from '../domain/assets/managed-asset-path';
 import { requireAccess, requirePrimaryWorkspaceAuth } from '../http/authenticate';
 import { PRIMARY_WORKSPACE_ID } from '../domain/workspace/primary-workspace';
 import { errorResponse, jsonResponse } from '../lib/security';
 import type { Env } from '../types';
 
-function summaries(assets: Record<string, JsonAsset>, metadata?: WorkspaceMetadata) {
+function summaries(assets: Record<string, JsonAsset>, metadata?: WorkspaceMetadata, states: Record<string, RemoteSubscription> = {}) {
   return Object.values(assets)
-    .map(asset => ({ path: asset.path, order: metadata?.entities[asset.path]?.order, note: asset.note || '', ...(asset.updatedAt ? { updatedAt: asset.updatedAt } : {}) }))
+    .map(asset => {
+      const config = metadata?.entities[asset.path]?.editor?.remoteSubscription;
+      return { ...(config ? { remoteSubscription: observed(config, states) } : {}), path: asset.path, order: metadata?.entities[asset.path]?.order, note: asset.note || '', ...(asset.updatedAt ? { updatedAt: asset.updatedAt } : {}) };
+    })
     .sort((left, right) => (left.order ?? Number.MAX_SAFE_INTEGER) - (right.order ?? Number.MAX_SAFE_INTEGER) || (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
 }
 
 export async function handleGetAssets(request: Request, env: Env): Promise<Response> {
   const auth = await requirePrimaryWorkspaceAuth(request, env);
   if (auth instanceof Response) return auth;
+  const states = await createPrimaryWorkspaceServices(env).privateMetadataStore.observations(auth.workspaceId);
   const result: AssetSnapshot = {
-    nodes: summaries(auth.snapshot.assets.nodes, auth.snapshot.metadata),
+    nodes: summaries(auth.snapshot.assets.nodes, auth.snapshot.metadata, states),
     templates: summaries(auth.snapshot.assets.templates, auth.snapshot.metadata),
   };
   return jsonResponse(result);
@@ -34,7 +39,12 @@ export async function handleGetFile(request: Request, env: Env): Promise<Respons
   const assets = auth.snapshot.assets[target.kind];
   if (!Object.hasOwn(assets, target.entityId)) return errorResponse('Asset not found', 404, 'ASSET_NOT_FOUND');
   const asset = assets[target.entityId];
-  return jsonResponse({ content: JSON.stringify(asset.content, null, 2), sha: auth.revision, metadata: auth.snapshot.metadata?.entities[path] ?? {} });
+  const metadata = auth.snapshot.metadata?.entities[path] ?? {};
+  if (metadata.editor?.remoteSubscription) {
+    const states = await createPrimaryWorkspaceServices(env).privateMetadataStore.observations(auth.workspaceId);
+    metadata.editor.remoteSubscription = observed(metadata.editor.remoteSubscription, states);
+  }
+  return jsonResponse({ content: JSON.stringify(asset.content, null, 2), sha: auth.revision, metadata });
 }
 
 export async function handleGetTemplate(request: Request, env: Env): Promise<Response> {
@@ -70,11 +80,12 @@ export async function handlePutFile(request: Request, env: Env): Promise<Respons
     return errorResponse('Asset is not valid JSON', 400, 'VALIDATION_FAILED');
   }
   if (!content || typeof content !== 'object' ||
-      (target.kind === 'templates' && Array.isArray(content))) {
+      Array.isArray(content) || (target.kind === 'nodes' && !nodeSetSchema.safeParse(content).success)) {
     return errorResponse('Asset JSON root is invalid', 400, 'VALIDATION_FAILED');
   }
 
-  const result = await saveAsset(createPrimaryWorkspaceServices(env).workspaceStore, {
+  const { workspaceStore, privateMetadataStore } = createPrimaryWorkspaceServices(env);
+  const command: SaveAssetCommand = {
     workspaceId: PRIMARY_WORKSPACE_ID,
     expectedRevision: parsed.data.expectedRevision,
     revisionId: crypto.randomUUID(),
@@ -87,7 +98,10 @@ export async function handlePutFile(request: Request, env: Env): Promise<Respons
       path: parsed.data.path,
       content: content as JsonAsset['content'],
     },
-  });
+  };
+  const result = target.kind === 'nodes'
+    ? await saveManagedAsset(workspaceStore, privateMetadataStore, command)
+    : await saveAsset(workspaceStore, command);
   return jsonResponse({
     success: true,
     revision: result.revision,
@@ -104,12 +118,13 @@ export async function handleDeleteFile(request: Request, env: Env): Promise<Resp
   if (!path || !expectedRevision || !parseManagedAssetPath(path)) {
     return errorResponse('Invalid asset delete request', 400, 'VALIDATION_FAILED');
   }
-  const result = await deleteAsset(createPrimaryWorkspaceServices(env).workspaceStore, {
+  const { workspaceStore, privateMetadataStore } = createPrimaryWorkspaceServices(env);
+  const result = await deleteAsset(workspaceStore, {
     workspaceId: PRIMARY_WORKSPACE_ID,
     expectedRevision,
     revisionId: crypto.randomUUID(),
     createdAt: new Date().toISOString(),
     path,
-  });
+  }, privateMetadataStore);
   return jsonResponse({ success: true, revision: result.revision, state: { profiles: result.snapshot.profiles } });
 }
