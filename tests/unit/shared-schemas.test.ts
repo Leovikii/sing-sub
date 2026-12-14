@@ -8,7 +8,7 @@ import {
 const validProfile = {
   name: 'default',
   templateUrl: 'sing-sub/templates/default.json',
-  nodesPath: 'sing-sub/nodes/default.json',
+  nodesPaths: ['sing-sub/nodes/default.json'],
   rules: [{ group: 'proxy', filters: [{ action: 'include' as const, keyword: 'HK' }] }],
   inboundRules: [{ tag: 'tun', filters: [{ action: 'exclude' as const, keyword: 'LAN' }] }],
   order: 0,
@@ -16,16 +16,16 @@ const validProfile = {
 
 describe('shared request schemas', () => {
   it('parses a complete nested profile', () => {
-    const { nodesPath, ...rest } = validProfile;
-    expect(profileSchema.parse(validProfile)).toEqual({ ...rest, nodesPaths: [nodesPath] });
-    expect(profileSchema.parse({ ...rest, nodesPaths: ['b', 'a', 'b'] }).nodesPaths).toEqual(['b', 'a']);
+    expect(profileSchema.parse(validProfile)).toEqual(validProfile);
+    expect(profileSchema.safeParse({ ...validProfile, nodesPath: '' }).success).toBe(false);
+    expect(profileSchema.parse({ ...validProfile, nodesPaths: ['b', 'a', 'b'] }).nodesPaths).toEqual(['b', 'a']);
   });
 
-  it('restricts legacy shapes to outbound reads and validates new writes', () => {
+  it('ignores non-collection roots on reads and validates new writes', () => {
     const node = { type: 'http', tag: 'x' };
     for (const legacy of [node, [node]]) {
       expect(readFilterNodes(legacy, 'inbounds')).toEqual([]);
-      expect(readFilterNodes(legacy, 'outbounds')).toEqual([node]);
+      expect(readFilterNodes(legacy, 'outbounds')).toEqual([]);
       expect(nodeSetSchema.safeParse(legacy).success).toBe(false);
     }
     expect(nodeSetSchema.safeParse({ inbounds: [node], outbounds: [node] }).success).toBe(true);

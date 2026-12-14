@@ -3,8 +3,6 @@ import { expect, test, type Page, type Request } from '@playwright/test';
 
 const settings = {
   subToken: 'subscription-token',
-  userLogin: 'sing-sub-user',
-  userAvatar: '',
 };
 
 interface ReactApiMock {
@@ -174,10 +172,9 @@ async function mockReactApi(page: Page): Promise<ReactApiMock> {
     if (pathname === '/api/metadata' && request.method() === 'PUT') {
       state.metadataRequests.push(request);
       const command = request.postDataJSON();
-      if (command.operation === 'order') {
-        const key = command.kind === 'nodes' ? 'assets' : command.kind as 'templates';
-        state[key] = command.paths.map((path: string, order: number) => ({ ...state[key].find(item => item.path === path)!, order }));
-      } else state.metadata[command.path] = { ...state.metadata[command.path], display: { outboundOrder: command.outboundOrder } };
+      expect(command.operation).toBe('order');
+      const key = command.kind === 'nodes' ? 'assets' : command.kind as 'templates';
+      state[key] = command.paths.map((path: string, order: number) => ({ ...state[key].find(item => item.path === path)!, order }));
       state.revision += 1;
       await respond({ revision: `revision-${state.revision}` }); return;
     }
@@ -268,7 +265,7 @@ test('React entry bootstraps after Cloudflare Access', async ({ page }) => {
   expect(brandIconBox!.height).toBe(36);
   await page.goto('/#/settings/about');
   await expect(page).toHaveURL(/\/settings\/general$/);
-  await expect(page.getByRole('main').getByText('v3.2.0-alpha.4', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText('v3.2.0-beta.1', { exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Leovikii/sing-sub');
 });
 
@@ -1038,6 +1035,12 @@ test('React updates remote modal timestamps and errors without losing the curren
   await page.getByRole('article', { name: 'live' }).getByRole('button', { name: '编辑' }).click();
   const dialog = page.getByRole('dialog');
   const update = dialog.getByRole('button', { name: '立即更新' });
+  const cancel = dialog.getByRole('button', { name: '取消', exact: true });
+  await expect(update).toBeVisible();
+  const left = await update.boundingBox();
+  const right = await cancel.boundingBox();
+  expect(left!.x).toBeLessThan(right!.x);
+  expect(left!.y).toBeCloseTo(right!.y, 0);
   await update.click();
   await expect(dialog.getByText(/未找到有效节点/)).toBeVisible();
   await expect(dialog.locator('time')).toHaveAttribute('datetime', first);
@@ -1051,12 +1054,17 @@ test('React updates remote modal timestamps and errors without losing the curren
   const prefix = dialog.getByLabel('节点名前缀');
   await prefix.fill('test');
   let previews = 0;
+  const pending = Promise.withResolvers<void>();
   await page.route('**/api/nodes/remote/preview', async route => {
     expect(route.request().postDataJSON()).toEqual({ path, tagPrefix: 'test' });
+    await pending.promise;
     if (!previews++) return route.fulfill({ status: 422, json: { error: { code: 'REMOTE_EMPTY' } } });
     return route.fulfill({ json: { data: { outbounds: [{ type: 'http', tag: 'test-one' }] } } });
   });
   await dialog.getByText('预览', { exact: true }).click();
+  await expect(dialog.getByRole('status', { name: '加载中' })).toBeVisible();
+  await expect(prefix).toBeHidden();
+  pending.resolve();
   await expect(dialog.getByRole('alert')).toContainText('未找到有效节点');
   await expect.poll(() => previews).toBe(1);
   await expect(prefix).toBeEnabled();
@@ -1179,12 +1187,12 @@ test('React previews, binds, refreshes, detaches and imports nodes', async ({ pa
   expect(methods).toEqual(['preview', 'PUT', 'POST', 'DELETE', 'paste']);
 });
 
-test('React saves node sets in selection order and keeps legacy arrays out of inbounds', async ({ page }) => {
+test('React saves node sets in selection order and keeps outbounds separate', async ({ page }) => {
   const state = await mockReactApi(page);
   const a = 'sing-sub/nodes/a.json';
   const b = 'sing-sub/nodes/b.json';
   state.assets = [a, b].map(path => ({ path, note: '' }));
-  state.contents[b] = JSON.stringify([{ type: 'http', tag: 'old' }]);
+  state.contents[b] = JSON.stringify({ outbounds: [{ type: 'http', tag: 'proxy' }] });
   await openApplication(page);
   await page.getByRole('button', { name: '新建配置', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
@@ -1691,28 +1699,26 @@ test('React resource tabs share card text and footer alignment with profiles', a
   expect(nodeTime!.x - nodeCard!.x).toBeCloseTo(templateTime!.x - templateCard!.x);
 });
 
-test('React outbound display order persists without rewriting filter semantics and guards editor close', async ({ page }) => {
+test('React shows template order and clears only the selected group', async ({ page }) => {
   const state = await mockReactApi(page);
   const template = 'sing-sub/templates/groups.json';
   state.templates = [{ path: template, note: '' }];
-  state.contents[template] = JSON.stringify({ outbounds: ['one', 'two'].map(tag => ({ type: 'selector', tag })) });
+  state.contents[template] = JSON.stringify({ outbounds: ['two', 'one'].map(tag => ({ type: 'selector', tag })) });
   const rules = [{ group: 'one', filters: [{ action: 'include', keyword: 'HK' }] }, { group: 'two', filters: [{ action: 'exclude', keyword: 'JP' }] }];
   state.profiles = [{ name: 'filter-order', templateUrl: template, nodesPaths: [], rules, inboundRules: [] }];
   await openApplication(page);
   await page.getByRole('article').getByRole('button', { name: '编辑', exact: true }).click();
   const editor = page.getByRole('dialog');
-  await editor.getByRole('button', { name: '排序', exact: true }).click();
-  await editor.getByRole('button', { name: '下移 one', exact: true }).click();
-  await editor.getByRole('button', { name: '关闭', exact: true }).click();
-  const confirmation = page.getByRole('dialog', { name: '未保存的修改' }); await expect(confirmation).toBeVisible();
-  await confirmation.getByRole('button', { name: '取消', exact: true }).click();
-  await editor.getByRole('button', { name: '保存顺序', exact: true }).click();
+  await expect(editor.getByRole('article').nth(1)).toHaveAccessibleName('two');
+  await expect(editor.getByRole('article').nth(2)).toHaveAccessibleName('one');
+  await expect(editor.getByRole('button', { name: '排序' })).toHaveCount(0);
+  const group = editor.getByRole('article', { name: 'one', exact: true });
+  await group.getByRole('button', { name: '清空' }).click();
+  await expect(group.getByRole('textbox', { name: '关键词' })).toHaveValue('');
   await editor.getByText('预览', { exact: true }).click();
   await expect.poll(() => state.previewRequests.length).toBeGreaterThan(0);
-  expect(state.previewRequests.at(-1)!.postDataJSON().rules).toEqual(rules);
-  await page.keyboard.press('Escape'); await expect(editor).toBeHidden();
-  await page.getByRole('article').getByRole('button', { name: '编辑', exact: true }).click();
-  await expect(editor.getByRole('article').nth(1)).toHaveAccessibleName('two');
+  expect(state.previewRequests.at(-1)!.postDataJSON().rules).toEqual([rules[1]]);
+  expect(state.metadataRequests).toHaveLength(0);
   expect(state.stateRequests).toHaveLength(0);
 });
 

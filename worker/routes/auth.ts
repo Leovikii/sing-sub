@@ -5,13 +5,9 @@ import { updateWorkspaceSettings } from '../application/commands/settings/update
 import { createPrimaryWorkspaceServices } from '../composition/primary-workspace-services';
 import { PRIMARY_WORKSPACE_ID } from '../domain/workspace/primary-workspace';
 import { WorkspaceAlreadyExistsError, WorkspaceNotFoundError } from '../infrastructure/r2/r2-workspace-errors';
-import { requireAccess, requirePrimaryWorkspaceAuth } from '../http/authenticate';
+import { requireAccess } from '../http/authenticate';
 import { errorResponse, jsonResponse } from '../lib/security';
 import type { Env } from '../types';
-
-async function publicSettings(workspace: Parameters<typeof toPublicWorkspaceSettings>[0], env: Env) {
-  return toPublicWorkspaceSettings(workspace, createPrimaryWorkspaceServices(env).tokenService);
-}
 
 export async function handleBootstrap(request: Request, env: Env): Promise<Response> {
   const denied = await requireAccess(request, env);
@@ -36,12 +32,6 @@ export async function handleBootstrap(request: Request, env: Env): Promise<Respo
     state: { profiles: workspace.snapshot.profiles },
     revision: workspace.revision,
   });
-}
-
-export async function handleGetSettings(request: Request, env: Env): Promise<Response> {
-  const workspace = await requirePrimaryWorkspaceAuth(request, env);
-  if (workspace instanceof Response) return workspace;
-  return jsonResponse(await publicSettings(workspace, env));
 }
 
 export async function handlePutSettings(request: Request, env: Env): Promise<Response> {

@@ -1,4 +1,4 @@
-import { persistCurrentWorkspace, projectWorkspace } from '../../lib/workspace-metadata';
+import { persistCurrentWorkspace, projectWorkspace, stripRetiredMetadata } from '../../lib/workspace-metadata';
 import type { R2Bucket, R2PutOptions } from '@cloudflare/workers-types';
 import {
   workspaceHeadSchema,
@@ -59,21 +59,6 @@ interface LoadedHead {
   tokenVersion?: number;
 }
 
-export interface WorkspaceRevisionSummary {
-  revisionId: string;
-  createdAt: string;
-  contentHash: string;
-  size: number;
-}
-
-export interface RestoreWorkspaceCommand {
-  workspaceId: string;
-  targetRevision: string;
-  newRevision: string;
-  expectedRevision: string;
-  createdAt: string;
-}
-
 export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
   constructor(private readonly bucket: R2BucketPort) {}
 
@@ -106,10 +91,11 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
 
   private async readCurrent(head: LoadedHead): Promise<WorkspaceRead<WorkspaceSnapshot>> {
     const { workspaceId } = head.document;
-    const snapshot = this.parseSnapshot(await this.loadRevisionDocument(workspaceId, head.document.currentRevision), workspaceId, head.document.currentRevision);
-    if (!(await matchesCanonicalHash(snapshot, head.document.contentHash))) {
+    const raw = await this.loadRevisionDocument(workspaceId, head.document.currentRevision);
+    if (!(await matchesCanonicalHash(raw, head.document.contentHash))) {
       throw new WorkspaceStorageCorruptError('Head content hash does not match current revision');
     }
+    const snapshot = this.parseSnapshot(raw, workspaceId, head.document.currentRevision);
     if (head.tokenVersion !== undefined && snapshot.settings.tokenVersion !== head.tokenVersion) {
       throw new WorkspaceStorageCorruptError('Head token version does not match current revision');
     }
@@ -160,56 +146,6 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
     return { revision: snapshot.revisionId, previousRevision: command.expectedRevision };
   }
 
-  async listRevisions(workspaceId: string, limit = 30): Promise<WorkspaceRevisionSummary[]> {
-    const boundedLimit = Math.min(Math.max(limit, 1), 100);
-    const summaries: WorkspaceRevisionSummary[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await this.bucket.list({
-        prefix: r2ObjectKeys.revisionPrefix(workspaceId), limit: 1000, cursor, include: ['customMetadata'],
-      });
-      for (const object of page.objects) {
-        const metadata = object.customMetadata;
-        if (!metadata?.revisionId || !metadata.createdAt || !metadata.contentHash) {
-          throw new WorkspaceStorageCorruptError('Revision list metadata is incomplete');
-        }
-        summaries.push({ revisionId: metadata.revisionId, createdAt: metadata.createdAt, contentHash: metadata.contentHash, size: object.size });
-      }
-      if (page.truncated && !page.cursor) throw new WorkspaceStorageCorruptError('R2 revision list cursor is missing');
-      cursor = page.truncated ? page.cursor : undefined;
-    } while (cursor);
-    return summaries.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)).slice(0, boundedLimit);
-  }
-
-  async restore(command: RestoreWorkspaceCommand): Promise<PublishWorkspaceResult> {
-    const target = await this.readRevision(command.workspaceId, command.targetRevision);
-    return this.publish({
-      workspaceId: command.workspaceId,
-      expectedRevision: command.expectedRevision,
-      snapshot: {
-        ...target,
-        revisionId: command.newRevision,
-        previousRevisionId: command.expectedRevision,
-        createdAt: command.createdAt,
-      },
-    });
-  }
-
-  async recoverHead(workspaceId: string, revisionId: string): Promise<PublishWorkspaceResult> {
-    if (await this.bucket.get(r2ObjectKeys.head(workspaceId))) {
-      throw new WorkspaceAlreadyExistsError(workspaceId);
-    }
-    const snapshot = this.parseSnapshot(await this.loadRevisionDocument(workspaceId, revisionId), workspaceId, revisionId);
-    const { hash } = await this.serializeSnapshot(snapshot);
-    const recovered = await this.bucket.put(
-      r2ObjectKeys.head(workspaceId),
-      canonicalJson(this.createHead(snapshot, hash)),
-      this.jsonPutOptions({ etagDoesNotMatch: '*' }, { tokenVersion: String(snapshot.settings.tokenVersion) }),
-    );
-    if (!recovered) throw new WorkspaceAlreadyExistsError(workspaceId);
-    return { revision: revisionId, previousRevision: snapshot.previousRevisionId };
-  }
-
   private async loadHead(workspaceId: string): Promise<LoadedHead> {
     const object = await this.bucket.get(r2ObjectKeys.head(workspaceId));
     if (!object) throw new WorkspaceNotFoundError(workspaceId);
@@ -232,6 +168,10 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
   }
 
   private parseSnapshot(document: unknown, workspaceId: string, revisionId: string): StoredSnapshot {
+    if (document && typeof document === 'object' && 'schemaVersion' in document && document.schemaVersion === 5) {
+      if ('migration' in document) delete document.migration;
+      if ('metadata' in document) stripRetiredMetadata(document.metadata);
+    }
     const parsed = workspaceSnapshotSchema.safeParse(document);
     if (!parsed.success || parsed.data.workspaceId !== workspaceId || parsed.data.revisionId !== revisionId) {
       throw new WorkspaceStorageCorruptError('Revision schema or identity is invalid');

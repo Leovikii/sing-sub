@@ -7,7 +7,7 @@ import {
   type WorkspaceSnapshot,
 } from '../../../shared';
 import { parseSyncPath, SYNC_METADATA_PATH, SYNC_MANIFEST_PATH, type SyncFile } from '../../domain/sync/sync-path';
-import { projectProfile } from '../../lib/workspace-metadata';
+import { projectProfile, stripRetiredMetadata } from '../../lib/workspace-metadata';
 import { parseStrictJson } from '../../lib/strict-json';
 import { canonicalPrettyJson, compareCodePoints, orderedPrettyJson, sha256Hex } from '../../domain/revisions/canonical-json';
 import { hashSyncFiles } from './export-workspace';
@@ -79,7 +79,7 @@ export async function importSyncTree(input: SyncFile[], options: {
   if (!sidecar && (options.requireMetadata || input.length || manifestContent !== undefined)) {
     throw new SyncTreeValidationError('INVALID_SCHEMA', SYNC_METADATA_PATH, 'Restore required metadata.json before importing');
   }
-  const portable = sidecar ? portableMetadataSchema.safeParse(parseJson(sidecar)) : undefined;
+  const portable = sidecar ? portableMetadataSchema.safeParse(stripRetiredMetadata(parseJson(sidecar))) : undefined;
   if (portable && !portable.success) throw new SyncTreeValidationError('INVALID_SCHEMA', SYNC_METADATA_PATH, 'Invalid metadata document');
   const document = portable?.data;
   const metadata: WorkspaceMetadata = { schemaVersion: 1, entities: {} };
@@ -147,13 +147,6 @@ export async function importSyncTree(input: SyncFile[], options: {
         throw new SyncTreeValidationError('INVALID_SCHEMA', file.path, 'Asset schema is invalid');
       }
       assetPaths.add(file.path);
-      for (const annotation of entry.editor?.annotations ?? []) {
-        const root = json as Record<string, unknown>;
-        const items = Array.isArray(json) && annotation.direction === 'outbound' ? json : root[`${annotation.direction}s`];
-        if (!Array.isArray(items) || items.filter(item => item && typeof item === 'object' && item.tag === annotation.tag).length !== 1) {
-          warnings.push(`${file.path}: annotation ${annotation.direction}/${annotation.tag} requires a unique current tag`);
-        }
-      }
       assets[managed.kind][managed.entityId] = {
         path: file.path, content: json as typeof asset.data.content,
         ...(entry.note !== undefined ? { note: entry.note } : {}),

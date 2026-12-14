@@ -69,13 +69,6 @@ function repositoryName(connection: SyncRepositoryConnection): string {
   return `${connection.owner}/${connection.repo}`;
 }
 
-async function matchesBase(snapshot: WorkspaceSnapshot, currentHash: string, storedHash: string) {
-  if (currentHash === storedHash) return true;
-  return snapshot.profiles.every(profile => profile.nodesPaths.length <= 1) &&
-    (await exportSyncBusinessFiles(snapshot, true)).contentHash === storedHash;
-}
-
-// shortcut: remove after alpha.4 has rebuilt the retained sync base.
 async function verifiedBase(store: WorkspaceStore<WorkspaceSnapshot>, current: WorkspaceRead<WorkspaceSnapshot>) {
   const sync = current.snapshot.sync;
   if (!sync.baseWorkspaceRevision || !sync.baseContentHash || sync.baseFormatVersion !== 4) return null;
@@ -83,7 +76,7 @@ async function verifiedBase(store: WorkspaceStore<WorkspaceSnapshot>, current: W
   if (!retained) return null;
   const business = await exportSyncBusinessFiles(retained);
   const hash = sync.baseWorkspaceContentHash ?? sync.baseContentHash;
-  return await matchesBase(retained, business.contentHash, hash) ? business : null;
+  return business.contentHash === hash ? business : null;
 }
 
 async function loadSyncContext(

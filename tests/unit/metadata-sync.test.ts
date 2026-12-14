@@ -93,11 +93,10 @@ describe('metadata sync format', () => {
     expect(imported.serializedHash).not.toBe(tree.serializedHash);
     expect((await exportSyncBusinessFiles(imported)).serializedHash).toBe(imported.serializedHash);
   });
-  it('keeps template display metadata and known profile/asset times through persisted pull and repeated IDE edits', async () => {
+  it('keeps known profile/asset times through persisted pull and repeated IDE edits', async () => {
     const source = metadataSnapshot();
     const templatePath = 'sing-sub/templates/base.json';
     const profilePath = 'sing-sub/configs/home.json';
-    source.metadata!.entities[templatePath].display = { outboundOrder: ['proxy', 'other'] };
     const original = await exportSyncBusinessFiles(source);
     const files = structuredClone(original.files);
     let remoteRevision = 'c1';
@@ -169,10 +168,20 @@ describe('metadata sync format', () => {
     expect(imported.metadata.entities['sing-sub/templates/base.json']).toBeUndefined();
     expect(imported.warnings[0]).toContain('orphan');
   });
-  it('keeps unassociated annotations with a warning', async () => {
+  it('ignores retired template fields on import but rejects unknown metadata', async () => {
     const tree = await exported();
-    tree.files.find(file => file.path === 'sing-sub/templates/base.json')!.content = '{"outbounds":[]}';
-    expect((await importSyncTree(tree.files)).warnings.some(message => message.includes('annotation outbound/proxy'))).toBe(true);
+    const file = tree.files.find(file => file.path === SYNC_METADATA_PATH)!;
+    const document = JSON.parse(file.content);
+    const path = 'sing-sub/templates/base.json';
+    const entry = document.entities[path];
+    const original = { ...entry };
+    entry.display = { outboundOrder: ['proxy'] };
+    entry.editor = { annotations: [] };
+    file.content = JSON.stringify(document);
+    expect((await importSyncTree(tree.files)).metadata.entities[path]).toEqual(original);
+    entry.unknown = true;
+    file.content = JSON.stringify(document);
+    await expect(importSyncTree(tree.files)).rejects.toMatchObject({ code: 'INVALID_SCHEMA' });
   });
   it('rejects duplicate escaped JSON keys and case-colliding metadata identities', async () => {
     expect(() => parseStrictJson('{"a":1,"a":2}')).toThrow('Duplicate');

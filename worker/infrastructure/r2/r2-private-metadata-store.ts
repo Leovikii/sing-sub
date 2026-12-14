@@ -20,17 +20,11 @@ const encryptedPatSchema = z.object({
   iv: z.base64(),
   ciphertext: z.base64(),
 }).strict();
-// shortcut: remove after alpha.4 rewrites legacy credentials. Keep all other keys strict.
-const storedCredentialsSchema = z.preprocess(input => {
-  if (!input || typeof input !== 'object' || Array.isArray(input) || !Object.hasOwn(input, 'srsCompiler')) return input;
-  const copy = { ...input } as Record<string, unknown>;
-  delete copy.srsCompiler;
-  return copy;
-}, privateCredentialsSchema.extend({
+const storedCredentialsSchema = privateCredentialsSchema.extend({
   github: privateCredentialsSchema.shape.github.unwrap().extend({
-    pat: z.union([z.string().min(1), encryptedPatSchema]),
+    pat: encryptedPatSchema,
   }).optional(),
-}));
+});
 
 function encodeBase64(bytes: Uint8Array): string {
   return btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''));
@@ -63,7 +57,6 @@ export class R2PrivateMetadataStore implements PrivateMetadataStore, RemoteStore
     const { github, ...fields } = parsed.data;
     if (!github) return { credentials: fields, version: object.etag };
     const { pat } = github;
-    if (typeof pat === 'string') return { credentials: { ...fields, github: { ...github, pat } }, version: object.etag };
     try {
       const iv = decodeBase64(pat.iv);
       if (iv.length !== 12) throw new Error('Invalid credential IV');

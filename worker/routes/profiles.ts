@@ -1,4 +1,4 @@
-import { profileSchema, putStateRequestSchema, SAFE_ENTITY_NAME } from '../../shared';
+import { profileSchema, putStateRequestSchema } from '../../shared';
 import { saveProfiles } from '../application/commands/profiles/save-profiles';
 import { createPrimaryWorkspaceServices } from '../composition/primary-workspace-services';
 import { requireAccess, requirePrimaryWorkspaceAuth } from '../http/authenticate';
@@ -31,24 +31,14 @@ export async function handlePutState(request: Request, env: Env): Promise<Respon
   return jsonResponse({ revision: result.revision, state: result.state });
 }
 
-export async function handlePreview(request: Request, env: Env, name: string): Promise<Response> {
+export async function handlePreview(request: Request, env: Env): Promise<Response> {
   const auth = await requirePrimaryWorkspaceAuth(request, env);
   if (auth instanceof Response) return auth;
-  let profile;
-  if (request.method === 'POST') {
-    const parsed = profileSchema.safeParse(await request.json().catch(() => null));
-    if (!parsed.success) return errorResponse('Invalid profile', 400, 'VALIDATION_FAILED');
-    profile = parsed.data;
-  } else {
-    if (name.length > 128 || !SAFE_ENTITY_NAME.test(name)) {
-      return errorResponse('Invalid profile name', 400, 'VALIDATION_FAILED');
-    }
-    profile = auth.snapshot.profiles.find(candidate => candidate.name === name);
-    if (!profile) return errorResponse('Profile not found', 404, 'NOT_FOUND');
-  }
+  const parsed = profileSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return errorResponse('Invalid profile', 400, 'VALIDATION_FAILED');
   try {
     return jsonResponse({
-      content: await buildProfileFromWorkspace(profile, auth.snapshot),
+      content: await buildProfileFromWorkspace(parsed.data, auth.snapshot),
     });
   } catch (error) {
     if (error instanceof ProfileBuildValidationError) return errorResponse(error.message, 400, 'VALIDATION_FAILED');

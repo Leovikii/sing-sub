@@ -3,24 +3,12 @@ import { omit } from 'zod/mini';
 import { profileFields, SAFE_ENTITY_NAME } from './editor.schema';
 export { SAFE_ENTITY_NAME, filterActionSchema, outboundRuleSchema, inboundRuleSchema } from './editor.schema';
 
-// Also used after raw snapshot hash verification. Keep business key order intact.
-export function normalizeNodePaths(value: unknown) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  const record = value as Record<string, unknown>;
-  if (typeof record.nodesPath === 'string' && !('nodesPaths' in record)) {
-    return Object.fromEntries(Object.entries(record).map(([key, path]) =>
-      key === 'nodesPath' ? ['nodesPaths', path ? [path] : []] : [key, path]));
-  }
-  if (Array.isArray(record.nodesPaths)) return { ...record, nodesPaths: [...new Set(record.nodesPaths)] };
-  return value;
-}
-
-export const profileSchema = z.preprocess(normalizeNodePaths, profileFields);
+export const profileSchema = profileFields;
 
 // Persisted definition. Profile remains the form/API projection only.
-export const profileDefinitionSchema = z.preprocess(normalizeNodePaths, omit(profileFields, {
+export const profileDefinitionSchema = omit(profileFields, {
   note: true, order: true, created_at: true, updated_at: true,
-}));
+});
 export type ProfileDefinition = z.infer<typeof profileDefinitionSchema>;
 
 export const stateDataSchema = z.object({

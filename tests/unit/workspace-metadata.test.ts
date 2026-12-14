@@ -12,7 +12,6 @@ describe('unified metadata boundary', () => {
     expect(result.assets.templates.base).not.toHaveProperty('updatedAt');
     expect(result.assets.templates.base.content).not.toHaveProperty('note');
     expect(result.metadata.entities['sing-sub/configs/home.json'].createdAt).toBe(new Date(1234567890123).toISOString());
-    expect(result.metadata.entities['sing-sub/templates/base.json'].editor?.annotations).toEqual([{ direction: 'outbound', tag: 'proxy', note: 'private-child' }]);
     expect(JSON.stringify(result.assets)).toContain('business');
     expect(JSON.stringify(result.assets)).not.toContain('private');
     expect(persistCurrentWorkspace(projectWorkspace(result))).toEqual(result);

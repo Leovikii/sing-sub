@@ -75,7 +75,7 @@ Sing Sub 的 Access 应用会话默认 `24h`。安装器为新组织设置 `168h
 
 ## 恢复与回滚
 
-- 同格式恢复用 `restore()` 把旧内容发布为新 revision，使用当前 head 做 CAS。校验 current、previous、Profile、资源和同步基线。R2 丢失时从私有 GitHub 仓库选择明确的拉取方向恢复，先审核差异。
+- 同格式恢复先在隔离副本验证配套的 head 和 revision 备份。校验 current、previous、Profile、资源和同步基线。R2 丢失时从私有 GitHub 仓库选择明确的拉取方向恢复，先审核差异。
 - 代码回滚基线为 `3.0.0`。跨 workspace v4/v5 回滚要配套处理 Worker 版本、Access 策略、旧 R2 head 和对应同步基线。保留升级后的新改动，再按[工作区升级与回退](./workspace-upgrade.md)操作。
 - Access 配置损坏时核对目标 Worker ID、团队域名和应用 AUD。订阅签名 Secret 丢失或轮换后，需要重新复制订阅链接。
 - 订阅签名 Secret 更换后，旧 GitHub PAT 密文可能无法解密。可在仓库连接设置中重新提交 PAT。如需清除旧凭据，可通过已认证的 `DELETE /api/github-sync/connection` 断开。两种操作均保留其余私有设置并按 R2 ETag 条件写入。

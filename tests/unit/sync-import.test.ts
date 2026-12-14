@@ -15,14 +15,14 @@ describe('sync tree import', () => {
   it('normalizes formatting and validates profile references', async () => {
     const imported = await importTree([
       await file('sing-sub/configs/default.json', JSON.stringify({
-        name: 'default', templateUrl: 'sing-sub/templates/default.json', nodesPath: '',
+        name: 'default', templateUrl: 'sing-sub/templates/default.json', nodesPaths: [],
         rules: [], inboundRules: [],
       })),
       await file('sing-sub/templates/default.json', '{"route":{},"log":{"level":"info"}}'),
     ]);
     const formattedDifferently = await importTree([
       await file('sing-sub/templates/default.json', '{\n  "log": { "level": "info" },\n  "route": {}\n}\n'),
-      await file('sing-sub/configs/default.json', '{"inboundRules":[],"rules":[],"nodesPath":"","templateUrl":"sing-sub/templates/default.json","name":"default"}'),
+      await file('sing-sub/configs/default.json', '{"inboundRules":[],"rules":[],"nodesPaths":[],"templateUrl":"sing-sub/templates/default.json","name":"default"}'),
     ]);
 
     expect(imported.contentHash).toBe(formattedDifferently.contentHash);
@@ -44,7 +44,7 @@ describe('sync tree import', () => {
   it('rejects name mismatches, duplicate case variants, and missing references', async () => {
     await expect(importTree([
       await file('sing-sub/configs/default.json', JSON.stringify({
-        name: 'other', templateUrl: '', nodesPath: '', rules: [], inboundRules: [],
+        name: 'other', templateUrl: '', nodesPaths: [], rules: [], inboundRules: [],
       })),
     ])).rejects.toMatchObject<Partial<SyncTreeValidationError>>({ code: 'NAME_MISMATCH' });
 
@@ -58,7 +58,7 @@ describe('sync tree import', () => {
 
     await expect(importTree([
       await file('sing-sub/configs/default.json', JSON.stringify({
-        name: 'default', templateUrl: 'sing-sub/templates/missing.json', nodesPath: '',
+        name: 'default', templateUrl: 'sing-sub/templates/missing.json', nodesPaths: [],
         rules: [], inboundRules: [],
       })),
     ])).rejects.toMatchObject<Partial<SyncTreeValidationError>>({ code: 'MISSING_REFERENCE' });

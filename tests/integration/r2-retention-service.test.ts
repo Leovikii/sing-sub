@@ -151,8 +151,6 @@ it('lists beyond the first page and deletes old candidates in batches of at most
   await bucket.put(r2ObjectKeys.revision('workspace-1', 'latest'), '{}', {
     customMetadata: { revisionId: 'latest', createdAt: '2026-07-05T00:00:00.000Z', contentHash: hash },
   });
-  const store = new R2WorkspaceStore(bucket);
-  await expect(store.listRevisions('workspace-1', 1)).resolves.toMatchObject([{ revisionId: 'latest' }]);
   const remove = vi.spyOn(bucket, 'delete');
   await expect(retention.pruneWorkspace('workspace-1', { revisionLimit: 1 })).resolves.toMatchObject({
     deletedRevisions: 1003,

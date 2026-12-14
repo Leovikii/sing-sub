@@ -102,23 +102,28 @@ describe('R2WorkspaceStore', () => {
     ]);
   });
 
-  it('verifies an old nodesPath snapshot against its original hash before projection', async () => {
+  it('verifies a v5 snapshot with retired fields against its original hash before projection', async () => {
     const bucket = new InMemoryR2Bucket();
     const store = new R2WorkspaceStore(bucket);
     const source = snapshot('old-format', null);
-    source.profiles = [{ name: 'home', templateUrl: '', nodesPaths: [], rules: [], inboundRules: [], order: 0 }];
+    const path = 'sing-sub/templates/base.json';
+    source.assets.templates.base = { path, content: { display: 'business' } };
     await store.create({ workspaceId: source.workspaceId, snapshot: source });
     const key = r2ObjectKeys.revision(source.workspaceId, source.revisionId);
     const headKey = r2ObjectKeys.head(source.workspaceId);
     const raw = JSON.parse(await (await bucket.get(key))!.text());
     const head = JSON.parse(await (await bucket.get(headKey))!.text());
-    delete raw.profiles[0].nodesPaths;
-    raw.profiles[0].nodesPath = 'sing-sub/nodes/a.json';
+    raw.migration = { source: 'github-import' };
+    raw.metadata.entities[path] = { display: { outboundOrder: ['x'] }, editor: { annotations: [] }, note: 'keep' };
     await bucket.put(key, JSON.stringify(raw));
     await expect(store.read(source.workspaceId)).rejects.toBeInstanceOf(WorkspaceStorageCorruptError);
     head.contentHash = await sha256Hex(canonicalJson(raw));
     await bucket.put(headKey, JSON.stringify(head));
-    expect((await store.read(source.workspaceId)).snapshot.profiles[0].nodesPaths).toEqual([raw.profiles[0].nodesPath]);
+    const { snapshot: current } = await store.read(source.workspaceId);
+    expect(current).not.toHaveProperty('migration');
+    expect(current.metadata.entities[path]).toEqual({ note: 'keep' });
+    expect(current.assets.templates.base.content).toEqual({ display: 'business' });
+    expect(await store.readRevision(source.workspaceId, source.revisionId)).toEqual(current);
     expect(await (await bucket.get(key))!.text()).toBe(JSON.stringify(raw));
   });
 
@@ -201,63 +206,7 @@ describe('R2WorkspaceStore', () => {
     await expect(store.read('workspace-1')).rejects.toBeInstanceOf(WorkspaceStorageCorruptError);
   });
 
-  it('lists revision metadata and restores old content as a new revision', async () => {
-    const bucket = new InMemoryR2Bucket();
-    const store = new R2WorkspaceStore(bucket);
-    const initial = snapshot('revision-1', null);
-    initial.settings.repo = 'original';
-    await store.create({ workspaceId: 'workspace-1', snapshot: initial });
-    const changed = snapshot('revision-2', 'revision-1');
-    changed.settings.repo = 'changed';
-    changed.createdAt = '2026-07-14T13:00:00.000Z';
-    await store.publish({ workspaceId: 'workspace-1', expectedRevision: 'revision-1', snapshot: changed });
 
-    await expect(store.listRevisions('workspace-1')).resolves.toMatchObject([
-      { revisionId: 'revision-2', createdAt: '2026-07-14T13:00:00.000Z' },
-      { revisionId: 'revision-1', createdAt: now },
-    ]);
-    await store.restore({
-      workspaceId: 'workspace-1',
-      targetRevision: 'revision-1',
-      newRevision: 'revision-3',
-      expectedRevision: 'revision-2',
-      createdAt: '2026-07-14T14:00:00.000Z',
-    });
-    await expect(store.read('workspace-1')).resolves.toMatchObject({
-      revision: 'revision-3',
-      snapshot: {
-        previousRevisionId: 'revision-2',
-        settings: { repo: 'original' },
-      },
-    });
-    await expect(store.readRevision('workspace-1', 'revision-1')).resolves.toMatchObject({
-      settings: { repo: 'original' },
-    });
-    await expect(store.readRevision('workspace-1', 'revision-2')).resolves.toMatchObject({
-      settings: { repo: 'changed' },
-    });
-    await expect(store.restore({
-      workspaceId: 'workspace-1',
-      targetRevision: 'revision-2',
-      newRevision: 'revision-4',
-      expectedRevision: 'revision-2',
-      createdAt: '2026-07-14T15:00:00.000Z',
-    })).rejects.toBeInstanceOf(WorkspaceConflictError);
-    expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'revision-4'))).toBe(false);
-  });
-
-  it('recovers a missing head only from an explicitly selected revision', async () => {
-    const bucket = new InMemoryR2Bucket();
-    const store = new R2WorkspaceStore(bucket);
-    await store.create({ workspaceId: 'workspace-1', snapshot: snapshot('revision-1', null) });
-    bucket.forceDelete(r2ObjectKeys.head('workspace-1'));
-
-    await expect(store.recoverHead('workspace-1', 'revision-1'))
-      .resolves.toEqual({ revision: 'revision-1', previousRevision: null });
-    await expect(store.read('workspace-1')).resolves.toMatchObject({ revision: 'revision-1' });
-    await expect(store.recoverHead('workspace-1', 'revision-1'))
-      .rejects.toBeInstanceOf(WorkspaceAlreadyExistsError);
-  });
 });
 
 it('rejects legacy current snapshots without writing or migrating data', async () => {

@@ -1,12 +1,13 @@
 # 工作区升级与回退
 
-3.2.0-alpha.4 只读取 workspace v5 与 editable-sync v4。alpha.3 的单节点集配置仍可读取，保存后使用 `nodesPaths`。
+`3.2.0-beta.1` 只读取 workspace v5 与 editable-sync v4。
 
 ## 旧版升级
 
 1. 暂停写入，备份 R2 head、对应 revision、同步基线、私有凭据和 GitHub 树。妥善保管原部署密钥。
 2. 3.1 用户切回 `3.2.0-alpha.1`，按该版本的升级指南在隔离副本完成离线迁移。更早的安装先按对应版本指南升级至 3.1.6。替换模板中指向旧规则集的引用。
 3. 在兼容版本核对 current、previous 和同步基线指向的快照均为 v5。已连接 GitHub 时，核对差异并明确同步方向，确认 manifest 为 v4 且 metadata 完整后再升级。不要手改版本号或摘要。
+4. 在 `3.2.0-alpha.4` 保存单路径配置，确认配置使用 `nodesPaths`，节点文件使用含 `inbounds`、`outbounds` 数组的对象。核对私有凭据中 PAT 已加密且无 `srsCompiler`，必要时在该版本重新连接 GitHub。已连接的仓库完成同步后再升级。
 
 ## 回退
 

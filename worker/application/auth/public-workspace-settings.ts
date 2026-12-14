@@ -9,15 +9,10 @@ export async function toPublicWorkspaceSettings(
 ): Promise<PublicUserSettings> {
   const { settings } = workspace.snapshot;
   return {
-    owner: settings.owner,
-    repo: settings.repo,
     subToken: await tokenService.issueSubscription({
       workspaceId: PRIMARY_WORKSPACE_ID,
       tokenVersion: settings.tokenVersion,
       purpose: 'subscription',
     }),
-    userLogin: settings.userLogin,
-    userAvatar: settings.userAvatar,
-    defaultBranch: settings.defaultBranch,
   };
 }

@@ -23,7 +23,7 @@ export const profileFields = z.strictObject({
   templateUrl: z.string().check(z.refine(value => !/^https?:\/\//i.test(value), {
     message: 'External templates are not supported',
   })),
-  nodesPaths: z.array(z.string().check(z.minLength(1))),
+  nodesPaths: z.pipe(z.array(z.string().check(z.minLength(1))), z.transform(paths => [...new Set(paths)])),
   rules: z.array(outboundRuleSchema),
   inboundRules: z.array(inboundRuleSchema),
   created_at: z.optional(z.number()),

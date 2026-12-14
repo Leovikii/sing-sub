@@ -22,10 +22,9 @@ export function observed(config: RemoteSubscription, states: Record<string, Remo
 
 export function collection(asset?: JsonAsset) {
   const content = asset?.content;
-  if (!content || typeof content !== 'object') return { inbounds: [], outbounds: [] };
-  if (Array.isArray(content)) return { inbounds: [], outbounds: content };
-  return { ...(!content.type && !content.tag ? content : {}), inbounds: Array.isArray(content.inbounds) ? content.inbounds : [],
-    outbounds: Array.isArray(content.outbounds) ? content.outbounds : content.type && content.tag ? [content] : [] };
+  if (!content || typeof content !== 'object' || Array.isArray(content) || 'type' in content || 'tag' in content) return { inbounds: [], outbounds: [] };
+  return { ...content, inbounds: Array.isArray(content.inbounds) ? content.inbounds : [],
+    outbounds: Array.isArray(content.outbounds) ? content.outbounds : [] };
 }
 
 export async function convertSource(download: Downloader, source: RemoteSource | { rawText: string }, prefix?: string) {

@@ -4,7 +4,7 @@ import { refreshRemote } from './application/commands/subscription/refresh';
 import { scheduledDownloader } from './infrastructure/subscription/fetch';
 import { handlePutMetadata } from './routes/metadata';
 import type { Env } from './types';
-import { handleBootstrap, handleGetSettings, handlePutSettings } from './routes/auth';
+import { handleBootstrap, handlePutSettings } from './routes/auth';
 import { handleGetState, handlePutState, handlePreview } from './routes/profiles';
 import { handleGetAssets, handleGetFile, handleGetTemplate, handlePutFile, handleDeleteFile } from './routes/assets';
 import { handleSubscription } from './routes/sub';
@@ -63,8 +63,6 @@ export default {
         response = await handleBootstrap(request, env);
       } else if (['/api/nodes/remote', '/api/nodes/remote/preview', '/api/nodes/remote/refresh'].includes(path)) {
         response = await handleRemoteNodes(request, env);
-      } else if (path === '/api/settings' && method === 'GET') {
-        response = await handleGetSettings(request, env);
       } else if (path === '/api/settings' && method === 'PUT') {
         response = await handlePutSettings(request, env);
       } else if (path === '/api/github-sync' && method === 'GET') {
@@ -83,11 +81,8 @@ export default {
         response = await handleGetState(request, env);
       } else if (path === '/api/state' && method === 'PUT') {
         response = await handlePutState(request, env);
-      } else if (path.startsWith('/api/preview/') && method === 'GET') {
-        const name = path.slice(13).replace(/\.json$/, '');
-        response = await handlePreview(request, env, name);
       } else if (path === '/api/preview' && method === 'POST') {
-        response = await handlePreview(request, env, '');
+        response = await handlePreview(request, env);
       } else if (path === '/api/assets' && method === 'GET') {
         response = await handleGetAssets(request, env);
       } else if (path === '/api/file' && method === 'GET') {

@@ -1,14 +1,6 @@
-export interface UserSettings {
-  owner?: string;
-  repo?: string;
-  pat?: string;
+export interface PublicUserSettings {
   subToken: string;
-  userLogin: string;
-  userAvatar: string;
-  defaultBranch?: string;
 }
-
-export type PublicUserSettings = Omit<UserSettings, 'pat'>;
 
 export interface BootstrapResult {
   settings: PublicUserSettings;
@@ -16,6 +8,6 @@ export interface BootstrapResult {
   revision: string;
 }
 
-export type WorkspaceSettingsResult = PublicUserSettings & { revision: string; warning?: string };
+export type WorkspaceSettingsResult = PublicUserSettings & { revision: string };
 
 export type { UpdateSettingsRequest } from '../schemas/auth.schema';

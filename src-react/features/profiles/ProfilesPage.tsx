@@ -1,5 +1,5 @@
 import {
-  ActionIcon, Badge, Box, Button, Center, Code, Container, CopyButton, EmptyState, Group,
+  Badge, Box, Button, Center, Code, Container, CopyButton, EmptyState, Group,
   Loader, Menu, Modal, MultiSelect, ScrollArea, SegmentedControl, Select, SimpleGrid, Stack,
   Text, TextInput, Title, Tooltip,
 } from '@mantine/core';
@@ -10,12 +10,12 @@ import { notifications } from '@mantine/notifications';
 import {
   Check, Copy, FileCog, Link2, Plus, Save, Trash2,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { zod4Resolver } from 'mantine-form-zod-resolver';
 import { applyFilters, filterKeywords, mergeFilterNodes, readFilterNodes, type FilterNode } from '../../../shared/profile-filters';
 import { profileFields } from '../../../shared/schemas/editor.schema';
-import type { EntityMetadata, FilterAction, Profile, StateData } from '../../../shared';
+import type { FilterAction, Profile, StateData } from '../../../shared';
 import { ApiClientError, isSessionInterruption } from '../../../src/api/client';
 import { useSessionDraft } from '../../app/session';
 import { api } from '../../../src/api/endpoints';
@@ -25,10 +25,8 @@ import { useSessionStore } from '../../stores/session';
 import { useWorkspaceStore } from '../../stores/workspace';
 import classes from './ProfilesPage.module.css';
 import { EntityCard, EntityCardActions, EntityList } from '../../components/EntityList';
-import { reconcileOrder } from '../../components/entity-order';
 import { applyProfileChange, type ProfileChange } from './profile-changes';
 import { assetName as basename } from '../../components/entity-name';
-import { confirmRevisionReload } from '../../components/revision-conflict';
 
 type ProtocolTier =
   | 'preferred'
@@ -141,9 +139,9 @@ function FilterRow({
   const value = filter ?? { action: 'include', keyword: '' };
 
   return (
-    <EntityCard id={label} name={label} actions={filter && <Tooltip label={t('common.delete')}>
-      <ActionIcon size={44} variant="subtle" color="red" aria-label={t('common.delete')} onClick={onClear}><Trash2 size={17} /></ActionIcon>
-    </Tooltip>}>
+    <EntityCard id={label} name={label} actions={filter && (
+      <Button variant="subtle" color="gray" h={44} onClick={onClear}>{t('common.clear')}</Button>
+    )}>
       <Stack gap="sm">
         <Group align="flex-start" grow>
           <Select
@@ -178,31 +176,6 @@ function FilterRow({
   );
 }
 
-function OutboundFilterList({ groups, path, metadata, onDirtyChange, children }: {
-  groups: string[]; path: string; metadata?: EntityMetadata; onDirtyChange: (dirty: boolean) => void; children: (tag: string) => ReactNode;
-}) {
-  const { t } = useTranslation();
-  const [order, setOrder] = useState(metadata?.display?.outboundOrder ?? []);
-  const save = async (outboundOrder: string[]) => {
-    const workspace = useWorkspaceStore.getState();
-    if (!workspace.revision) return false;
-    try {
-      const result = await api.saveMetadata({ operation: 'display', path, outboundOrder, expectedRevision: workspace.revision });
-      workspace.accept(workspace.revision, result.revision);
-      setOrder(outboundOrder);
-      return true;
-    } catch (error) {
-      if (isSessionInterruption(error)) return false;
-      if (error instanceof ApiClientError && error.status === 409) confirmRevisionReload(t, () => window.location.reload());
-      else notifications.show({ color: 'red', message: t('sorting.saveFailed') });
-      return false;
-    }
-  };
-  const items = reconcileOrder(groups, order);
-  return <EntityList title={t('profiles.outbounds')} layout="stack" guard={false}
-    items={items} onSave={save} onDirtyChange={onDirtyChange}>{children}</EntityList>;
-}
-
 function ProfileEditorModal({
   editor, existingNames, saving, onClose, onSave,
 }: {
@@ -216,9 +189,8 @@ function ProfileEditorModal({
   const mobile = useMediaQuery('(max-width: 48em)');
   const assets = useAssetsStore((state) => state.items);
   const [mode, setMode] = useState<'edit' | 'preview'>(editor.initialMode);
-  const [filterOrderDirty, setFilterOrderDirty] = useState(false);
   const sessionReady = useSessionStore(state => state.initializationStatus === 'ready');
-  const [loadedTemplate, setLoadedTemplate] = useState<{ path: string; data: Record<string, unknown> | null; metadata?: EntityMetadata } | null>(null);
+  const [loadedTemplate, setLoadedTemplate] = useState<{ path: string; data: Record<string, unknown> | null } | null>(null);
   const [loadedNodes, setLoadedNodes] = useState<{ paths: string[]; data: unknown[] } | null>(null);
   const [preview, setPreview] = useState('');
   const [previewLoading, setPreviewLoading] = useState(editor.initialMode === 'preview');
@@ -231,7 +203,7 @@ function ProfileEditorModal({
       return errors;
     },
   });
-  useSessionDraft(form.isDirty() || filterOrderDirty);
+  useSessionDraft(form.isDirty());
 
   const template = loadedTemplate?.path === form.values.templateUrl ? loadedTemplate.data : null;
   const templateReady = !form.values.templateUrl || template !== null;
@@ -253,7 +225,7 @@ function ProfileEditorModal({
       void api.getTemplate(templatePath).then((result) => {
         if (!active) return;
         if (!result.content || typeof result.content !== 'object' || Array.isArray(result.content)) throw new Error('Invalid template');
-        setLoadedTemplate({ path: templatePath, data: result.content as Record<string, unknown>, metadata: result.metadata });
+        setLoadedTemplate({ path: templatePath, data: result.content as Record<string, unknown> });
       }).catch(error => {
         if (active && !isSessionInterruption(error)) {
           setLoadedTemplate({ path: templatePath, data: null });
@@ -291,7 +263,6 @@ function ProfileEditorModal({
   }, [mode, previewProfile, sessionReady, i18n]);
 
   const changeMode = (value: string) => {
-    if (filterOrderDirty) { notifications.show({ color: 'yellow', message: t('sorting.finishFirst') }); return; }
     const nextMode = value as 'edit' | 'preview';
     if (nextMode === 'preview') {
       setPreviewLoading(true);
@@ -303,7 +274,7 @@ function ProfileEditorModal({
 
   const requestClose = () => {
     if (saving) return;
-    if (!form.isDirty() && !filterOrderDirty) return onClose();
+    if (!form.isDirty()) return onClose();
     modals.openConfirmModal({
       title: t('common.unsavedTitle'),
       children: <Text size="sm">{t('common.unsavedMessage')}</Text>,
@@ -329,7 +300,7 @@ function ProfileEditorModal({
   };
 
   const handleValidSubmit = async (values: Profile) => {
-    if (filterOrderDirty || !templateReady) return;
+    if (!templateReady) return;
     if (existingNames.some(name => name.toLowerCase() === values.name.toLowerCase() && name !== editor.oldName)) {
       form.setFieldError('name', t('profiles.duplicateName'));
       return;
@@ -383,7 +354,7 @@ function ProfileEditorModal({
                   <Stack gap="xl" pe="xs">
                     <SimpleGrid cols={{ base: 1, sm: 2 }}>
                       <Select
-                        disabled={filterOrderDirty} label={t('profiles.template')} placeholder={t('profiles.chooseTemplate')} searchable clearable
+                        label={t('profiles.template')} placeholder={t('profiles.chooseTemplate')} searchable clearable
                         data={assets.templates.map((item) => ({ value: item.path, label: basename(item.path) }))}
                         value={form.values.templateUrl || null}
                         error={form.errors.templateUrl ?? (loadedTemplate?.path === form.values.templateUrl && !template ? t('profiles.templateFailed') : undefined)}
@@ -416,20 +387,17 @@ function ProfileEditorModal({
                       />
                     </Stack>
 
-                    {!form.values.templateUrl || selectorGroups.length === 0 ? <Stack gap="sm">
+                    <Stack gap="sm">
                       <Title order={3}>{t('profiles.outbounds')}</Title>
                       {templateLoading ? <Loader size="sm" aria-label={t('common.loading')} /> :
-                        (!form.values.templateUrl || template) && <Text c="dimmed">{t(!form.values.templateUrl ? 'profiles.chooseTemplateFirst' : 'profiles.noSelector')}</Text>}
-                    </Stack> : <OutboundFilterList key={form.values.templateUrl}
-                      path={form.values.templateUrl} metadata={loadedTemplate?.metadata}
-                      groups={selectorGroups} onDirtyChange={setFilterOrderDirty}>
-                      {tag => {
+                        !selectorGroups.length && (!form.values.templateUrl || template) && <Text c="dimmed">{t(!form.values.templateUrl ? 'profiles.chooseTemplateFirst' : 'profiles.noSelector')}</Text>}
+                      {selectorGroups.map(tag => {
                         const filters = form.values.rules.find(rule => rule.group === tag)?.filters ?? [];
-                        return <FilterRow label={tag} filter={filters[0]}
+                        return <FilterRow key={tag} label={tag} filter={filters[0]}
                           matched={applyFilters(outboundNodes, filters)}
                           onChange={value => setOutboundFilter(tag, value)} onClear={() => setOutboundFilter(tag)} />;
-                      }}
-                    </OutboundFilterList>}
+                      })}
+                    </Stack>
                   </Stack>
                 </ScrollArea>
               )}
@@ -439,7 +407,7 @@ function ProfileEditorModal({
                   {t(mode === 'preview' ? 'common.done' : 'common.cancel')}
                 </Button>
                 {mode === 'edit' && (
-                  <Button type="submit" leftSection={<Save size={17} />} loading={saving} disabled={filterOrderDirty || !templateReady}>{t('common.save')}</Button>
+                  <Button type="submit" leftSection={<Save size={17} />} loading={saving} disabled={!templateReady}>{t('common.save')}</Button>
                 )}
               </Group>
             </Stack>

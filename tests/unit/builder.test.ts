@@ -12,10 +12,10 @@ const profile: Profile = {
 };
 
 describe('profile builder', () => {
-  it('merges in path order and keeps legacy nodes outbound only', async () => {
+  it('merges in path order and keeps directions separate', async () => {
     const result = JSON.parse(await buildProfile({ ...profile, nodesPaths: ['b', 'a'] }, {
       loadTemplate: async () => ({ inbounds: [], outbounds: [{ tag: 'proxy', outbounds: [] }] }),
-      loadRepoJson: async path => path === 'b' ? [{ tag: 'HK', server: 'first' }] :
+      loadRepoJson: async path => path === 'b' ? { outbounds: [{ tag: 'HK', server: 'first' }] } :
         { outbounds: [{ tag: 'HK', server: 'second' }, { tag: 'HK2' }] },
     }));
     expect(result.inbounds).toEqual([]);
