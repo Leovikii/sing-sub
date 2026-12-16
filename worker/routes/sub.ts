@@ -3,6 +3,7 @@ import type { CachedPayload, RevisionedCacheIdentity } from '../application/port
 import { createPrimaryWorkspaceServices } from '../composition/primary-workspace-services';
 import { CacheApiResponseCache } from '../infrastructure/cache/cache-api-response-cache';
 import { buildProfileFromWorkspace } from '../lib/workspace-builder';
+import { ProfileBuildValidationError } from '../lib/builder';
 import { errorResponse } from '../lib/security';
 import type { Env } from '../types';
 import { WorkspaceNotFoundError } from '../infrastructure/r2/r2-workspace-errors';
@@ -74,7 +75,7 @@ export async function handleSubscription(
   if (!profile) return errorResponse('Profile not found', 404, 'NOT_FOUND');
 
   const identity: RevisionedCacheIdentity = {
-    version: 4,
+    version: 5,
     workspaceId: workspace.workspaceId,
     revision: workspace.revision,
     entityId: name,
@@ -82,7 +83,13 @@ export async function handleSubscription(
   const cached = await cacheGet(identity);
   if (cached) return subscriptionResponse(cached.body);
 
-  const config = await buildProfileFromWorkspace(profile, workspace.snapshot);
+  let config: string;
+  try {
+    config = await buildProfileFromWorkspace(profile, workspace.snapshot);
+  } catch (error) {
+    if (error instanceof ProfileBuildValidationError) return errorResponse(error.message, 400, 'VALIDATION_FAILED');
+    throw error;
+  }
   const cacheWrite = cachePut(identity, {
     body: new Uint8Array(new TextEncoder().encode(config)),
     contentType: 'application/json; charset=utf-8',

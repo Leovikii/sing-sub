@@ -1,5 +1,6 @@
 import { createTagAllocator } from '../../../shared/node-tags';
 import { parse } from 'yaml';
+import { rebuildOutbound } from './outbound';
 
 type Fields = Record<string, unknown>;
 const aliases = new Map([['ss', 'shadowsocks'], ['hy2', 'hysteria2'], ['socks5', 'socks'], ['https', 'http']]);
@@ -94,6 +95,7 @@ function rateMbps(value: unknown) {
 }
 
 function fromProxy(source: Fields): Fields {
+  if (source['dialer-proxy'] || source.detour) throw new Error();
   const scheme = text(source.type);
   const type = aliases.get(scheme) ?? scheme;
   const node: Fields = { type, tag: source.name, server: source.server, server_port: Number(source.port) };
@@ -137,64 +139,6 @@ function fromProxy(source: Fields): Fields {
   return node;
 }
 
-// sing-box 1.14 outbound option boundaries. Never recursively strip business maps
-// such as HTTP headers, or copy arbitrary provider fields into the workspace.
-const dial = 'type tag server server_port detour bind_interface inet4_bind_address inet6_bind_address bind_address_no_port routing_mark reuse_addr connect_timeout tcp_fast_open tcp_multi_path disable_tcp_keep_alive tcp_keep_alive tcp_keep_alive_interval udp_fragment domain_resolver network_strategy network_type fallback_network_type fallback_delay';
-const quic = 'idle_timeout keep_alive_period initial_packet_size disable_path_mtu_discovery';
-const fields = new Map(Object.entries({
-  vless: 'uuid flow network multiplex transport packet_encoding tls',
-  vmess: 'uuid security alter_id global_padding authenticated_length network packet_encoding multiplex transport tls',
-  trojan: 'password network multiplex transport tls',
-  shadowsocks: 'method password plugin plugin_opts network udp_over_tcp multiplex',
-  hysteria2: 'server_ports hop_interval hop_interval_max up_mbps down_mbps obfs password network bbr_profile brutal_debug disable_chrome_parrot realm tls ' + quic,
-  tuic: 'uuid password congestion_control udp_relay_mode udp_over_stream zero_rtt_handshake heartbeat network tls ' + quic,
-  anytls: 'password idle_session_check_interval idle_session_timeout min_idle_session client_metadata tls',
-  socks: 'version username password network udp_over_tcp',
-  http: 'username password path headers tls',
-}).map(([type, keys]) => [type, new Set((dial + ' ' + keys).split(' '))]));
-const methods = new Set([
-  'none', 'aes-128-gcm', 'aes-192-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305', 'xchacha20-ietf-poly1305',
-  '2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm', '2022-blake3-chacha20-poly1305',
-  'aes-128-ctr', 'aes-192-ctr', 'aes-256-ctr', 'aes-128-cfb', 'aes-192-cfb', 'aes-256-cfb', 'rc4-md5', 'chacha20-ietf', 'xchacha20',
-]);
-
-function clean(node: Fields) {
-  const keys = fields.get(text(node.type));
-  if (!keys) return false;
-  for (const key of Object.keys(node)) if (!keys.has(key)) delete node[key];
-  if (node.tls !== undefined) {
-    const tls = object(node.tls);
-    if (typeof tls.enabled !== 'boolean') return false;
-    const reality = object(tls.reality);
-    if (reality.enabled && (!/^[0-9A-Za-z_-]{43}$/.test(text(reality.public_key)) ||
-      !/^(?:[0-9a-f]{2}){0,8}$/i.test(text(reality.short_id)))) return false;
-    // Do not allow a subscription to request credentials from local files.
-    if (tls.client_key_path || tls.client_certificate_path || tls.certificate_path || Object.hasOwn(object(tls.ech), 'config_path')) return false;
-  }
-  if (node.transport !== undefined && !['ws', 'grpc', 'http', 'httpupgrade', 'quic'].includes(text(object(node.transport).type))) return false;
-  if (node.username !== undefined && typeof node.username !== 'string') return false;
-  if (node.password !== undefined && typeof node.password !== 'string') return false;
-  return !/[\s/?#@\\]/.test(text(node.server));
-}
-
-function validate(node: Fields) {
-  const type = text(node.type);
-  const port = node.server_port;
-  if (!clean(node) || !text(node.server).trim() || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return false;
-  if (['vless', 'vmess', 'tuic'].includes(type) && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(text(node.uuid))) return false;
-  if (type === 'tuic' && !node.password) delete node.password;
-  if (['trojan', 'shadowsocks', 'hysteria2', 'anytls'].includes(type) && !text(node.password)) return false;
-  if (type === 'shadowsocks' && (!methods.has(text(node.method)) ||
-    (node.plugin && !['obfs-local', 'v2ray-plugin'].includes(text(node.plugin))))) return false;
-  if (type === 'vmess' && node.security && !['auto', 'none', 'zero', 'aes-128-cfb', 'aes-128-gcm', 'chacha20-poly1305'].includes(text(node.security))) return false;
-  if (type === 'tuic' && node.congestion_control && !['cubic', 'new_reno', 'bbr'].includes(text(node.congestion_control))) return false;
-  if (type === 'vless' && node.flow && node.flow !== 'xtls-rprx-vision') return false;
-  if (mandatoryTLS.has(type) && object(node.tls).enabled !== true) return false;
-  if (type === 'hysteria2' && node.obfs && (object(node.obfs).type !== 'salamander' || !text(object(node.obfs).password))) return false;
-  return ['up_mbps', 'down_mbps', 'alter_id'].every(key => node[key] === undefined ||
-    (Number.isSafeInteger(node[key]) && Number(node[key]) >= 0));
-}
-
 function entries(raw: string): { items: unknown[]; native: boolean } {
   if (/^[{[]/.test(raw)) {
     const parsed: unknown = JSON.parse(raw); // Do not import remote inbounds.
@@ -224,8 +168,9 @@ export function convertSubscription(raw: string, prefix = '', inbounds: unknown[
   const allocateTag = createTagAllocator();
   for (const item of input.items) {
     try {
-      const node = input.native ? { ...object(item) } : fromProxy(typeof item === 'string' ? parseLink(item) : object(item));
-      if (!validate(node)) continue;
+      const source = input.native ? object(item) : fromProxy(typeof item === 'string' ? parseLink(item) : object(item));
+      const node = rebuildOutbound(source);
+      if (!node) continue;
       const name = prefix + (text(node.tag).trim() || text(node.server));
       outbounds.push({ ...node, tag: allocateTag(name) });
     } catch { /* Malformed entries never invalidate their siblings. */ }
