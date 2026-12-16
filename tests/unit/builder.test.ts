@@ -12,6 +12,21 @@ const profile: Profile = {
 };
 
 describe('profile builder', () => {
+  it('checks only selected DNS references and requires a resolver for multi-DNS hostnames', async () => {
+    const build = (server: string, resolver?: unknown, fallback?: unknown, tags = ['a', 'b']) => buildProfile(profile, {
+      loadTemplate: async () => ({ dns: { servers: tags.map(tag => ({ type: 'local', tag })) },
+        route: { default_domain_resolver: fallback }, outbounds: [{ tag: 'proxy', outbounds: [] }] }),
+      loadRepoJson: async () => ({ outbounds: [
+        { tag: 'HK', server, domain_resolver: resolver }, { tag: 'US', server, domain_resolver: 'absent' },
+      ] }),
+    });
+    await expect(build('a.example')).rejects.toThrow('Multiple DNS');
+    await expect(build('a.example', 'local', 'a')).rejects.toThrow('Unknown DNS');
+    await expect(build('a.example', undefined, { server: 'local' })).rejects.toThrow('Unknown DNS');
+    await expect(build('a.example', { server: 'b' })).resolves.toContain('HK');
+    await expect(build('a.example', undefined, undefined, ['a'])).resolves.toContain('HK');
+    for (const ip of ['192.0.2.1', '2001:db8::1']) await expect(build(ip)).resolves.toContain('HK');
+  });
   it('merges in path order and keeps directions separate', async () => {
     const result = JSON.parse(await buildProfile({ ...profile, nodesPaths: ['b', 'a'] }, {
       loadTemplate: async () => ({ inbounds: [], outbounds: [{ tag: 'proxy', outbounds: [] }] }),

@@ -1,4 +1,5 @@
 import { applyFilters, mergeFilterNodes, type FilterNode, type ProfileDefinition } from '../../shared';
+import { z } from 'zod';
 
 type JsonObject = Record<string, unknown>;
 
@@ -11,6 +12,27 @@ function isJsonObject(value: unknown): value is JsonObject {
 export interface BuildResourceLoader {
   loadTemplate(templateUrl: string): Promise<unknown>;
   loadRepoJson(path: string): Promise<unknown>;
+}
+
+const ip = z.union([z.ipv4(), z.ipv6()]);
+
+function validateResolvers(template: JsonObject, nodes: Set<FilterNode>) {
+  const dns = template.dns;
+  const servers = isJsonObject(dns) && Array.isArray(dns.servers) ? dns.servers : [];
+  const tags = new Set(servers.filter(isJsonObject).map(server => server.tag));
+  const fallback = isJsonObject(template.route) ? template.route.default_domain_resolver : undefined;
+  for (const node of nodes) {
+    if (node.detour) continue;
+    const resolver = node.domain_resolver ?? fallback;
+    if (resolver !== undefined) {
+      const tag = isJsonObject(resolver) ? resolver.server : resolver;
+      if (typeof tag !== 'string' || !tag || !tags.has(tag)) {
+        throw new ProfileBuildValidationError('Unknown DNS server in domain resolver');
+      }
+    } else if (servers.length > 1 && typeof node.server === 'string' && !ip.safeParse(node.server).success) {
+      throw new ProfileBuildValidationError('Multiple DNS servers require a domain resolver for hostname outbounds');
+    }
+  }
 }
 
 export async function buildProfile(
@@ -78,6 +100,7 @@ export async function buildProfile(
       });
 
       if (matchedOutbounds.size > 0) {
+        validateResolvers(template, matchedOutbounds);
         templateOutbounds.push(...Array.from(matchedOutbounds));
       }
     }

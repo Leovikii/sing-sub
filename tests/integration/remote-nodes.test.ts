@@ -46,6 +46,25 @@ async function setup() {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('remote subscriptions', () => {
+  it('cleans legacy resolver references once on refresh and preserves inbounds', async () => {
+    const { api, source, store, bind } = await setup();
+    await bind();
+    const { snapshot, revision, headEtag } = await store.read('primary');
+    const inbounds = [{ type: 'mixed', tag: 'lan' }];
+    const node = { type: 'http', tag: 'HK', server: 'proxy.example', server_port: 8080 };
+    const outbounds = [{ ...node, domain_resolver: 'local' }];
+    snapshot.assets.nodes.test.content = { inbounds, outbounds };
+    snapshot.previousRevisionId = revision;
+    snapshot.revisionId = crypto.randomUUID();
+    const old = await store.publish({ workspaceId: 'primary', expectedRevision: revision, expectedHeadEtag: headEtag, snapshot });
+    source.body = JSON.stringify({ outbounds: [...outbounds, { ...node, detour: 'parent' }] });
+    expect((await api(base + '/preview', 'POST', { path })).stats).toEqual({ nodeCount: 1, skippedCount: 1 });
+    const refresh = (expectedRevision: string) => api(base + '/refresh', 'POST', { path, expectedRevision });
+    const updated = await refresh(old.revision);
+    expect(updated.revision).not.toBe(old.revision);
+    expect((await store.read('primary')).snapshot.assets.nodes.test.content).toEqual({ inbounds, outbounds: [node] });
+    expect((await refresh(updated.revision)).revision).toBe(updated.revision);
+  });
   it('requires Access and previews URL and pasted links without writing', async () => {
     const { api, env, revision, store, credentials } = await setup();
     const denied = await worker.fetch(new Request('https://app.example' + base + '/preview', { method: 'POST' }), env);

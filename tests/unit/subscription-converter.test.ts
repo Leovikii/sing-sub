@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { convertSubscription, parseUserInfo } from '../../worker/domain/subscription/converter';
+import { buildProfile } from '../../worker/lib/builder';
 
 const uuid = '58300eee-2972-4a79-8c1b-1785561e22ea';
 const vmess = btoa(JSON.stringify({ ps: 'vm', add: 'vm.example', port: '443', id: uuid, net: 'ws', path: '/socket', host: 'ws.example', tls: 'tls' }));
 const cases = [
-  ['vless://' + uuid + '@a.example:443?security=reality&pbk=CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg&sid=12&fp=chrome&flow=xtls-rprx-vision&type=grpc&serviceName=foo#HK', { type: 'vless', uuid, flow: 'xtls-rprx-vision', tls: { reality: { public_key: 'CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg' }, utls: { fingerprint: 'chrome' } }, transport: { type: 'grpc', service_name: 'foo' } }],
+  ['vless://' + uuid + '@a.example:443?security=reality&pbk=CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg&sid=12&fp=chrome&type=grpc&serviceName=foo#HK', { type: 'vless', uuid, tls: { reality: { public_key: 'CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg' }, utls: { fingerprint: 'chrome' } }, transport: { type: 'grpc', service_name: 'foo' } }],
   ['vmess://' + vmess, { type: 'vmess', uuid, transport: { type: 'ws', path: '/socket', headers: { Host: 'ws.example' } } }],
   ['vmess://' + uuid + '@a.example:123?type=httpupgrade', { type: 'vmess', transport: { type: 'httpupgrade' } }],
   ['trojan://p%40ss@host.example:443?type=http&host=foo', { type: 'trojan', password: 'p@ss', tls: { enabled: true }, transport: { type: 'http', host: ['foo'] } }],
@@ -18,6 +19,20 @@ const cases = [
 ] as const;
 
 describe('subscription conversion', () => {
+  it('requires direct TLS for Vision and preserves certificate pins', () => {
+    const tls = { enabled: true, certificate_public_key_sha256: [btoa('x'.repeat(32))] };
+    const node = { type: 'vless', tag: 'v', server: 'a.example', server_port: 443, uuid, flow: 'xtls-rprx-vision', tls };
+    const result = convertSubscription(JSON.stringify([node, { ...node, tls: undefined },
+      { ...node, transport: { type: 'grpc' } }, { ...node, multiplex: { enabled: true } }]));
+    expect(result.outbounds).toEqual([node]);
+  });
+
+  it('supports Hysteria2 port hopping without a fixed port', () => {
+    const node = { type: 'hysteria2', tag: 'hy', server: 'a.example', server_ports: ['443:450'],
+      password: 'p', tls: { enabled: true } };
+    expect(convertSubscription(JSON.stringify([node, { ...node, server_ports: [] },
+      { ...node, server_ports: ['443:99999'] }])).outbounds).toEqual([node]);
+  });
   for (const [uri, expected] of cases) it('converts ' + expected.type, () => {
     expect(convertSubscription(uri).outbounds[0]).toMatchObject(expected);
   });
@@ -41,6 +56,45 @@ describe('subscription conversion', () => {
     expect(result.outbounds).toEqual([node]);
     expect(convertSubscription(JSON.stringify([node])).outbounds).toEqual([node]);
   });
+  it('merges ten outbounds without inheriting provider DNS or local dial settings', async () => {
+    const nodes = Array.from({ length: 10 }, (_, i) => ({
+      tag: 'node-' + i, type: 'vless', uuid, server: 'proxy.example', server_port: 443,
+      tls: { enabled: true, server_name: 'edge.example', utls: { enabled: true, fingerprint: 'chrome' } },
+      transport: { type: 'ws', path: '/edge', headers: { Host: 'edge.example', note: ['a', 'b'] } },
+    }));
+    const raw = JSON.stringify({ dns: { servers: [{ type: 'local', tag: 'local' }] },
+      outbounds: nodes.map(node => ({
+        ...node, domain_resolver: { server: 'local', strategy: 'prefer_ipv6' },
+        bind_interface: 'eth0', routing_mark: 666, tcp_fast_open: true, network_strategy: 'fallback',
+        tls: { ...node.tls, extra: true, utls: { ...node.tls.utls, extra: true } },
+        transport: { ...node.transport, extra: true, service_name: 'grpc-only' },
+      })),
+    });
+    const converted = convertSubscription(raw);
+    const dns = { servers: ['dns-direct', 'dns-proxy', 'dns-jp'].map(tag => ({ type: 'local', tag })) };
+    const route = { default_domain_resolver: 'dns-direct' };
+    const group = { type: 'selector', tag: 'proxy', outbounds: [] };
+    const config = await buildProfile({
+      name: 'test', templateUrl: 'template', nodesPaths: ['nodes'], inboundRules: [], rules: [{ group: 'proxy', filters: [] }],
+    }, {
+      loadTemplate: async () => ({ dns, route, outbounds: [group] }),
+      loadRepoJson: async () => converted,
+    });
+    expect(JSON.parse(config)).toEqual({ dns, route, outbounds: [{ ...group, outbounds: nodes.map(n => n.tag) }, ...nodes] });
+  });
+
+  it('skips dependent connections without turning them into direct connections', () => {
+    const proxy = { type: 'http', server: 'a.example', server_port: 443 };
+    const result = convertSubscription(JSON.stringify([
+      { ...proxy, detour: 'parent' }, { ...proxy, tls: { enabled: true, client_key_path: '/key' } },
+      { ...proxy, domain_resolver: 'local' },
+    ]));
+    expect(result.outbounds).toEqual([{ ...proxy, tag: proxy.server }]);
+    expect(result.stats.skippedCount).toBe(2);
+    expect(() => convertSubscription('proxies: [{type: http, server: a.example, port: 443, dialer-proxy: parent}]'))
+      .toThrow('REMOTE_EMPTY');
+  });
+
   it('rejects empty or invalid results without echoing input', () => {
     for (const input of ['[]', 'proxies: [', 'not-a-subscription', ...['vless','vmess','trojan','ss','hy2','tuic','anytls','socks','http'].map(type => type + '://bad:99999')]) {
       expect(() => convertSubscription(input)).toThrow('REMOTE_EMPTY');
