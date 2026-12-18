@@ -5,6 +5,7 @@ import {
 } from '../../shared';
 import { InvalidAssetMetadataError } from '../application/errors/asset-errors';
 
+// TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -61,7 +62,6 @@ export function separateWorkspace(source: Pick<WorkspaceSnapshot, 'profiles' | '
     metadata.entities[path] = { ...previous,
       ...(profile.note !== undefined ? { note: profile.note } : {}),
       // A projected Profile defaults a missing order to zero for display only.
-      // Do not turn that default into a repository metadata edit on pull.
       ...(source.metadata?.entities[path] ? {} : { order: profile.order }),
       ...(profile.created_at !== undefined ? { createdAt: timestamp(profile.created_at, previous.createdAt) } : {}),
       ...(profile.updated_at !== undefined ? { updatedAt: timestamp(profile.updated_at, previous.updatedAt) } : {}),

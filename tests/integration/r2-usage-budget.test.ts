@@ -17,58 +17,16 @@ async function bucketWithObjects(): Promise<InMemoryR2Bucket> {
 
 describe('R2 usage budget', () => {
   it('parses defaults and validated environment overrides', () => {
-    expect(r2BudgetConfigFromEnvironment({})).toEqual({
-      warningBytes: 1024 ** 3,
-      historyPauseBytes: 8 * 1024 ** 3,
-    });
-    expect(r2BudgetConfigFromEnvironment({
-      R2_WARNING_BYTES: '100',
-      R2_HISTORY_PAUSE_BYTES: '200',
-    })).toEqual({ warningBytes: 100, historyPauseBytes: 200 });
-    expect(() => r2BudgetConfigFromEnvironment({
-      R2_WARNING_BYTES: '200',
-      R2_HISTORY_PAUSE_BYTES: '100',
-    })).toThrow('must exceed');
+    expect(r2BudgetConfigFromEnvironment({})).toEqual({ warningBytes: 1024 ** 3 });
+    const legacy = { R2_WARNING_BYTES: '200', R2_HISTORY_PAUSE_BYTES: 'invalid' };
+    expect(r2BudgetConfigFromEnvironment(legacy)).toEqual({ warningBytes: 200 });
+    expect(() => r2BudgetConfigFromEnvironment({ R2_WARNING_BYTES: '0' })).toThrow();
   });
 
-  it('reports category totals across paginated R2 listings', async () => {
-    const bucket = await bucketWithObjects();
-    const service = new R2UsageBudgetService(bucket, { warningBytes: 100, historyPauseBytes: 200 }, 2);
-
+  it.each([46, 45, 44])('counts paginated objects against threshold %i', async warningBytes => {
+    const service = new R2UsageBudgetService(await bucketWithObjects(), { warningBytes }, 2);
     await expect(service.measure()).resolves.toEqual({
-      totalBytes: 45,
-      objectCount: 5,
-      bytesByKind: {
-        revisions: 10,
-        artifacts: 20,
-        jobs: 7,
-        privateMetadata: 3,
-        heads: 5,
-        other: 0,
-      },
-      level: 'normal',
-      allowNonessentialHistory: true,
-    });
-  });
-
-  it('returns warning without pausing history at the first threshold', async () => {
-    const bucket = await bucketWithObjects();
-    const service = new R2UsageBudgetService(bucket, { warningBytes: 40, historyPauseBytes: 50 });
-
-    await expect(service.measure()).resolves.toMatchObject({
-      totalBytes: 45,
-      level: 'warning',
-      allowNonessentialHistory: true,
-    });
-  });
-
-  it('pauses only nonessential history at the soft limit', async () => {
-    const bucket = await bucketWithObjects();
-    const service = new R2UsageBudgetService(bucket, { warningBytes: 20, historyPauseBytes: 40 });
-
-    await expect(service.measure()).resolves.toMatchObject({
-      level: 'history-paused',
-      allowNonessentialHistory: false,
+      totalBytes: 45, objectCount: 5, level: warningBytes > 45 ? 'normal' : 'warning',
     });
   });
 });

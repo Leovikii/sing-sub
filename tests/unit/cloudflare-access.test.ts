@@ -78,6 +78,29 @@ describe('Cloudflare Access assertion', () => {
     }
   });
 
+  it('isolates cold fetches and stops accepting a removed key after 60 seconds', async () => {
+    const issuer = 'https://cold-keys.cloudflareaccess.com';
+    const token = await accessAssertion({ iss: issuer, exp: Math.floor(Date.now() / 1000) + 3600 });
+    const verify = () => cloudflareAccessFailure(new Request('https://example.test/api/bootstrap', {
+      headers: { 'Cf-Access-Jwt-Assertion': token },
+    }), issuer, accessBindings.ACCESS_AUDIENCE);
+    let keys = [await accessJwk()];
+    const fetch = vi.fn(async () => Response.json({ keys }));
+    vi.stubGlobal('fetch', fetch);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      expect(await Promise.all([verify(), verify(), verify()])).toEqual([null, null, null]);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      keys = [await accessJwk('new-key')];
+      clock.mockReturnValue(Date.now() + 59_000);
+      expect(await verify()).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(3);
+      clock.mockReturnValue(Date.now() + 1001);
+      expect(await verify()).toBe('ACCESS_SIGNING_KEY_UNKNOWN');
+      expect(fetch).toHaveBeenCalledTimes(4);
+    } finally { clock.mockRestore(); }
+  });
+
   it('limits concurrent forced JWKS refreshes and still verifies cached keys', async () => {
     const issuer = 'https://concurrent-test.cloudflareaccess.com';
     const original = await accessAssertion({ iss: issuer });

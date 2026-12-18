@@ -50,7 +50,7 @@ export class R2RetentionService {
       throw new WorkspaceStorageCorruptError('Retention head content hash does not match its revision');
     }
     const revisionObjects = await this.listAll(r2ObjectKeys.revisionPrefix(workspaceId));
-    const revisionDeletes = this.planRevisionDeletes(initialHead.document, current.sync.baseWorkspaceRevision, revisionObjects, policy, cutoff);
+    const revisionDeletes = this.planRevisionDeletes(initialHead.document, revisionObjects, policy, cutoff);
     const checkHead = async () => {
       const latestHead = await this.readHead(workspaceId);
       if (latestHead.etag !== initialHead.etag) throw new RetentionHeadChangedError();
@@ -69,7 +69,6 @@ export class R2RetentionService {
 
   private planRevisionDeletes(
     head: { currentRevision: string; previousRevision: string | null },
-    baseWorkspaceRevision: string | undefined,
     objects: ListedObject[],
     policy: R2RetentionPolicy,
     cutoff: number,
@@ -82,7 +81,6 @@ export class R2RetentionService {
     const protectedRevisions = new Set([
       head.currentRevision,
       ...(head.previousRevision ? [head.previousRevision] : []),
-      ...(baseWorkspaceRevision ? [baseWorkspaceRevision] : []),
       ...ordered.slice(0, policy.revisionLimit).map(object => object.customMetadata?.revisionId).filter(Boolean) as string[],
     ]);
 

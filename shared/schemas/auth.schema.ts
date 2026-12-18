@@ -1,8 +1,8 @@
 import { z } from 'zod';
 
-export const updateSettingsRequestSchema = z.object({
+export const resetSubscriptionTokenRequestSchema = z.object({
   expectedRevision: z.string().min(1),
-  rotateSubscriptionToken: z.boolean(),
+  confirm: z.literal(true),
 }).strict();
 
-export type UpdateSettingsRequest = z.infer<typeof updateSettingsRequestSchema>;
+export type ResetSubscriptionTokenRequest = z.infer<typeof resetSubscriptionTokenRequestSchema>;

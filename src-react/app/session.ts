@@ -4,7 +4,6 @@ import type { BootstrapResult } from '../../shared';
 import { invalidateApiSession, onApiUnauthorized } from '../../src/api/client';
 import { useAssetsStore } from '../stores/assets';
 import { useSessionStore } from '../stores/session';
-import { useSyncStore } from '../stores/sync';
 import { useWorkspaceStore } from '../stores/workspace';
 
 const activeDrafts = new Set<object>();
@@ -49,7 +48,6 @@ export function clearApplicationSession(status: 'failed' | 'unauthorized' = 'fai
   if (preserveDraft) return;
   useWorkspaceStore.getState().clear();
   useAssetsStore.getState().reset();
-  useSyncStore.getState().reset();
 }
 
 onApiUnauthorized(() => {

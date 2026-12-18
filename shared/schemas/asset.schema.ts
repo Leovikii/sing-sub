@@ -10,7 +10,13 @@ export const putFileRequestSchema = z.object({
   expectedRevision: z.string().min(1),
   sha: z.string().nullable().optional(),
   oldPath: z.string().optional(),
-  message: z.string().optional(),
 }).strict();
+
+export const editorSelectionSchema = z.strictObject({
+  template: z.string().max(160),
+  nodes: z.array(z.string().max(160)).max(1024),
+});
+export type EditorSelection = z.infer<typeof editorSelectionSchema>;
+export type EditorResources = { revision: string; template: Record<string, unknown> | null; nodes: unknown[] };
 
 export type PutFileRequest = z.infer<typeof putFileRequestSchema>;

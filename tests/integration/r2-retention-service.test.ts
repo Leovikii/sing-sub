@@ -19,36 +19,23 @@ function snapshot(
   revisionId: string,
   previousRevisionId: string | null,
   createdAt: string,
-  baseWorkspaceRevision?: string,
 ): WorkspaceSnapshot {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     workspaceId: 'workspace-1',
     revisionId,
     previousRevisionId,
     createdAt,
     settings: {
-      owner: 'owner',
-      repo: 'repo',
-      userLogin: 'user',
-      userAvatar: '',
-      defaultBranch: 'main',
       tokenVersion: 1,
     },
     profiles: [],
     assets: { nodes: {}, templates: {} },
     metadata: { schemaVersion: 1, entities: {} },
-    sync: baseWorkspaceRevision ? {
-      status: 'synced',
-      baseWorkspaceRevision,
-      baseRemoteRevision: 'commit-base',
-      baseContentHash: hash,
-      baseRepository: 'owner/repo',
-    } : { status: 'synced' },
   };
 }
 
-async function fixture(baseWorkspaceRevision?: string) {
+async function fixture() {
   let currentTime = new Date('2026-07-01T00:00:00.000Z');
   const bucket = new InMemoryR2Bucket(() => new Date(currentTime));
   const workspaces = new R2WorkspaceStore(bucket);
@@ -81,7 +68,6 @@ async function fixture(baseWorkspaceRevision?: string) {
       'revision-3',
       'revision-2',
       currentTime.toISOString(),
-      baseWorkspaceRevision,
     ),
   });
 
@@ -177,15 +163,6 @@ describe('R2RetentionService', () => {
     expect(bucket.has(legacyJob)).toBe(true);
   });
 
-  it('protects the local sync-base revision', async () => {
-    const { bucket, retention } = await fixture('revision-1');
-
-    const report = await retention.pruneWorkspace('workspace-1', policy);
-
-    expect(report.deletedRevisions).toBe(0);
-    expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'revision-1'))).toBe(true);
-  });
-
   it('supports a dry run without deleting planned objects', async () => {
     const { bucket, retention } = await fixture();
 
@@ -198,7 +175,7 @@ describe('R2RetentionService', () => {
   it('aborts all deletion when head changes during planning', async () => {
     const { bucket, retention } = await fixture();
     bucket.replaceOnFutureGet(r2ObjectKeys.head('workspace-1'), 2, canonicalJson({
-      schemaVersion: 1,
+      schemaVersion: 2,
       workspaceId: 'workspace-1',
       currentRevision: 'revision-race',
       previousRevision: 'revision-3',

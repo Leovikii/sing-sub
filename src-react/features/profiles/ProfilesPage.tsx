@@ -3,7 +3,7 @@ import {
   Loader, Menu, Modal, MultiSelect, ScrollArea, SegmentedControl, Select, SimpleGrid, Stack,
   Text, TextInput, Title, Tooltip,
 } from '@mantine/core';
-import { useForm } from '@mantine/form';
+import { schemaResolver, useForm } from '@mantine/form';
 import { useMediaQuery } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
@@ -12,7 +12,6 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { zod4Resolver } from 'mantine-form-zod-resolver';
 import { applyFilters, filterKeywords, mergeFilterNodes, readFilterNodes, type FilterNode } from '../../../shared/profile-filters';
 import { profileFields } from '../../../shared/schemas/editor.schema';
 import type { FilterAction, Profile, StateData } from '../../../shared';
@@ -190,25 +189,28 @@ function ProfileEditorModal({
   const assets = useAssetsStore((state) => state.items);
   const [mode, setMode] = useState<'edit' | 'preview'>(editor.initialMode);
   const sessionReady = useSessionStore(state => state.initializationStatus === 'ready');
-  const [loadedTemplate, setLoadedTemplate] = useState<{ path: string; data: Record<string, unknown> | null } | null>(null);
-  const [loadedNodes, setLoadedNodes] = useState<{ paths: string[]; data: unknown[] } | null>(null);
+  const [loaded, setLoaded] = useState<{
+    key: string; template: Record<string, unknown> | null; nodes: unknown[];
+  } | null>(null);
   const [preview, setPreview] = useState('');
   const [previewLoading, setPreviewLoading] = useState(editor.initialMode === 'preview');
   const [previewProfile, setPreviewProfile] = useState(() => cloneProfile(editor.profile));
   const form = useForm<Profile>({
     initialValues: cloneProfile(editor.profile),
     validate: values => {
-      const errors = zod4Resolver(profileFields)(values);
+      const errors = schemaResolver(profileFields, { sync: true })(values);
       if (errors.name) errors.name = t('profiles.invalidName');
       return errors;
     },
   });
   useSessionDraft(form.isDirty());
 
-  const template = loadedTemplate?.path === form.values.templateUrl ? loadedTemplate.data : null;
-  const templateReady = !form.values.templateUrl || template !== null;
-  const paths = form.values.nodesPaths;
-  const files = loadedNodes?.paths === paths ? loadedNodes.data : null;
+  const templatePath = form.values.templateUrl;
+  const selection = JSON.stringify({ template: templatePath, nodes: form.values.nodesPaths });
+  const selected = loaded?.key === selection ? loaded : null;
+  const template = selected?.template ?? null;
+  const templateReady = !templatePath || template !== null;
+  const files = selected?.nodes;
   const selectorGroups = useMemo(() => [...new Set(readFilterNodes(template, 'outbounds')
     .filter(item => item.type === 'selector' || item.type === 'urltest').map(item => item.tag))], [template]);
   const inbound = useMemo(() => mergeFilterNodes(files ?? [], 'inbounds'), [files]);
@@ -216,38 +218,22 @@ function ProfileEditorModal({
   const inboundNodes = inbound.nodes;
   const outboundNodes = outbound.nodes;
   const duplicates = [...new Set([...inbound.duplicates, ...outbound.duplicates])];
-  const templatePath = mode === 'edit' ? form.values.templateUrl : '';
-  const templateLoading = Boolean(templatePath && loadedTemplate?.path !== templatePath);
+  const templateLoading = Boolean(templatePath && !selected);
 
   useEffect(() => {
-    let active = true;
-    if (sessionReady && templatePath && loadedTemplate?.path !== templatePath) {
-      void api.getTemplate(templatePath).then((result) => {
-        if (!active) return;
-        if (!result.content || typeof result.content !== 'object' || Array.isArray(result.content)) throw new Error('Invalid template');
-        setLoadedTemplate({ path: templatePath, data: result.content as Record<string, unknown> });
-      }).catch(error => {
-        if (active && !isSessionInterruption(error)) {
-          setLoadedTemplate({ path: templatePath, data: null });
-          notifications.show({ color: 'red', message: i18n.t('profiles.templateFailed') });
-        }
-      });
-    }
-    return () => { active = false; };
-  }, [templatePath, loadedTemplate?.path, sessionReady, i18n]);
-
-  useEffect(() => {
-    let active = true;
-    if (sessionReady && mode === 'edit' && paths.length && loadedNodes?.paths !== paths) {
-      void Promise.all(paths.map(async path => JSON.parse((await api.getFile(path)).content) as unknown))
-        .then(data => {
-          if (active) setLoadedNodes({ paths, data });
-        }).catch(error => {
-          if (active && !isSessionInterruption(error)) notifications.show({ color: 'red', message: i18n.t('profiles.nodesFailed') });
-        });
-    }
-    return () => { active = false; };
-  }, [mode, paths, loadedNodes?.paths, sessionReady, i18n]);
+    if (!sessionReady || mode !== 'edit') return;
+    const input = JSON.parse(selection) as import('../../../shared').EditorSelection;
+    if (!input.template && !input.nodes.length) return;
+    const controller = new AbortController();
+    void api.editorResources(input, controller.signal).then(result => {
+      if (!controller.signal.aborted) setLoaded({ key: selection, template: result.template, nodes: result.nodes });
+    }).catch(error => {
+      if (controller.signal.aborted || isSessionInterruption(error)) return;
+      setLoaded({ key: selection, template: null, nodes: [] });
+      notifications.show({ color: 'red', message: i18n.t(input.template ? 'profiles.templateFailed' : 'profiles.nodesFailed') });
+    });
+    return () => controller.abort();
+  }, [mode, selection, sessionReady, i18n]);
 
   useEffect(() => {
     if (mode !== 'preview' || !sessionReady) return;
@@ -357,16 +343,16 @@ function ProfileEditorModal({
                         label={t('profiles.template')} placeholder={t('profiles.chooseTemplate')} searchable clearable
                         data={assets.templates.map((item) => ({ value: item.path, label: basename(item.path) }))}
                         value={form.values.templateUrl || null}
-                        error={form.errors.templateUrl ?? (loadedTemplate?.path === form.values.templateUrl && !template ? t('profiles.templateFailed') : undefined)}
+                        error={form.errors.templateUrl ?? (selected && templatePath && !template ? t('profiles.templateFailed') : undefined)}
                         onChange={(value) => {
-                          setLoadedTemplate(null);
+                          setLoaded(null);
                           form.setFieldValue('templateUrl', value ?? '');
                         }}
                       />
                       <MultiSelect
                         label={t('profiles.nodeSet')} placeholder={t('profiles.chooseNodeSet')} searchable clearable
                         data={assets.nodes.map((item) => ({ value: item.path, label: basename(item.path) }))}
-                        value={paths}
+                        value={form.values.nodesPaths}
                         error={form.errors.nodesPaths}
                         onChange={value => form.setFieldValue('nodesPaths', value)}
                       />
@@ -460,10 +446,10 @@ export function ProfilesPage() {
     });
   }, [loadAssets, t]);
 
-  const acceptSave = (expected: string, nextState: StateData, nextRevision: string, warning?: string, closeEditor = false) => {
+  const acceptSave = (expected: string, nextState: StateData, nextRevision: string, closeEditor = false) => {
     acceptWorkspace(expected, nextRevision, nextState);
     if (closeEditor) setEditor(null);
-    notifications.show({ color: warning ? 'yellow' : 'green', message: warning ?? t('workspace.saved') });
+    notifications.show({ color: 'green', message: t('workspace.saved') });
   };
 
   const persist = async (change: ProfileChange, closeEditor = false) => {
@@ -486,7 +472,7 @@ export function ProfilesPage() {
       const result = await api.saveState(nextState, expected,
         change.kind === 'save' ? change.profile.name : undefined,
         change.kind === 'save' ? change.oldName : undefined);
-      acceptSave(expected, result.state ?? nextState, result.revision, result.warning, closeEditor);
+      acceptSave(expected, result.state ?? nextState, result.revision, closeEditor);
       return true;
     } catch (error) {
       if (isSessionInterruption(error)) return false;
@@ -563,7 +549,7 @@ export function ProfilesPage() {
       const result = await api.saveState(nextState, latest.revision,
         change.kind === 'save' ? change.profile.name : undefined,
         change.kind === 'save' ? change.oldName : undefined);
-      acceptSave(revision, result.state ?? nextState, result.revision, result.warning, conflict.closeEditor);
+      acceptSave(revision, result.state ?? nextState, result.revision, conflict.closeEditor);
       setOrderReset(current => current + 1);
       setConflict(null);
     } catch (error) {

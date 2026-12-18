@@ -9,7 +9,7 @@ import { Boxes, Plus, Save, Trash2 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod/mini';
 import { useTranslation } from 'react-i18next';
-import { useBeforeUnload } from 'react-router-dom';
+import { useBeforeUnload } from 'react-router';
 import { createTagAllocator } from '../../../shared/node-tags';
 import { nodeSetSchema, SAFE_ENTITY_NAME } from '../../../shared/schemas/editor.schema';
 import type { RemoteSubscription, EntityMetadata, AssetSummary } from '../../../shared';
@@ -321,11 +321,10 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
         path, content, expectedRevision: expected,
         sha: rename ? null : editor.sha,
         oldPath: rename ? editor.file.path : undefined,
-        message: `${editor.file.isNew ? 'Create' : rename ? 'Rename' : 'Update'} ${editor.name}.json`,
       });
       const accepted = acceptWorkspace(expected, result.revision, result.state);
       if (editorRequest.current === editor.requestId) closeEditor();
-      notifications.show({ color: result.warning ? 'yellow' : 'green', message: result.warning ?? t('assets.saved') });
+      notifications.show({ color: 'green', message: t('assets.saved') });
       if (accepted) await refresh();
       else await reloadWorkspace();
     } catch (error) {

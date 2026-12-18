@@ -1,13 +1,7 @@
 const API = 'https://api.cloudflare.com/client/v4';
 const PAGE_SIZE = 50;
 export const SUBSCRIPTION_PATH = '/sub/*/*.json';
-const SING_SUB_LOGIN_DESIGN = {
-  header_text: 'Sing Sub',
-  background_color: '#181825',
-  text_color: '#cdd6f4',
-  // The logo must be reachable before Access authenticates the visitor.
-  logo_path: 'https://raw.githubusercontent.com/Leovikii/sing-sub/f244b5b4a6b16660ceb94ed1d958aefd2a58d50d/public/favicon.svg',
-};
+const ACCESS_SESSION_DURATION = '720h';
 const LOGIN_PROVIDERS = [
   { name: 'One-time PIN', type: 'onetimepin', config: {} },
   { name: 'Passkeys', type: 'passkeys', config: { login_page_auto_prompt: true } },
@@ -37,19 +31,6 @@ function durationSeconds(value) {
   if (!match) return NaN;
   const [, hours = 0, minutes = 0, seconds = 0] = match;
   return Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
-}
-
-export function accessSessionDurations(environment) {
-  function read(key, fallback) {
-    const duration = environment[key]?.trim() || fallback;
-    const seconds = durationSeconds(duration);
-    if (!(seconds >= 900 && seconds <= 720 * 3600)) throw new Error(`${key} must be between 15m and 720h`);
-    return duration;
-  }
-  return {
-    application: read('SING_SUB_ACCESS_SESSION_DURATION', '24h'),
-    organization: read('SING_SUB_ACCESS_GLOBAL_SESSION_DURATION', '168h'),
-  };
 }
 
 export function cloudflareApi(token, request) {
@@ -103,7 +84,7 @@ export async function readAccountId(api, configuredId) {
   throw new Error('Set CLOUDFLARE_ACCOUNT_ID to select the deployment account');
 }
 
-export async function prepareAccessOrganization(api, accountId, sessionDuration = '168h') {
+export async function prepareAccessOrganization(api, accountId) {
   const organizationPath = `/accounts/${accountId}/access/organizations`;
   const getOrganization = () => api(organizationPath, { missing: true });
   let organization = await getOrganization();
@@ -111,7 +92,7 @@ export async function prepareAccessOrganization(api, accountId, sessionDuration 
     try {
       organization = await api(organizationPath, {
         method: 'POST',
-        body: { name: 'Sing Sub', session_duration: sessionDuration, login_design: SING_SUB_LOGIN_DESIGN },
+        body: { name: 'Sing Sub', session_duration: ACCESS_SESSION_DURATION },
       });
     } catch (error) {
       organization = await getOrganization();
@@ -121,17 +102,6 @@ export async function prepareAccessOrganization(api, accountId, sessionDuration 
   const authDomain = organization.result?.auth_domain;
   if (typeof authDomain !== 'string' || !/^(?:https:\/\/)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.cloudflareaccess\.com$/.test(authDomain)) {
     throw new Error('Cloudflare did not return a Zero Trust team domain');
-  }
-  const currentDuration = organization.result.session_duration;
-  if (currentDuration && !Number.isFinite(durationSeconds(currentDuration))) {
-    throw new Error('Cloudflare returned an unknown Zero Trust organization session duration');
-  }
-  if (!currentDuration || durationSeconds(currentDuration) < durationSeconds(sessionDuration)) {
-    await api(organizationPath, { method: 'PATCH', body: { session_duration: sessionDuration } });
-    const updated = await getOrganization();
-    if (!(durationSeconds(updated?.result?.session_duration) >= durationSeconds(sessionDuration))) {
-      throw new Error('Cloudflare did not return the expected Zero Trust organization session duration');
-    }
   }
   return authDomain.startsWith('https://') ? authDomain : `https://${authDomain}`;
 }
@@ -242,7 +212,7 @@ function matchesWorkerApplication(app, name, workerId) {
     route?.path_pattern === SUBSCRIPTION_PATH && route.behavior === 'public';
 }
 
-async function readAdministratorPolicy(api, path, email, sessionDuration) {
+async function readAdministratorPolicy(api, path, email) {
   const policies = [];
   for await (const policy of list(api, `${path}/policies`)) policies.push(policy);
   const [policy] = policies;
@@ -252,14 +222,26 @@ async function readAdministratorPolicy(api, path, email, sessionDuration) {
       !policy.include.some(rule => rule.email.email.toLowerCase() === email) || policy.exclude?.length || policy.require?.length) {
     throw new Error('Existing Access administrator policy differs; review it in Zero Trust');
   }
-  if (policy.session_duration && !['inherit', 'same_as_app'].includes(policy.session_duration) &&
-      !(durationSeconds(policy.session_duration) >= durationSeconds(sessionDuration))) {
-    throw new Error('Existing Access administrator policy overrides the application session with a shorter duration; review it in Zero Trust');
-  }
   return policy;
 }
 
-export async function configureWorkerAccess(api, accountId, workerId, name, email, sessionDuration = '24h') {
+export function coversWorkerEntry(application, origins) {
+  const domains = [application.domain, ...(application.self_hosted_domains ?? []),
+    ...(application.destinations ?? []).filter(d => d.type === 'public').map(d => d.uri)];
+  return domains.some(value => {
+    if (typeof value !== 'string') return false;
+    const [host, ...parts] = value.toLowerCase().replace(/^https?:\/\//, '').split('/');
+    const path = parts.join('/').replace(/\/+$/, '');
+    if (path && !/^(?:\*|api|assets|sub|favicon\.svg|index\.html|cdn-cgi)(?:$|[/*])/.test(path)) return false;
+    return origins.some(origin => {
+      const actual = new URL(origin).hostname.split('.');
+      const expected = host.split('.');
+      return actual.length === expected.length && expected.every((label, i) => label === '*' || actual[i] === label);
+    });
+  });
+}
+
+export async function configureWorkerAccess(api, accountId, workerId, name, email, origins = []) {
   const path = `/accounts/${accountId}/access/apps`;
   const appName = `Sing Sub · ${name}`;
   const destination = { type: 'worker', worker_id: workerId, overrides: [{ behavior: 'public', path_pattern: SUBSCRIPTION_PATH }] };
@@ -267,6 +249,7 @@ export async function configureWorkerAccess(api, accountId, workerId, name, emai
   const matching = [];
   for await (const app of list(api, path)) {
     if (app.name === appName || app.destinations?.some(target => target.worker_id === workerId && target.type === 'worker')) matching.push(app);
+    else if (coversWorkerEntry(app, origins)) throw new Error('Another Access application covers a Worker entry. Review domain and path policies in Zero Trust.');
   }
   if (matching.length > 1) throw new Error('Multiple Access applications match this Worker');
   const indexedApp = matching[0];
@@ -281,7 +264,8 @@ export async function configureWorkerAccess(api, accountId, workerId, name, emai
     throw new Error('Existing Access application conflicts with the Sing Sub policy; review it in Zero Trust');
   }
 
-  const existingPolicy = current ? await readAdministratorPolicy(api, appPath, email, sessionDuration) : null;
+  const sessionDuration = current?.session_duration ?? ACCESS_SESSION_DURATION;
+  const existingPolicy = current ? await readAdministratorPolicy(api, appPath, email) : null;
   const currentIds = Array.isArray(current?.allowed_idps) ? current.allowed_idps : [];
   const allowedIdps = await configureLoginProviders(api, accountId, currentIds);
   const bindingCookie = current?.enable_binding_cookie === true;
@@ -319,17 +303,17 @@ export async function configureWorkerAccess(api, accountId, workerId, name, emai
     const resultPath = `${path}/${encodeURIComponent(result.id)}`;
     app = (await api(resultPath)).result;
     if (app?.id !== result.id) throw new Error('Cloudflare did not return the expected Access application ID');
-    const verifiedPolicy = await readAdministratorPolicy(api, resultPath, email, sessionDuration);
+    const verifiedPolicy = await readAdministratorPolicy(api, resultPath, email);
     if (existingPolicy?.id && verifiedPolicy.id !== existingPolicy.id) throw new Error('Cloudflare changed the existing Access policy ID');
   }
   if (!matchesWorkerApplication(app, appName, workerId) || !hasExpectedSettings(app) ||
       !hasAudience(app) || (current && app.aud !== current.aud)) {
     throw new Error('Cloudflare did not return the expected Access application configuration');
   }
-  return app.aud;
+  return { audience: app.aud, applicationId: app.id };
 }
 
-export async function verifyPublicAccess(origin, issuer, request, wait) {
+export async function verifyPublicAccess(origin, issuer, request, wait, { audience, applicationId }) {
   const attempts = 13;
   let failure = '';
   for (let attempt = 0; attempt < attempts; attempt++) {
@@ -343,11 +327,15 @@ export async function verifyPublicAccess(origin, issuer, request, wait) {
       const [page, asset, api, sub] = await Promise.all([
         probe('/'), probe('/favicon.svg'), probe('/api/bootstrap'), probe('/sub/s2.AAAAAAAAAAAAAAAAAAAAAA/deployment-probe.json', true),
       ]);
+      let loginPath;
       const accessRedirect = response => {
         const location = response.headers.get('Location');
         if (response.status < 300 || response.status >= 400 || !location) return false;
         const target = new URL(location, origin);
-        return target.origin === issuer &&
+        loginPath ??= target.pathname;
+        return target.origin === issuer && target.pathname === loginPath &&
+          (!target.searchParams.has('aud') || target.searchParams.get('aud') === audience) &&
+          (!target.searchParams.has('app_id') || target.searchParams.get('app_id') === applicationId) &&
           /^\/cdn-cgi\/access\/login(?:\/|$)/.test(target.pathname);
       };
       const checks = [

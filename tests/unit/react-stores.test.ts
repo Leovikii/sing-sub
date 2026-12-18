@@ -3,9 +3,8 @@ import { api } from '../../src/api/endpoints';
 import { bootstrapApplication, claimAutomaticRenewal, clearApplicationSession } from '../../src-react/app/session';
 import { useAssetsStore } from '../../src-react/stores/assets';
 import { useSessionStore } from '../../src-react/stores/session';
-import { useSyncStore } from '../../src-react/stores/sync';
 import { useWorkspaceStore } from '../../src-react/stores/workspace';
-import type { AssetSnapshot, SyncOperationResult, SyncStatusResult } from '../../shared';
+import type { AssetSnapshot } from '../../shared';
 import { modals } from '@mantine/modals';
 
 vi.mock('@mantine/modals', () => ({ modals: { closeAll: vi.fn() } }));
@@ -62,6 +61,46 @@ describe('React application stores', () => {
     expect(useSessionStore.getState().initializationStatus).toBe('failed');
   });
 
+  it('times out a stalled body twice, releases the request and accepts manual retry', async () => {
+    vi.useFakeTimers();
+    try {
+      const response = { settings: { subToken: 'fixture' }, state: { profiles: [] }, revision: 'r2' };
+      const stalled = () => new Response(new ReadableStream({ start() {} }));
+      const fetch = vi.fn().mockResolvedValueOnce(stalled()).mockResolvedValueOnce(stalled())
+        .mockResolvedValueOnce(Response.json({ data: response }));
+      vi.stubGlobal('fetch', fetch);
+      const requests = [bootstrapApplication(), bootstrapApplication()];
+      const failures = Promise.all(requests.map(request => expect(request).rejects.toMatchObject({ code: 'BOOTSTRAP_TIMEOUT' })));
+      await vi.advanceTimersByTimeAsync(30_500);
+      await failures;
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch.mock.calls.every(call => call[1].signal.aborted)).toBe(true);
+      await expect(bootstrapApplication()).resolves.toEqual(response);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('waits past the JWKS cooldown and aborts a pending request on logout', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn().mockResolvedValueOnce(Response.json({ error: {
+        code: 'SERVICE_UNAVAILABLE', details: { reason: 'ACCESS_KEYS_UNAVAILABLE' },
+      } }, { status: 503 })).mockResolvedValueOnce(Response.json({ data: {
+        settings: { subToken: 'fixture' }, state: { profiles: [] }, revision: 'r2',
+      } })).mockImplementationOnce(() => new Promise(() => {}));
+      vi.stubGlobal('fetch', fetch);
+      const request = bootstrapApplication();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(fetch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(request).resolves.toMatchObject({ revision: 'r2' });
+      const cancelled = bootstrapApplication();
+      clearApplicationSession();
+      await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+      expect(fetch.mock.calls[2][1].signal.aborted).toBe(true);
+      expect(useSessionStore.getState().settings).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('claims only one automatic reload in 30 seconds and skips it when storage is unavailable', () => {
     const storage = new Map<string, string>();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
@@ -95,54 +134,6 @@ describe('React application stores', () => {
     late.resolve(latest);
     await afterClear;
     expect(useAssetsStore.getState()).toMatchObject({ loaded: false, loading: false, items: { nodes: [], templates: [] } });
-  });
-
-  it('keeps the newest sync status and returns committed writes independently of status reads', async () => {
-    const old = Promise.withResolvers<SyncStatusResult>();
-    const current = Promise.withResolvers<SyncStatusResult>();
-    const changes = { added: [], modified: [], deleted: [] };
-    const status: SyncStatusResult = {
-      connected: true, status: 'synced', local: { revision: 'r2', contentHash: 'hash', changedFromBase: false, changes },
-      sameContent: true, canPush: false, canPull: false, requiresResolution: false,
-    };
-    const getSync = vi.spyOn(api, 'getGithubSync').mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
-    const { load, run } = useSyncStore.getState();
-    const older = load();
-    const newer = load(true);
-    old.resolve({ ...status, connected: false });
-    await older;
-    expect(useSyncStore.getState()).toMatchObject({ status: null, loading: true });
-    current.resolve(status);
-    await newer;
-    expect(useSyncStore.getState().status).toBe(status);
-    const result: SyncOperationResult = { action: 'pushed', revision: 'r3', remoteRevision: 'g1', contentHash: 'hash', changes };
-    vi.spyOn(api, 'pushGithubSync').mockResolvedValue(result);
-    await expect(run('push', { expectedRevision: 'r2', resolution: 'safe' })).resolves.toBe(result);
-    expect(getSync).toHaveBeenCalledTimes(2);
-    expect(useSyncStore.getState().status).toBeNull();
-  });
-
-  it('invalidates cached and in-flight sync status when the workspace revision changes', async () => {
-    const changes = { added: [], modified: [], deleted: [] };
-    const status: SyncStatusResult = {
-      connected: true, status: 'synced', local: { revision: 'r1', contentHash: 'hash', changedFromBase: false, changes },
-      sameContent: true, canPush: false, canPull: false, requiresResolution: false,
-    };
-    const stale = Promise.withResolvers<SyncStatusResult>();
-    const next = { ...status, local: { ...status.local, revision: 'r2' } };
-    useWorkspaceStore.getState().replace({ profiles: [] }, 'r1');
-    const getSync = vi.spyOn(api, 'getGithubSync').mockResolvedValueOnce(status)
-      .mockReturnValueOnce(stale.promise).mockResolvedValueOnce(next);
-    const { load } = useSyncStore.getState();
-    await load();
-    const refreshing = load(true);
-    useWorkspaceStore.getState().replace({ profiles: [] }, 'r2');
-    expect(useSyncStore.getState()).toMatchObject({ status: null, loading: false });
-    await expect(load()).resolves.toBe(next);
-    stale.resolve(status);
-    await refreshing;
-    expect(useSyncStore.getState().status).toBe(next);
-    expect(getSync).toHaveBeenCalledTimes(3);
   });
 
   it('keeps public settings with a preserved draft and clears them on session discard', async () => {

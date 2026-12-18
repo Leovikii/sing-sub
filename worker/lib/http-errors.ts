@@ -3,9 +3,6 @@ import type { ApiErrorCode } from '../../shared';
 import { WorkspaceConflictError } from '../application/errors/workspace-conflict';
 import { AssetAlreadyExistsError, AssetNotFoundError, InvalidAssetMetadataError } from '../application/errors/asset-errors';
 import { errorResponse } from './security';
-import { SyncConflictError } from '../application/sync/sync-workspace';
-import { SyncTreeValidationError } from '../application/sync/import-sync-tree';
-import { GitHubSyncError } from '../infrastructure/github/github-sync-gateway';
 
 export class HttpError extends Error {
   readonly status: number;
@@ -41,34 +38,6 @@ export function toErrorResponse(error: unknown, requestId?: string): Response {
     return errorResponse('Workspace revision conflict', 409, 'REVISION_CONFLICT', requestId, {
       expectedRevision: error.expectedRevision,
       actualRevision: error.actualRevision,
-    });
-  }
-  if (error instanceof SyncConflictError) {
-    return errorResponse(error.message, 409, 'SYNC_CONFLICT', requestId, {
-      status: error.status,
-      direction: error.direction,
-    });
-  }
-  if (error instanceof SyncTreeValidationError) {
-    return errorResponse('GitHub sync tree validation failed', 400, 'VALIDATION_FAILED', requestId, {
-      reason: error.code,
-      path: error.path,
-    });
-  }
-  if (error instanceof GitHubSyncError) {
-    if (error.code === 'REMOTE_CHANGED') {
-      return errorResponse('GitHub branch changed during synchronization', 409, 'SYNC_CONFLICT', requestId, {
-        reason: error.code,
-      });
-    }
-    if (['REPOSITORY_ACCESS_DENIED', 'REPOSITORY_NOT_PRIVATE', 'REPOSITORY_READ_ONLY', 'REPOSITORY_UNAVAILABLE']
-      .includes(error.code)) {
-      return errorResponse('GitHub sync repository is unavailable', 403, 'FORBIDDEN', requestId, {
-        reason: error.code,
-      });
-    }
-    return errorResponse('GitHub synchronization failed', 502, 'INTERNAL_ERROR', requestId, {
-      reason: error.code,
     });
   }
   if (error instanceof HttpError) {

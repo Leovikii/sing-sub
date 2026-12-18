@@ -7,18 +7,13 @@ const settings = {
 
 interface ReactApiMock {
   authenticated: boolean;
-  connected: boolean;
-  syncStatusGate?: Promise<void>;
   logoutRequests: Request[];
   settingsRequests: Request[];
-  connectionRequests: Request[];
   fileRequests: Request[];
   assets: Array<{ path: string; note: string; updatedAt?: string }>;
   templates: Array<{ path: string; note: string; updatedAt?: string }>;
   previewRequests: Request[];
   contents: Record<string, string>;
-  syncRequests: Request[];
-  syncStatus: 'never' | 'conflict' | 'local-ahead' | 'remote-ahead';
   stateRequests: Request[];
   metadataRequests: Request[];
   metadata: Record<string, EntityMetadata>;
@@ -34,17 +29,13 @@ async function mockReactApi(page: Page): Promise<ReactApiMock> {
 
   const state: ReactApiMock = {
     authenticated: true,
-    connected: false,
     logoutRequests: [],
     settingsRequests: [],
-    connectionRequests: [],
     fileRequests: [],
     assets: [],
     templates: [],
     previewRequests: [],
     contents: {},
-    syncRequests: [],
-    syncStatus: 'local-ahead',
     stateRequests: [],
     metadataRequests: [], metadata: {},
     profiles: [],
@@ -88,7 +79,7 @@ async function mockReactApi(page: Page): Promise<ReactApiMock> {
       await respond({ settings, state: { profiles: state.profiles }, revision: 'revision-' + state.revision });
       return;
     }
-    if (pathname === '/api/settings' && request.method() === 'PUT') {
+    if (pathname === '/api/subscription-token/reset' && request.method() === 'POST') {
       state.settingsRequests.push(request);
       state.revision += 1;
       await respond({ ...settings, subToken: 'rotated-token', revision: `revision-${state.revision}` });
@@ -115,60 +106,6 @@ async function mockReactApi(page: Page): Promise<ReactApiMock> {
       return;
     }
 
-    if (pathname === '/api/github-sync' && request.method() === 'GET') {
-      await state.syncStatusGate;
-      await respond({
-        connected: state.connected,
-        repository: state.connected ? 'example/private-config' : undefined,
-        defaultBranch: state.connected ? 'main' : undefined,
-        status: state.connected ? state.syncStatus : 'never',
-        local: {
-          revision: `revision-${state.revision}`,
-          contentHash: 'local-hash',
-          changedFromBase: false,
-          changes: { added: [], modified: [], deleted: [] },
-        },
-        remote: state.connected ? {
-          revision: 'remote-1',
-          contentHash: 'remote-hash',
-          changedFromBase: false,
-          changes: { added: [], modified: [], deleted: [] },
-        } : undefined,
-        sameContent: false,
-        canPush: state.connected && state.syncStatus === 'local-ahead',
-        canPull: state.connected && state.syncStatus === 'remote-ahead',
-        requiresResolution: state.connected && ['never', 'conflict'].includes(state.syncStatus),
-      });
-      return;
-    }
-
-    if (['/api/github-sync/push', '/api/github-sync/pull'].includes(pathname) && request.method() === 'POST') {
-      state.syncRequests.push(request);
-      if (pathname.endsWith('/pull')) {
-        state.profiles = [{ name: 'Pulled profile', templateUrl: '', nodesPaths: [], rules: [], inboundRules: [] }];
-        state.revision = 2;
-      }
-      await respond({
-        action: 'pushed', revision: 'revision-2', remoteRevision: 'remote-2', contentHash: 'local-hash',
-        changes: { added: [], modified: [], deleted: [] },
-      });
-      return;
-    }
-
-    if (pathname === '/api/github-sync/connection' && request.method() === 'PUT') {
-      state.connectionRequests.push(request);
-      state.connected = true;
-      await respond({ connected: true, repository: 'example/private-config', defaultBranch: 'main' });
-      return;
-    }
-
-    if (pathname === '/api/github-sync/connection' && request.method() === 'DELETE') {
-      state.connectionRequests.push(request);
-      state.connected = false;
-      await respond({ connected: false });
-      return;
-    }
-
     if (pathname === '/api/metadata' && request.method() === 'PUT') {
       state.metadataRequests.push(request);
       const command = request.postDataJSON();
@@ -184,10 +121,10 @@ async function mockReactApi(page: Page): Promise<ReactApiMock> {
       return;
     }
 
-    if (pathname === '/api/template') {
-      const path = new URL(request.url()).searchParams.get('source') ?? '';
-      const data = assetData(path);
-      await respond({ content: JSON.parse(data.content), metadata: data.metadata });
+    if (pathname === '/api/assets/selection') {
+      const { template, nodes } = request.postDataJSON() as { template: string; nodes: string[] };
+      const load = (path: string) => JSON.parse(assetData(path).content);
+      await respond({ revision: `revision-${state.revision}`, template: template ? load(template) : null, nodes: nodes.map(load) });
       return;
     }
 
@@ -265,7 +202,7 @@ test('React entry bootstraps after Cloudflare Access', async ({ page }) => {
   expect(brandIconBox!.height).toBe(36);
   await page.goto('/#/settings/about');
   await expect(page).toHaveURL(/\/settings\/general$/);
-  await expect(page.getByRole('main').getByText('v3.2.0-beta.2', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText('v3.2.0-beta.3', { exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Leovikii/sing-sub');
 });
 
@@ -408,7 +345,7 @@ test('React entry opens mobile navigation and confirms sign out', async ({ page 
 
   await page.getByRole('button', { name: '打开导航', exact: true }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
-  await expect(page.getByRole('link', { name: '同步', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: '备份与恢复', exact: true })).toBeVisible();
   await page.getByRole('dialog', { name: '主导航' }).getByRole('button', { name: '退出登录', exact: true }).click();
 
   const dialog = page.getByRole('dialog', { name: '退出登录', exact: true });
@@ -465,9 +402,8 @@ test('React settings tabs match section layouts and retain keyboard focus', asyn
   await openApplication(page);
   const main = page.getByRole('main');
   const titles = [await main.getByRole('heading', { name: '配置', exact: true }).boundingBox()];
-  for (const [path, name] of [['resources/nodes', '资源'], ['sync', '同步'], ['settings/general', '设置']]) {
+  for (const [path, name] of [['resources/nodes', '资源'], ['backup', '备份与恢复'], ['settings/general', '设置']]) {
     await page.goto(`/#/${path}`);
-    if (path === 'sync') await expect(main.getByText('请先连接 GitHub 仓库。', { exact: true })).toBeVisible();
     const heading = main.getByRole('heading', { name, exact: true });
     await expect(heading).toBeVisible();
     titles.push(await heading.boundingBox());
@@ -479,8 +415,8 @@ test('React settings tabs match section layouts and retain keyboard focus', asyn
 
   const tabs = page.getByRole('tablist', { name: '设置' });
   const general = tabs.getByRole('tab', { name: '通用' });
-  const connections = tabs.getByRole('tab', { name: '连接' });
-  await expect(tabs.getByRole('tab')).toHaveText(['通用', '连接']);
+  const connections = tabs.getByRole('tab', { name: '订阅' });
+  await expect(tabs.getByRole('tab')).toHaveText(['通用', '订阅']);
   const panel = page.getByRole('tabpanel', { name: '通用' });
   await expect(panel.getByText('由 Leovikii 开发', { exact: true })).toBeVisible();
   await expect(panel.getByRole('link', { name: 'GitHub', exact: true })).toBeVisible();
@@ -496,9 +432,9 @@ test('React settings tabs match section layouts and retain keyboard focus', asyn
 
   await page.getByRole('button', { name: '切换语言', exact: true }).click();
   const englishTabs = page.getByRole('tablist', { name: 'Settings' });
-  await expect(englishTabs.getByRole('tab')).toHaveText(['General', 'Connections']);
+  await expect(englishTabs.getByRole('tab')).toHaveText(['General', 'Subscription']);
   await expect(page.getByText('Developed by Leovikii', { exact: true })).toBeVisible();
-  await englishTabs.getByRole('tab', { name: 'Connections' }).click();
+  await englishTabs.getByRole('tab', { name: 'Subscription' }).click();
   await expect(page.getByRole('textbox', { name: 'Subscription token', exact: true })).toBeVisible();
   for (const width of [320, 390, 412, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
@@ -513,14 +449,14 @@ test('React settings tabs match section layouts and retain keyboard focus', asyn
   }
 });
 
-test('React settings rotate tokens and connect repository with validated Mantine forms', async ({ page }) => {
+test('React settings rotate tokens with explicit confirmation', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   const state = await mockReactApi(page);
   await openApplication(page);
 
   await page.getByRole('link', { name: '设置', exact: true }).click();
-  const connections = page.getByRole('tab', { name: '连接', exact: true });
+  const connections = page.getByRole('tab', { name: '订阅', exact: true });
   await connections.click();
   await expect(page).toHaveURL(/\/settings\/connections$/);
   await expect(connections).toHaveAttribute('aria-selected', 'true');
@@ -537,51 +473,10 @@ test('React settings rotate tokens and connect repository with validated Mantine
   await expect.poll(() => state.settingsRequests.length).toBe(1);
   expect(state.settingsRequests[0].postDataJSON()).toEqual({
     expectedRevision: 'revision-1',
-    rotateSubscriptionToken: true,
+    confirm: true,
   });
   await expect(token).toHaveValue('rotated-token');
 
-  await page.getByRole('textbox', { name: '仓库', exact: true }).fill('example/private-config');
-  await page.getByRole('textbox', { name: 'Fine-grained PAT', exact: true }).fill('github-pat');
-  await page.getByRole('button', { name: '连接', exact: true }).click();
-
-  await expect.poll(() => state.connectionRequests.length).toBe(1);
-  expect(state.connectionRequests[0].postDataJSON()).toEqual({
-    owner: 'example',
-    repo: 'private-config',
-    pat: 'github-pat',
-  });
-  await expect(page.getByText('example/private-config', { exact: true })).toBeVisible();
-
-  await page.getByRole('button', { name: '断开', exact: true }).click();
-  await expect(page.getByRole('dialog')).toContainText('断开将删除已保存的 PAT，仓库文件不受影响。');
-  await page.getByRole('dialog').getByRole('button', { name: '取消' }).click();
-  await expect(page.getByRole('switch', { name: 'SRS 编译', exact: true })).toHaveCount(0);
-});
-
-test('React connection settings refresh an existing GitHub connection after subscription token rotation', async ({ page }) => {
-  const state = await mockReactApi(page);
-  state.connected = true;
-  await page.goto('/#/settings/connections');
-  const repository = page.getByText('example/private-config', { exact: true });
-  await expect(repository).toBeVisible();
-
-  const refresh = Promise.withResolvers<void>();
-  state.syncStatusGate = refresh.promise;
-  try {
-    await page.getByRole('button', { name: '重新生成', exact: true }).click();
-    const settings = page.getByRole('dialog');
-    const requested = page.waitForRequest(request => new URL(request.url()).pathname === '/api/github-sync');
-    await settings.getByRole('button', { name: '确认', exact: true }).click();
-    await expect(page.getByLabel('订阅 Token', { exact: true })).toHaveValue('rotated-token');
-    await requested;
-    await expect(page.getByText('未连接', { exact: true })).toHaveCount(0);
-    await expect(page.getByRole('textbox', { name: '仓库', exact: true })).toHaveCount(0);
-  } finally {
-    refresh.resolve();
-  }
-  await expect(repository).toBeVisible();
-  expect(state.connectionRequests).toHaveLength(0);
 });
 
 test('React resources edit validated JSON with lazy CodeMirror search and replace', async ({ page }) => {
@@ -802,6 +697,27 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   await dialog.getByRole('button', { name: '取消', exact: true }).click();
 });
 
+test('React Access diagnostics distinguish challenge, denial and wrong audience without renewal', async ({ page }) => {
+  await mockReactApi(page);
+  let calls = 0;
+  await page.route('**/api/bootstrap', async route => {
+    calls++;
+    expect(route.request().headers()['x-requested-with']).toBe('XMLHttpRequest');
+    if (calls === 1) return route.fulfill({ status: 403, headers: { 'cf-mitigated': 'challenge' }, contentType: 'text/html', body: 'challenge' });
+    if (calls === 2) return route.fulfill({ status: 403, contentType: 'text/html', body: 'denied' });
+    return route.fulfill({ status: 401, json: { error: { code: 'NOT_AUTHENTICATED', requestId: 'req-1',
+      details: { reason: 'ACCESS_AUDIENCE_MISMATCH' } } } });
+  });
+  await page.goto('/');
+  await expect(page.getByText('请刷新页面完成安全检查。')).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('没有工作区访问权限。')).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('请检查 Cloudflare Access 应用配置。')).toBeVisible();
+  await expect(page.getByText('ACCESS_AUDIENCE_MISMATCH · req-1')).toBeVisible();
+  expect(calls).toBe(3);
+});
+
 test('React Access renewal reloads once when the session has no draft', async ({ page }) => {
   const state = await mockReactApi(page);
   state.authenticated = false;
@@ -1015,7 +931,7 @@ test('React updates remote modal timestamps and errors without losing the curren
   const first = '2026-12-01T00:00:00.000Z';
   const next = '2026-12-02T00:00:00.000Z';
   const setup = (updatedAt: string, nodeCount: number, lastErrorCode?: string) => {
-    const remoteSubscription = { host: 'provider.example', enabled: true, intervalHours: 24, nodeCount, lastErrorCode };
+    const remoteSubscription = { host: 'provider.example', intervalHours: 24, nodeCount, lastErrorCode };
     state.assets = [{ path, note: '', updatedAt, ...{ remoteSubscription } }];
     state.metadata[path] = { editor: { remoteSubscription } } as EntityMetadata;
   };
@@ -1122,7 +1038,7 @@ test('React previews, binds, refreshes, detaches and imports nodes', async ({ pa
   state.assets = [{ path, note: '' }];
   state.contents[path] = JSON.stringify({ inbounds, outbounds });
   const methods: string[] = [];
-  const config = { bindingId: 'a', host: 'provider.example', enabled: true, intervalHours: 24, nodeCount: 1, lastStatus: 'ok' };
+  const config = { bindingId: 'a', host: 'provider.example', intervalHours: 24, nodeCount: 1, lastStatus: 'ok' };
   await page.route('**/api/nodes/remote**', async route => {
     const request = route.request();
     const input = request.postDataJSON();
@@ -1262,41 +1178,47 @@ test('React profile filters preserve protocol semantics without overflowing mobi
   }
 });
 
-test('React sync pushes with the current revision after status preflight', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  const state = await mockReactApi(page);
-  await openApplication(page);
-  state.connected = true;
-
-  await page.getByRole('link', { name: '同步', exact: true }).click();
-  await expect(page.getByText('R2 有新修改', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '推送到 GitHub', exact: true }).click();
-
-  await expect.poll(() => state.syncRequests.length).toBe(1);
-  expect(state.syncRequests[0].postDataJSON()).toEqual({ expectedRevision: 'revision-1', resolution: 'safe' });
-});
-
-for (const locale of ['zh-CN', 'en-US']) {
-  test(`React sync warning counts render after a safe pull in ${locale}`, async ({ page }) => {
-    const state = await mockReactApi(page);
-    await openApplication(page);
-    state.connected = true;
-    state.syncStatus = 'remote-ahead';
-    if (locale === 'en-US') await page.getByRole('button', { name: '切换语言', exact: true }).click();
-    await page.route('**/api/github-sync/pull', async route => {
-      expect(route.request().postDataJSON()).toMatchObject({ resolution: 'safe' });
-      await route.fulfill({ json: { data: {
-        action: 'pulled', revision: 'revision-1', remoteRevision: 'remote-2', contentHash: 'remote-hash',
-        changes: { added: [], modified: [], deleted: [] }, warnings: ['orphan metadata ignored'],
-      } } });
-    });
-    await page.goto('/#/sync');
-    await page.getByRole('button', { name: locale === 'zh-CN' ? '从 GitHub 拉取' : 'Pull from GitHub', exact: true }).click();
-    await expect(page.getByText(locale === 'zh-CN' ? '已导入；1 处元数据引用需要核对。' : 'Imported with 1 metadata references to review.', { exact: true })).toBeVisible();
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+test('React backup downloads, validates, previews changes and confirms deletion', async ({ page }) => {
+  await mockReactApi(page);
+  const text = ['# Sing Sub', '```json', '{"version":1,"sourceRevision":"revision-1"}', '```',
+    '## Configs', '## Subscriptions', '## Nodes', '## Templates'].join('\n');
+  const writes: Request[] = [];
+  await page.route('**/api/backup/*', async route => {
+    const request = route.request();
+    if (request.url().endsWith('/download')) return route.fulfill({ json: { data: { text } } });
+    if (request.url().endsWith('/preview')) return route.fulfill({ json: { data: {
+      revision: writes.length ? 'revision-2' : 'revision-1', stale: Boolean(writes.length), unchanged: 0, issues: [],
+      changes: [{ name: writes.length ? 'Changed' : 'Legacy', section: 'Nodes', action: 'delete', before: '{"tag":"example"}' }],
+    } } });
+    writes.push(request);
+    if (writes.length === 1) return route.fulfill({ status: 409, json: { error: { code: 'REVISION_CONFLICT' } } });
+    return route.fulfill({ json: { data: { revision: 'revision-3' } } });
   });
-}
-
+  await page.goto('/#/backup');
+  await page.getByRole('button', { name: '下载备份' }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('dialog').getByRole('button', { name: '下载备份' }).click();
+  expect((await download).suggestedFilename()).toBe('sing-sub.md');
+  const select = (data: string) => page.locator('input[type=file]').setInputFiles({
+    name: 'sing-sub.md', mimeType: 'text/markdown', buffer: Buffer.from(data),
+  });
+  await select('invalid');
+  await expect(page.getByText(/文档结构错误/).first()).toBeVisible();
+  await select(text);
+  await page.getByRole('button', { name: /Legacy/ }).click();
+  await expect(page.getByText(/example/)).toBeVisible();
+  await page.getByRole('button', { name: '确认恢复' }).click();
+  expect(writes).toHaveLength(0);
+  await page.getByRole('dialog').getByRole('button', { name: '确认恢复' }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0].postDataJSON()).toEqual({ text, expectedRevision: 'revision-1', confirm: true });
+  await expect(page.getByRole('button', { name: /Changed/ })).toBeVisible();
+  expect(writes).toHaveLength(1);
+  await page.getByRole('button', { name: '确认恢复', exact: true }).first().click();
+  await page.getByRole('dialog').getByRole('button', { name: '确认恢复' }).click();
+  await expect.poll(() => writes.length).toBe(2);
+  expect(writes[1].postDataJSON().expectedRevision).toBe('revision-2');
+});
 
 test('React filter modes respond to clicks and keyboard before and after entering keywords', async ({ page }) => {
   const state = await mockReactApi(page);
@@ -1351,43 +1273,6 @@ test('React filter modes respond to clicks and keyboard before and after enterin
   await expect(modes.nth(1)).toHaveValue('排除');
   await page.screenshot({ path: test.info().outputPath('filter-modes.png'), fullPage: true });
 });
-
-for (const syncStatus of ['never', 'conflict', 'local-ahead', 'remote-ahead'] as const) {
-  for (const direction of ['push', 'pull'] as const) {
-    test('React sync confirms manual ' + direction + ' from ' + syncStatus, async ({ page }) => {
-      const state = await mockReactApi(page);
-      state.authenticated = true;
-      state.connected = true;
-      state.syncStatus = syncStatus;
-      await page.goto('/#/sync');
-      const button = page.getByRole('button', { name: direction === 'push' ? '推送到 GitHub' : '从 GitHub 拉取', exact: true });
-      await expect(button).toBeEnabled();
-      await button.click();
-      const safe = direction === 'push' ? syncStatus === 'local-ahead' : syncStatus === 'remote-ahead';
-      if (!safe) {
-        const dialog = page.getByRole('dialog', { name: '确认覆盖数据' });
-        await expect(dialog.getByText(direction === 'push' ? '用当前 R2 数据覆盖 GitHub 受管文件。' : '用 GitHub 内容覆盖当前 R2 数据。')).toBeVisible();
-        expect(state.syncRequests).toHaveLength(0);
-        await dialog.getByRole('button', { name: '取消', exact: true }).click();
-        await expect(dialog).toBeHidden();
-        expect(state.syncRequests).toHaveLength(0);
-        await button.click();
-        await dialog.getByRole('button', { name: '确认', exact: true }).click();
-      }
-      await expect.poll(() => state.syncRequests.length).toBe(1);
-      expect(new URL(state.syncRequests[0].url()).pathname).toBe('/api/github-sync/' + direction);
-      expect(state.syncRequests[0].postDataJSON()).toEqual({ expectedRevision: 'revision-1', resolution: safe ? 'safe' : 'overwrite' });
-      if (direction === 'pull') {
-        await expect(page.getByRole('button', { name: '从 GitHub 拉取', exact: true })).toBeEnabled();
-        const menu = page.getByRole('button', { name: '打开导航', exact: true });
-        if (await menu.isVisible()) await menu.click();
-        await page.getByRole('link', { name: '配置', exact: true }).click();
-        await expect(page.getByText('Pulled profile', { exact: true })).toBeVisible();
-      }
-    });
-  }
-}
-
 
 test('React shared card sorting saves workspace metadata, cancels, guards navigation, and stays reachable', async ({ page }) => {
   const state = await mockReactApi(page);
@@ -1572,6 +1457,33 @@ test('React profile order keeps revisions, retains failed drafts, and resolves c
   await page.reload(); await expect(page.getByRole('article').first()).toHaveAccessibleName('beta');
 });
 
+test('React ignores an obsolete template selection', async ({ page }) => {
+  const state = await mockReactApi(page);
+  state.templates = ['slow', 'latest'].map(name => ({ path: 'sing-sub/templates/' + name + '.json', note: '' }));
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route('**/api/assets/selection', async route => {
+    const slow = route.request().postDataJSON().template === state.templates[0].path;
+    if (slow) {
+      started.resolve();
+      await release.promise;
+    }
+    await route.fulfill({ json: { data: { revision: 'revision-1', nodes: [],
+      template: { outbounds: [{ type: 'urltest', tag: slow ? 'old-group' : 'new-group' }] } } } });
+  });
+  await openApplication(page);
+  await page.getByRole('button', { name: '新建配置', exact: true }).first().click();
+  const select = page.getByRole('combobox', { name: '模板', exact: true });
+  await select.click();
+  await page.getByRole('option', { name: 'slow', exact: true }).click();
+  await started.promise;
+  await select.click();
+  await page.getByRole('option', { name: 'latest', exact: true }).click();
+  await expect(page.getByRole('article', { name: 'new-group' })).toBeVisible();
+  release.resolve();
+  await expect(page.getByRole('article', { name: 'old-group' })).toHaveCount(0);
+});
+
 test('React profile save waits for the selected template and preserves rules', async ({ page }) => {
   const state = await mockReactApi(page);
   const template = 'sing-sub/templates/groups.json';
@@ -1580,7 +1492,7 @@ test('React profile save waits for the selected template and preserves rules', a
   state.contents[template] = JSON.stringify({ outbounds: [{ type: 'urltest', tag: 'proxy' }] });
   state.profiles = [{ name: 'alpha', order: 0, note: '', templateUrl: template, nodesPaths: [], rules, inboundRules: [] }];
   const releaseTemplate = Promise.withResolvers<void>();
-  await page.route('**/api/template?*', async route => {
+  await page.route('**/api/assets/selection', async route => {
     await releaseTemplate.promise;
     await route.fallback();
   });

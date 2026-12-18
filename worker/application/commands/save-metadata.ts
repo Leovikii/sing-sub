@@ -1,7 +1,6 @@
 import type { MetadataCommand, WorkspaceSnapshot } from '../../../shared';
 import { executeWorkspaceCommand } from './execute-workspace-command';
 import type { WorkspaceStore } from '../ports/workspace-store';
-import { markSyncLocalChange } from '../../domain/sync/sync-state';
 import { profilePath } from '../../lib/workspace-metadata';
 
 export function saveMetadata(store: WorkspaceStore<WorkspaceSnapshot>, command: MetadataCommand & {
@@ -16,7 +15,7 @@ export function saveMetadata(store: WorkspaceStore<WorkspaceSnapshot>, command: 
       command.paths.forEach((path, index) => { entities[path].order = index; });
       if (command.kind === 'configs') snapshot.profiles.forEach(profile => { profile.order = entities[profilePath(profile.name)].order!; });
       return { ...snapshot, revisionId: command.revisionId, previousRevisionId: command.expectedRevision,
-        createdAt: command.createdAt, sync: markSyncLocalChange(snapshot.sync, command.createdAt) };
+        createdAt: command.createdAt };
     },
   });
 }

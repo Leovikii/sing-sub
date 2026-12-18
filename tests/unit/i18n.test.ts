@@ -14,12 +14,12 @@ describe('i18n catalogs', () => {
   it('keeps Simplified Chinese and English keys in parity', () => {
     expect(messageKeys(enUS)).toEqual(messageKeys(zhCN));
   });
-  it('interpolates sync warning counts using the application placeholder syntax', async () => {
+  it('interpolates backup deletion counts using the application placeholder syntax', async () => {
     const i18n = createInstance();
     await i18n.init({ resources: { 'zh-CN': { translation: zhCN }, 'en-US': { translation: enUS } },
       lng: 'zh-CN', interpolation: { prefix: '{', suffix: '}', escapeValue: false } });
     for (const lng of ['zh-CN', 'en-US']) {
-      const message = i18n.t('sync.metadataWarnings', { lng, count: 3 });
+      const message = i18n.t('backup.deleteConfirm', { lng, count: 3 });
       expect(message).toContain('3');
       expect(message).not.toMatch(/[{}]/);
     }

@@ -1,12 +1,12 @@
 import { metadataSnapshot } from '../fakes/metadata-fixture';
 import { describe, expect, it } from 'vitest';
-import { entityMetadataSchema, portableMetadataSchema, workspaceSnapshotSchema } from '../../shared';
+import { entityMetadataSchema, workspaceSnapshotSchema } from '../../shared';
 import { projectWorkspace, persistCurrentWorkspace, splitAsset } from '../../worker/lib/workspace-metadata';
 
 describe('unified metadata boundary', () => {
   it('keeps one authoritative metadata section and preserves known times and business keys', () => {
     const result = persistCurrentWorkspace(metadataSnapshot());
-    expect(result.schemaVersion).toBe(5);
+    expect(result.schemaVersion).toBe(6);
     expect(result.profiles[0]).not.toHaveProperty('order');
     expect(result.profiles[0]).not.toHaveProperty('note');
     expect(result.assets.templates.base).not.toHaveProperty('updatedAt');
@@ -24,9 +24,8 @@ describe('unified metadata boundary', () => {
   it('rejects unknown fields, invalid times and metadata attached to the wrong kind', () => {
     expect(entityMetadataSchema.safeParse({ updatedAt: 'yesterday' }).success).toBe(false);
     expect(entityMetadataSchema.safeParse({ secret: 'no' }).success).toBe(false);
-    expect(portableMetadataSchema.safeParse({ schemaVersion: 1, entities: { 'sing-sub/nodes/a.json': { contentHash: 'a'.repeat(64), display: { outboundOrder: [] } } } }).success).toBe(false);
   });
-  it('rejects incomplete or mixed v5 snapshots without stripping legal business keys', () => {
+  it('rejects incomplete or mixed v6 snapshots without stripping legal business keys', () => {
     const valid = persistCurrentWorkspace(metadataSnapshot());
     expect(workspaceSnapshotSchema.safeParse(valid).success).toBe(true);
     const missing = structuredClone(valid); delete missing.metadata.entities['sing-sub/templates/base.json'];

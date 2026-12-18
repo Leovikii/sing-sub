@@ -1,0 +1,43 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react", "oxc"],
+  "ignorePatterns": ["dist/**", ".wrangler/**", "coverage/**", "test-results/**"],
+  "categories": { "correctness": "error" },
+  "rules": {
+    "no-unused-vars": ["warn", { "argsIgnorePattern": "^_" }],
+    "no-unused-expressions": "error",
+    "no-array-constructor": "error",
+    "no-useless-catch": "warn",
+    "prefer-const": "warn",
+    "preserve-caught-error": "warn"
+  },
+  "overrides": [
+    {
+      "files": ["src/**/*.ts", "src-react/**/*.{ts,tsx}"],
+      "rules": {
+        "no-restricted-imports": ["error", { "patterns": ["worker/**", "**/worker/**"] }],
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "warn",
+        "react/only-export-components": ["error", { "allowConstantExport": true }],
+        "react/static-components": "error",
+        "react/use-memo": "error",
+        "react/preserve-manual-memoization": "error",
+        "react/incompatible-library": "warn",
+        "react/immutability": "error",
+        "react/globals": "error",
+        "react/refs": "error",
+        "react/set-state-in-effect": "error",
+        "react/error-boundaries": "error",
+        "react/purity": "error",
+        "react/set-state-in-render": "error",
+        "react/unsupported-syntax": "warn"
+      }
+    },
+    {
+      "files": ["worker/application/**/*.ts", "worker/domain/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": ["error", { "patterns": ["**/infrastructure/**", "**/http/**"] }]
+      }
+    }
+  ]
+}

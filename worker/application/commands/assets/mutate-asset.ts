@@ -5,9 +5,9 @@ import type { EntityEditMetadata, RemoteSubscription } from '../../../../shared'
 import { jsonAssetSchema, type JsonAsset, type WorkspaceSnapshot } from '../../../../shared';
 import { parseManagedAssetPath } from '../../../domain/assets/managed-asset-path';
 import { executeWorkspaceCommand } from '../execute-workspace-command';
-import { AssetAlreadyExistsError, AssetNotFoundError } from '../../errors/asset-errors';
-import type { WorkspaceStore } from '../../ports/workspace-store';
-import { markSyncLocalChange } from '../../../domain/sync/sync-state';
+import { canonicalJson } from '../../../domain/revisions/canonical-json';
+import { AssetAlreadyExistsError, AssetNotFoundError, InvalidAssetMetadataError } from '../../errors/asset-errors';
+import type { WorkspaceRead, WorkspaceStore } from '../../ports/workspace-store';
 
 interface AssetMutationBase {
   workspaceId: string;
@@ -44,12 +44,19 @@ function updateProfileReferences(snapshot: WorkspaceSnapshot, kind: 'nodes' | 't
 }
 
 export async function saveManagedAsset(store: WorkspaceStore<WorkspaceSnapshot>, vault: RemoteStore, command: SaveAssetCommand,
-  change?: { config: RemoteSubscription; source?: RemoteSource } | null) {
+  change?: { config: RemoteSubscription; source?: RemoteSource } | null, loaded?: WorkspaceRead<WorkspaceSnapshot>) {
   const from = command.oldPath ?? command.path;
-  const current = await store.read(command.workspaceId);
+  const current = loaded ?? await store.read(command.workspaceId);
   if (current.revision !== command.expectedRevision) throw new WorkspaceConflictError(command.expectedRevision, current.revision);
   const metadata = current.snapshot.metadata?.entities[from];
   const old = metadata?.editor?.remoteSubscription;
+  if (old && change === undefined) {
+    const existing = Object.values(current.snapshot.assets.nodes).find(asset => asset.path === from);
+    const outbounds = (value: unknown) => value && typeof value === 'object' && 'outbounds' in value ? value.outbounds : [];
+    if (canonicalJson(outbounds(existing?.content)) !== canonicalJson(outbounds(command.asset.content))) {
+      throw new InvalidAssetMetadataError('Detach the subscription before editing generated outbounds');
+    }
+  }
   let config = change === undefined ? old : change?.config;
   let source = change?.source;
   if (old && config && from !== command.path && !source) {
@@ -65,7 +72,7 @@ export async function saveManagedAsset(store: WorkspaceStore<WorkspaceSnapshot>,
   const edit = { ...command.metadata, editor: Object.keys(editor).length ? editor : undefined };
   let result;
   try {
-    result = await saveAsset(store, { ...command, metadata: edit });
+    result = await saveAsset(store, { ...command, metadata: edit }, current);
   } catch (error) {
     if (source && config) {
       // If the response was lost after head CAS, keep the live credential.
@@ -79,12 +86,13 @@ export async function saveManagedAsset(store: WorkspaceStore<WorkspaceSnapshot>,
   return result;
 }
 
-export function saveAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: SaveAssetCommand) {
+export function saveAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: SaveAssetCommand, current?: WorkspaceRead<WorkspaceSnapshot>) {
   const target = parseManagedAssetPath(command.path);
   const source = command.oldPath ? parseManagedAssetPath(command.oldPath) : target;
   if (!target || !source || target.kind !== source.kind) throw new Error('Invalid asset path');
   const asset = jsonAssetSchema.parse({ ...command.asset, path: command.path });
   return executeWorkspaceCommand(store, {
+    current,
     workspaceId: command.workspaceId,
     expectedRevision: command.expectedRevision,
     update: snapshot => {
@@ -108,7 +116,6 @@ export function saveAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: Sav
         revisionId: command.revisionId,
         previousRevisionId: command.expectedRevision,
         createdAt: command.createdAt,
-        sync: markSyncLocalChange(snapshot.sync, command.createdAt),
       };
     },
   });
@@ -132,7 +139,6 @@ export async function deleteAsset(store: WorkspaceStore<WorkspaceSnapshot>, comm
         revisionId: command.revisionId,
         previousRevisionId: command.expectedRevision,
         createdAt: command.createdAt,
-        sync: markSyncLocalChange(snapshot.sync, command.createdAt),
       };
     },
   });

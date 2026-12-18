@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { formatBackup, parseBackup } from '../../shared/backup';
 import worker from '../../worker';
 import type { Env } from '../../worker/types';
 import { accessAssertion, accessBindings, stubAccessKeys } from '../fakes/cloudflare-access';
@@ -6,7 +7,6 @@ import { InMemoryR2Bucket } from '../fakes/in-memory-r2-bucket';
 import { R2WorkspaceStore } from '../../worker/infrastructure/r2/r2-workspace-store';
 import { R2PrivateMetadataStore } from '../../worker/infrastructure/r2/r2-private-metadata-store';
 import { r2ObjectKeys } from '../../worker/infrastructure/r2/r2-object-keys';
-import { exportSyncBusinessFiles } from '../../worker/application/sync/export-workspace';
 import { WorkspaceConflictError } from '../../worker/application/errors/workspace-conflict';
 
 const path = 'sing-sub/nodes/test.json';
@@ -30,8 +30,12 @@ async function setup() {
   const api = async (endpoint: string, method = 'GET', payload?: object, status = 200) => {
     const response = await worker.fetch(new Request('https://app.example' + endpoint, { method, headers, body: JSON.stringify(payload) }), env);
     const body = await response.text();
-    expect(body).not.toContain('never-return');
-    expect(body).not.toContain(userAgent);
+    if (endpoint === '/api/backup/download') {
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    } else {
+      expect(body).not.toContain('never-return');
+      expect(body).not.toContain(userAgent);
+    }
     expect(response.status).toBe(status);
     const parsed = JSON.parse(body);
     return parsed.data ?? parsed.error;
@@ -46,6 +50,173 @@ async function setup() {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('remote subscriptions', () => {
+  it('exports only subscription inputs, previews offline and restores with CAS', async () => {
+    const { api, bind, request, store, source, credentials } = await setup();
+    const bound = await bind();
+    const { text } = await api('/api/backup/download', 'POST');
+    expect(text).toContain(url);
+    expect(text).toContain(userAgent);
+    expect(text).not.toMatch(/proxy.example|bindingId|subscriptionInfo|ciphertext/);
+    const preview = (text: string) => api('/api/backup/preview', 'POST', { text });
+    const apply = (text: string, expectedRevision: string, status = 200) =>
+      api('/api/backup/restore', 'POST', { text, expectedRevision, confirm: true }, status);
+    expect((await preview(text)).changes).toEqual([]);
+    expect((await apply(text, bound.revision)).revision).toBe(bound.revision);
+    const edit = text.replace('"intervalHours": 24', '"intervalHours": 72');
+    expect((await preview(edit)).changes).toHaveLength(1);
+    const result = await apply(edit, bound.revision);
+    expect(result.revision).not.toBe(bound.revision);
+    expect(request).toHaveBeenCalledOnce();
+    await apply(text, bound.revision, 409);
+    await apply('invalid', result.revision, 400);
+    const next = edit.replace('never-return', 'other-secret');
+    const before = await credentials();
+    expect((await preview(next)).stale).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
+    source.body = 'empty';
+    await apply(next, result.revision, 422);
+    expect((await store.read('primary')).revision).toBe(result.revision);
+    expect(await credentials()).toBe(before);
+    source.body = 'http://other.example:8080#Other';
+    const saved = await apply(next, result.revision);
+    expect(saved.revision).not.toBe(result.revision);
+    expect(await credentials()).not.toContain('other-secret');
+    expect((await api('/api/backup/download', 'POST')).text).toContain('other-secret');
+  });
+  it('keeps the Cron revision and removes only staged credentials on a restore race', async () => {
+    const { api, bind, request, store, source, credentials, cron } = await setup();
+    const bound = await bind();
+    const original = await credentials();
+    const file = await api('/api/backup/download', 'POST');
+    const text = file.text.replace('never-return', 'different');
+    const preview = await api('/api/backup/preview', 'POST', { text });
+    expect(preview.revision).toBe(bound.revision);
+    source.body = 'http://proxy.example:8080#cron';
+    request.mockImplementationOnce(async () => {
+      await cron(25);
+      return new Response('http://proxy.example:8080#restore');
+    });
+    await api('/api/backup/restore', 'POST', { text, expectedRevision: preview.revision, confirm: true }, 409);
+    const { snapshot } = await store.read('primary');
+    expect(snapshot.previousRevisionId).toBe(bound.revision);
+    expect(snapshot.assets.nodes.test.content).toMatchObject({ outbounds: [{ tag: 'cron' }] });
+    expect(await credentials()).toBe(original);
+    expect((await api('/api/backup/download', 'POST')).text).toContain(url);
+  });
+
+  it('rebuilds a subscription on a fresh instance in a single revision', async () => {
+    const original = await setup();
+    const bound = await original.bind();
+    const initial = await original.api('/api/backup/download', 'POST');
+    const { data } = parseBackup(initial.text);
+    data.entries.push(
+      { section: 'Nodes', name: 'manual', note: 'local', content: { outbounds: [{ type: 'direct', tag: 'direct' }] } },
+      { section: 'Templates', name: 'base', note: '', content: { outbounds: [{ type: 'selector', tag: 'proxy', outbounds: [] }] } },
+      { section: 'Configs', name: 'home', note: 'keep', content: { template: 'base', nodes: ['manual', 'test'],
+        rules: [{ group: 'proxy', filters: [] }], inboundRules: [] } },
+    );
+    data.nodeOrder = ['manual', 'test'];
+    const source = await original.api('/api/backup/restore', 'POST', {
+      text: formatBackup(data), expectedRevision: bound.revision, confirm: true,
+    });
+    const { text } = await original.api('/api/backup/download', 'POST');
+    const target = await setup();
+    target.env.SUBSCRIPTION_SIGNING_SECRET = secret + '-different';
+    const preview = await target.api('/api/backup/preview', 'POST', { text });
+    expect(preview).toMatchObject({ stale: true, issues: [], revision: target.revision });
+    expect(target.request).not.toHaveBeenCalled();
+    const saved = await target.api('/api/backup/restore', 'POST', { text, expectedRevision: preview.revision, confirm: true });
+    expect(target.request).toHaveBeenCalledOnce();
+    expect((await target.store.read('primary')).snapshot.previousRevisionId).toBe(target.revision);
+    expect(await target.credentials()).not.toContain(url);
+    const copy = await target.api('/api/backup/download', 'POST');
+    expect(copy.text).toBe(text.replace(source.revision, saved.revision));
+  });
+
+  it('reads a template and ten node sets in order in one authenticated snapshot', async () => {
+    const { api, bucket, revision } = await setup();
+    const route = '/api/assets/selection';
+    const template = 'sing-sub/templates/main.json';
+    const nodes = Array.from({ length: 10 }, (_, index) => 'sing-sub/nodes/edge' + index + '.json');
+    let expectedRevision = revision;
+    for (const item of [template, ...nodes]) {
+      const content = JSON.stringify({ outbounds: [{ type: 'http', tag: 'same', server: item }] });
+      expectedRevision = (await api('/api/file', 'PUT', { path: item, expectedRevision, content })).revision;
+    }
+    const reads = vi.spyOn(bucket, 'get');
+    const result = await api(route, 'POST', { template, nodes: nodes.reverse() });
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(result.revision).toBe(expectedRevision);
+    expect(result.template.outbounds[0].server).toBe(template);
+    expect(result.nodes.map((set: { outbounds: { server: string }[] }) => set.outbounds[0].server)).toEqual(nodes);
+    expect(await api(route, 'POST', { template: '', nodes: [] })).toEqual({ revision: expectedRevision, template: null, nodes: [] });
+    await api(route, 'POST', { template, nodes: [path] }, 404);
+    await api(route, 'POST', { template, nodes: [template] }, 400);
+    await api(route, 'POST', { template: '../main.json', nodes }, 400);
+  });
+  it.each(['delete', 'detach', 'replace', 'rename'])('retries failed cleanup after %s without deleting the new binding', async operation => {
+    const { api, bucket, bind, store, cron, credentials } = await setup();
+    const { revision } = await bind();
+    await api(base + '/refresh', 'POST', { path, expectedRevision: revision });
+    const vault = new R2PrivateMetadataStore(bucket, secret);
+    const [oldId] = Object.keys(await vault.observations('primary'));
+    expect(oldId).toBeTruthy();
+    const put = bucket.put.bind(bucket);
+    const write = vi.spyOn(bucket, 'put').mockImplementation((key, body, options) =>
+      key === r2ObjectKeys.privateCredentials('primary') && !String(body).includes(oldId)
+        ? Promise.resolve(null) : put(key, body, options));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const next = 'sing-sub/nodes/changed.json';
+    const result = operation === 'delete'
+      ? await api('/api/file?path=' + path + '&expectedRevision=' + revision, 'DELETE')
+      : operation === 'detach' ? await api(base, 'DELETE', { path, expectedRevision: revision })
+      : operation === 'rename' ? await api(base, 'PUT', { path: next, oldPath: path, expectedRevision: revision })
+      : await bind(revision);
+    expect((await store.read('primary')).revision).toBe(result.revision);
+    expect(result.revision).not.toBe(revision);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('deferred'));
+    expect(await credentials()).toContain(oldId);
+    write.mockRestore();
+    const rebound = await bind(result.revision);
+    await cron(1);
+    await cron(2);
+    expect(await credentials()).not.toContain(oldId);
+    expect(await vault.observations('primary')).not.toHaveProperty(oldId);
+    expect((await store.read('primary')).revision).toBe(rebound.revision);
+    await api(base + '/preview', 'POST', { path });
+    if (operation === 'rename') await api(base + '/preview', 'POST', { path: next });
+  });
+
+  it('recognizes a committed head after losing its response', async () => {
+    const { bucket, bind, store, api } = await setup();
+    const put = bucket.put.bind(bucket);
+    vi.spyOn(bucket, 'put').mockImplementation(async (key, body, options) => {
+      const result = await put(key, body, options);
+      if (key === r2ObjectKeys.head('primary')) throw new Error('lost response');
+      return result;
+    });
+    const saved = await bind();
+    expect((await store.read('primary')).revision).toBe(saved.revision);
+    await api(base + '/preview', 'POST', { path });
+  });
+
+  it('reads one head and one snapshot for each asset save and binding', async () => {
+    const { api, bucket, revision, bind } = await setup();
+    const reads = vi.spyOn(bucket, 'get');
+    const check = (privateReads: number) => {
+      const keys = reads.mock.calls.map(([key]) => key);
+      expect(keys.filter(key => key === r2ObjectKeys.head('primary'))).toHaveLength(1);
+      expect(keys.filter(key => key.includes('/revisions/'))).toHaveLength(1);
+      expect(keys.filter(key => key.includes('/private/'))).toHaveLength(privateReads);
+      reads.mockClear();
+    };
+    const node = await api('/api/file', 'PUT', { path, expectedRevision: revision, content: '{}' });
+    check(0);
+    const template = await api('/api/file', 'PUT', { path: path.replace('/nodes/', '/templates/'), expectedRevision: node.revision, content: '{}' });
+    check(0);
+    await bind(template.revision);
+    check(1);
+  });
   it('cleans legacy resolver references once on refresh and preserves inbounds', async () => {
     const { api, source, store, bind } = await setup();
     await bind();
@@ -81,14 +252,11 @@ describe('remote subscriptions', () => {
     const inbounds = [{ type: 'mixed', tag: 'lan' }];
     const local = await api('/api/file', 'PUT', { path, expectedRevision: revision, content: JSON.stringify({ inbounds }) });
     const bound = await bind(local.revision);
+    await api('/api/file', 'PUT', { path, expectedRevision: bound.revision, content: '{"outbounds":[]}' }, 400);
     const encrypted = await credentials();
     expect(encrypted).toContain('ciphertext');
     expect(encrypted).not.toContain('never-return');
     expect(encrypted).not.toContain(userAgent);
-    const exported = JSON.stringify(await exportSyncBusinessFiles((await store.read('primary')).snapshot));
-    expect(exported).not.toContain('never-return');
-    expect(exported).not.toContain(userAgent);
-    expect(exported).not.toContain('ciphertext');
     const file = await api('/api/file?path=' + path);
     expect(JSON.parse(file.content)).toMatchObject({ inbounds, outbounds: [{ tag: 'HK' }] });
     source.usage = 91;
@@ -113,18 +281,14 @@ describe('remote subscriptions', () => {
     expect(JSON.parse(unbound.content).inbounds).toEqual(inbounds);
   });
 
-  it('keeps encrypted PAT data independent of rotation and permits recovery and deletion', async () => {
-    const { api, bucket, bind, env, credentials } = await setup();
-    const vault = new R2PrivateMetadataStore(bucket, secret);
-    await vault.create({ workspaceId: 'primary', schemaVersion: 1, updatedAt: new Date().toISOString(),
-      github: { pat: 'local-only', owner: 'a', repo: 'r', defaultBranch: 'main' } });
+  it('permits recovery and deletion after key rotation', async () => {
+    const { api, bind, env, credentials } = await setup();
     const bound = await bind();
     env.SUBSCRIPTION_SIGNING_SECRET = secret + '-rotated';
     expect((await api(base + '/refresh', 'POST', { path, expectedRevision: bound.revision }, 422)).code).toBe('REMOTE_CREDENTIAL');
     const replaced = await bind(bound.revision);
     await api('/api/file?path=' + path + '&expectedRevision=' + replaced.revision, 'DELETE');
     expect(await credentials()).not.toContain(path);
-    expect((await vault.read('primary'))?.credentials.github?.pat).toBe('local-only');
   });
 
   it('rejects stale writes, rolls back only the staged credential and binds ciphertext to the path', async () => {

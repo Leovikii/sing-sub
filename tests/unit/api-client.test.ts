@@ -65,11 +65,38 @@ describe('typed API client', () => {
     }
   });
 
-  it.each([401, 403])('recognizes an HTML %s Access response', async (status) => {
+  it.each([401])('recognizes an HTML %s Access response', async (status) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html></html>', {
       status, headers: { 'Content-Type': 'Text/HTML' },
     })));
     await expect(apiRequest('/api/bootstrap')).rejects.toMatchObject({ status: 401, code: 'NOT_AUTHENTICATED' });
+  });
+
+  it.each([
+    [403, { 'cf-mitigated': 'challenge' }, 'ACCESS_CHALLENGE'],
+    [403, {}, 'FORBIDDEN'],
+  ] as const)('keeps the session on %s with %j', async (status, headers, code) => {
+    const handler = vi.fn();
+    const unsubscribe = onApiUnauthorized(handler);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('secret', { status, headers: { ...headers, 'Content-Type': 'text/html' } })));
+    await expect(apiRequest('/api/bootstrap')).rejects.toMatchObject({ status, code });
+    expect(handler).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it.each(['ACCESS_AUDIENCE_MISMATCH', 'ACCESS_BINDINGS_INVALID', 'ACCESS_ISSUER_MISMATCH'])('retains only safe diagnostics for %s', async reason => {
+    const handler = vi.fn();
+    const unsubscribe = onApiUnauthorized(handler);
+    const fetch = vi.fn().mockResolvedValue(Response.json({
+      error: { code: 'NOT_AUTHENTICATED', requestId: 'id1', details: { reason, message: 'secret' } },
+    }, { status: 401 }));
+    vi.stubGlobal('fetch', fetch);
+    const error = await apiRequest('/api/bootstrap').catch(error => error);
+    expect(error).toMatchObject({ code: 'ACCESS_CONFIGURATION', requestId: 'id1' });
+    expect(error.details).toEqual({ reason });
+    expect(fetch.mock.calls[0][1].headers['X-Requested-With']).toBe('XMLHttpRequest');
+    expect(handler).not.toHaveBeenCalled();
+    unsubscribe();
   });
 
   it('recognizes an opaque redirect but leaves a keys outage in the ordinary error path', async () => {

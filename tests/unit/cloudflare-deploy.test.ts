@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { coversWorkerEntry } from '../../scripts/configure-cloudflare-access.mjs';
 import { deployCloudflare, parseSecretNames } from '../../scripts/deploy-cloudflare.mjs';
 
 const accountId = '1'.repeat(32);
@@ -29,9 +30,9 @@ const missing = () => Response.json({ success: false, errors: [{ code: 10007 }] 
 const wrangler = (code = 0, stdout = '', stderr = '') => ({ code, stdout, stderr });
 const listSecrets = (current: string[]) => wrangler(0, JSON.stringify(current.map(name => ({ name }))));
 
-function fixture(options: { existing?: boolean; existingSecret?: boolean; conflictingApp?: boolean; forbidden?: boolean; probeFailures?: number; legacyApp?: boolean; wrongAdmin?: boolean; retryPasskey?: boolean; reusablePolicy?: boolean; shortPolicy?: boolean; organizationDuration?: string } = {}) {
+function fixture(options: { custom?: 'ok' | 'offline' | 'wrong'; precreated?: boolean; existing?: boolean; splitLogin?: boolean; overlap?: boolean; existingSecret?: boolean; conflictingApp?: boolean; forbidden?: boolean; probeFailures?: number; legacyApp?: boolean; wrongAdmin?: boolean; retryPasskey?: boolean; reusablePolicy?: boolean; shortPolicy?: boolean; organizationDuration?: string } = {}) {
   let installed = Boolean(options.existing);
-  let bucketExists = installed;
+  let bucketExists = installed || Boolean(options.precreated);
   const organizationDesign = { header_text: 'Existing design' };
   let organization = installed
     ? { name: 'Existing team', auth_domain: issuer, login_design: organizationDesign, session_duration: options.organizationDuration ?? '240h',
@@ -53,7 +54,7 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
     policy = [options.wrongAdmin ? { ...legacyPolicy, include: [{ email: { email: 'other@example.com' } }] } : legacyPolicy];
     if (options.shortPolicy) policy = [{ ...legacyPolicy, session_duration: '6h' }];
   }
-  let workerExists = installed || Boolean(options.conflictingApp);
+  let workerExists = installed || Boolean(options.precreated) || Boolean(options.conflictingApp);
   const calls: string[] = [];
   const uploaded: Record<string, string>[] = [];
 
@@ -61,14 +62,15 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
     const url = new URL(input);
     const method = init?.method ?? 'GET';
     calls.push(method + ' ' + url.pathname);
-    if (url.origin === origin) {
+    if (url.origin === origin || url.hostname === 'custom.example') {
+      if (url.hostname === 'custom.example' && options.custom === 'offline') throw new Error('offline');
       if (url.pathname === '/') probeAttempts++;
       if (probeAttempts <= (options.probeFailures ?? 0)) return Response.json({});
       if (url.pathname.startsWith('/sub/')) {
         expect(new Headers(init?.headers).get('User-Agent')).toContain('sing-box');
         return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
       }
-      return new Response(null, { status: 302, headers: { Location: issuer + '/cdn-cgi/access/login/sing-sub' } });
+      return new Response(null, { status: 302, headers: { Location: issuer + '/cdn-cgi/access/login/' + (options.splitLogin && url.pathname === '/api/bootstrap' ? 'other' : 'sing-sub') + '?aud=' + (url.hostname === 'custom.example' && options.custom === 'wrong' ? 'other' : audience) } });
     }
 
     const token = url.pathname.startsWith(scope + '/access/') ? accessToken : workerToken;
@@ -80,7 +82,7 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
       case scope + '/workers/scripts/sing-sub/deployments':
         return success({ deployments: installed ? [{ id: 'deployment' }] : [] });
       case scope + '/workers/domains':
-        return success([]);
+        return success(options.custom ? [{ hostname: 'custom.example', service: 'sing-sub', environment: 'production' }] : []);
       case scope + '/r2/buckets/sing-sub-data':
         return bucketExists ? success({ name: 'sing-sub-data' }) : missing();
       case scope + '/r2/buckets':
@@ -92,11 +94,8 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
         if (options.forbidden) return Response.json({ success: false, errors: [{ code: 10000 }] }, { status: 403 });
         if (method === 'POST') {
           expect(body.name).toBe('Sing Sub');
-          expect(body.session_duration).toBe('168h');
-          expect(body.login_design).toEqual({
-            header_text: 'Sing Sub', background_color: '#181825', text_color: '#cdd6f4',
-            logo_path: expect.stringMatching(/^https:\/\/raw\.githubusercontent\.com\/Leovikii\/sing-sub\/[a-f0-9]{40}\/public\/favicon\.svg$/),
-          });
+          expect(body.session_duration).toBe('720h');
+          expect(body).not.toHaveProperty('login_design');
           organization = { ...body, auth_domain: issuer };
         }
         if (method === 'PUT') {
@@ -143,13 +142,14 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
         return success(configured);
       }
       case scope + '/access/apps':
+        if (options.overlap) return success([{ name: 'other', domain: '*.team.workers.dev/api' }]);
         if (method !== 'POST') return success(app ? [options.conflictingApp ? app : { id: app.id, name: app.name }] : []);
         expect(workerExists).toBe(true);
         expect(body.destinations).toEqual([destination]);
         expect(body.allowed_idps).toEqual(loginIds);
         expect(body.allow_authenticate_via_warp).toBe(false);
         expect(body.auto_redirect_to_identity).toBe(false);
-        expect(body).toMatchObject({ session_duration: '24h', same_site_cookie_attribute: 'lax', http_only_cookie_attribute: true, enable_binding_cookie: false });
+        expect(body).toMatchObject({ session_duration: '720h', same_site_cookie_attribute: 'lax', http_only_cookie_attribute: true, enable_binding_cookie: false });
         expect(body.policies).toMatchObject([{ decision: 'allow', include: [{ email: { email: 'admin@example.com' } }] }]);
         expect(body.policies[0]).not.toHaveProperty('session_duration');
         policy = [{ ...body.policies[0], id: 'admin-policy' }];
@@ -159,8 +159,8 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
         if (method === 'PUT') {
           expect(body.allowed_idps).toEqual(loginIds);
           expect(body.destinations).toEqual([destination]);
-          expect(body).toMatchObject({ session_duration: '24h', same_site_cookie_attribute: 'lax', http_only_cookie_attribute: true, enable_binding_cookie: true });
-          expect(body.policies).toEqual([options.reusablePolicy ? { id: legacyPolicy.id } : legacyPolicy]);
+          expect(body).toMatchObject({ session_duration: '12h', same_site_cookie_attribute: 'lax', http_only_cookie_attribute: true, enable_binding_cookie: true });
+          expect(body.policies).toEqual([options.reusablePolicy ? { id: legacyPolicy.id } : policy[0]]);
           app = { ...app, ...body };
         }
         return success(app);
@@ -198,16 +198,51 @@ function fixture(options: { existing?: boolean; existingSecret?: boolean; confli
 }
 
 describe('Cloudflare deployment', () => {
-  it('uses the preconfigured bindings for ordinary Workers Builds updates', async () => {
-    const run = vi.fn(async (args: string[]) => args[0] === 'secret' ? listSecrets(names) : wrangler());
-    const request = vi.fn();
-    expect(await deployCloudflare({ run, request, environment: {} })).toEqual({ configuredAccess: false });
-    expect(run.mock.calls.map(([args]) => args)).toEqual([['secret', 'list', '--format', 'json'], ['deploy']]);
-    expect(request).not.toHaveBeenCalled();
-
-    await expect(deployCloudflare({ run: async () => listSecrets(['SUBSCRIPTION_SIGNING_SECRET']), environment: {} }))
-      .rejects.toThrow('Install Access first');
+  it.each([accessToken, 'expired', 'revoked', undefined])('skips setup on ordinary updates with %s', async token => {
+    const f = fixture({ existing: true, legacyApp: true });
+    const result = await deployCloudflare({ ...f.args, environment: { ...environment,
+      SING_SUB_ACCESS_API_TOKEN: token, SING_SUB_ADMIN_EMAIL: token ? 'invalid' : undefined } });
+    expect(result).toEqual({ configuredAccess: false });
+    expect(f.calls.some(call => call.includes('/access/'))).toBe(false);
+    expect(f.calls.at(-1)).toBe('wrangler deploy');
+    expect(f.uploaded).toEqual([]);
     expect(() => parseSecretNames('{}')).toThrow('invalid Worker secret list');
+  });
+
+  it('stops an upgrade when the Worker secret list cannot be read', async () => {
+    const f = fixture({ existing: true });
+    f.run.mockResolvedValueOnce(wrangler(1));
+    await expect(deployCloudflare(f.args)).rejects.toThrow('Unable to inspect Worker secrets');
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(f.calls.every(call => call.startsWith('GET ') && !call.includes('/access/'))).toBe(true);
+  });
+
+  it('detects domain and route overrides before changing providers', async () => {
+    const origins = ['https://app.example.com'];
+    for (const domain of ['app.example.com', '*.example.com/api', 'app.example.com/api/*']) {
+      expect(coversWorkerEntry({ destinations: [{ type: 'public', uri: domain }] }, origins)).toBe(true);
+    }
+    for (const domain of ['other.example.com', 'app.example.com/unrelated']) {
+      expect(coversWorkerEntry({ domain }, origins)).toBe(false);
+    }
+    const f = fixture({ overlap: true });
+    await expect(deployCloudflare(f.args)).rejects.toThrow('covers a Worker entry');
+    expect(f.calls.some(call => call.includes('identity_providers') || call.startsWith('wrangler deploy'))).toBe(false);
+  });
+
+  it('checks both entrances and reuses platform resources', async () => {
+    const f = fixture({ custom: 'ok', precreated: true });
+    expect(await deployCloudflare(f.args)).toMatchObject({ createdBucket: false });
+    expect(f.calls.filter(call => call === 'GET /api/bootstrap')).toHaveLength(2);
+    expect(f.calls).not.toContain('POST ' + scope + '/workers/workers');
+  });
+
+  it.each(['offline', 'wrong'] as const)('rejects a custom entrance when %s', async custom => {
+    await expect(deployCloudflare(fixture({ custom }).args)).rejects.toThrow('verification failed for https://custom.example');
+  });
+
+  it('rejects divergent login targets within one team', async () => {
+    await expect(deployCloudflare(fixture({ splitLogin: true }).args)).rejects.toThrow('/api/bootstrap');
   });
 
   it('bootstraps a new account, installs Access before publishing and reuses it on retry', async () => {
@@ -218,11 +253,11 @@ describe('Cloudflare deployment', () => {
     expect(f.calls.indexOf('POST ' + scope + '/access/apps')).toBeLessThan(
       f.calls.indexOf('wrangler deploy --secrets-file temporary-secrets.json'));
     expect(f.calls).toContain('GET /sub/s2.AAAAAAAAAAAAAAAAAAAAAA/deployment-probe.json');
-    expect(await deployCloudflare(f.args)).toEqual({ configuredAccess: true, createdBucket: false, origin });
+    expect(await deployCloudflare(f.args)).toEqual({ configuredAccess: false });
     expect(f.calls.filter(call => call === 'POST ' + scope + '/access/apps')).toHaveLength(1);
     expect(f.calls.filter(call => call === 'POST ' + scope + '/access/organizations')).toHaveLength(1);
     expect(f.calls.filter(call => call === 'POST ' + scope + '/access/identity_providers')).toHaveLength(2);
-    expect(f.uploaded[1]).toEqual({ ACCESS_ISSUER: issuer, ACCESS_AUDIENCE: audience });
+    expect(f.uploaded).toHaveLength(1);
     expect(f.run.mock.calls.every(([, config]) => config?.environment?.CLOUDFLARE_API_TOKEN === workerToken)).toBe(true);
   });
 
@@ -231,7 +266,7 @@ describe('Cloudflare deployment', () => {
     await expect(deployCloudflare({ ...f.args, environment: {
       CLOUDFLARE_ACCOUNT_ID: accountId, SING_SUB_ADMIN_EMAIL: environment.SING_SUB_ADMIN_EMAIL,
       SING_SUB_ACCESS_API_TOKEN: accessToken,
-    } })).resolves.toMatchObject({ configuredAccess: true });
+    } })).resolves.toMatchObject({ configuredAccess: false });
     expect(f.run.mock.calls[0][0]).toEqual(['auth', 'token', '--json']);
     expect(f.run.mock.calls.at(-1)?.[1]?.environment?.CLOUDFLARE_API_TOKEN).toBeUndefined();
   });
@@ -241,14 +276,15 @@ describe('Cloudflare deployment', () => {
     await expect(deployCloudflare({ ...f.args, environment: {
       CLOUDFLARE_API_TOKEN: workerToken, SING_SUB_ADMIN_EMAIL: environment.SING_SUB_ADMIN_EMAIL,
     } })).rejects.toThrow('SING_SUB_ACCESS_API_TOKEN');
-    expect(f.request).not.toHaveBeenCalled();
+    expect(f.calls.every(call => call.startsWith('GET '))).toBe(true);
     expect(f.run).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('upgrades in place and reuses both providers (reusable policy: %s)', async (reusablePolicy) => {
     const f = fixture({ existing: true, legacyApp: true, reusablePolicy });
-    await deployCloudflare(f.args);
-    await deployCloudflare(f.args);
+    const args = { ...f.args, environment: { ...environment, SING_SUB_RECONFIGURE_ACCESS: '1' } };
+    await deployCloudflare(args);
+    await deployCloudflare(args);
     expect(f.calls.filter(call => call === 'PUT ' + scope + '/access/apps/managed-app')).toHaveLength(1);
     expect(f.calls.filter(call => call === 'PUT ' + scope + '/access/identity_providers/passkey-idp')).toHaveLength(1);
     expect(f.calls).not.toContain('POST ' + scope + '/access/identity_providers');
@@ -257,22 +293,11 @@ describe('Cloudflare deployment', () => {
     expect(f.uploaded).toEqual(Array(2).fill({ ACCESS_ISSUER: issuer, ACCESS_AUDIENCE: audience }));
   });
 
-  it('raises a shorter shared organization duration only once', async () => {
-    const f = fixture({ existing: true, legacyApp: true, organizationDuration: '24h0m0s' });
-    const args = { ...f.args, environment: { ...environment, SING_SUB_ACCESS_GLOBAL_SESSION_DURATION: '720h' } };
-    await deployCloudflare(args);
-    await deployCloudflare(args);
-    const updates = f.request.mock.calls.filter(([url, init]) => url.endsWith('/access/organizations') && init?.method === 'PATCH');
-    expect(updates).toHaveLength(1);
-    expect(JSON.parse(String(updates[0][1]?.body))).toEqual({ session_duration: '720h' });
-    const reads = f.calls.filter(call => call === 'GET ' + scope + '/access/organizations');
-    expect(reads).toHaveLength(3);
-  });
-
-  it('flags a policy session that would override the intended application duration', async () => {
-    const f = fixture({ existing: true, legacyApp: true, shortPolicy: true });
-    await expect(deployCloudflare(f.args)).rejects.toThrow('shorter duration');
-    expect(f.calls.some(call => call.startsWith('wrangler deploy'))).toBe(false);
+  it('keeps shared organization and shorter policy durations', async () => {
+    const f = fixture({ existing: true, legacyApp: true, organizationDuration: '24h0m0s', shortPolicy: true });
+    await deployCloudflare({ ...f.args, environment: { ...environment, SING_SUB_RECONFIGURE_ACCESS: '1' } });
+    expect(f.calls.filter(call => call.endsWith('/access/organizations'))).toEqual(['GET ' + scope + '/access/organizations']);
+    expect(f.calls).toContain('PUT ' + scope + '/access/apps/managed-app');
   });
 
   it('stops before publishing if permissions or an existing Access app need attention', async () => {

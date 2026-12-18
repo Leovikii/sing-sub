@@ -1,8 +1,8 @@
 import { observed } from '../application/commands/subscription/refresh';
 import { deleteAsset, saveAsset, saveManagedAsset, type SaveAssetCommand } from '../application/commands/assets/mutate-asset';
 import { createPrimaryWorkspaceServices } from '../composition/primary-workspace-services';
-import { parseStrictJson } from '../lib/strict-json';
-import { nodeSetSchema, putFileRequestSchema } from '../../shared';
+import { parseStrictJson } from '../../shared/strict-json';
+import { editorSelectionSchema, nodeSetSchema, putFileRequestSchema } from '../../shared';
 import type { RemoteSubscription, AssetSnapshot, JsonAsset, WorkspaceMetadata } from '../../shared';
 import { parseManagedAssetPath } from '../domain/assets/managed-asset-path';
 import { requireAccess, requirePrimaryWorkspaceAuth } from '../http/authenticate';
@@ -24,6 +24,7 @@ export async function handleGetAssets(request: Request, env: Env): Promise<Respo
   if (auth instanceof Response) return auth;
   const states = await createPrimaryWorkspaceServices(env).privateMetadataStore.observations(auth.workspaceId);
   const result: AssetSnapshot = {
+    updatedAt: auth.snapshot.createdAt,
     nodes: summaries(auth.snapshot.assets.nodes, auth.snapshot.metadata, states),
     templates: summaries(auth.snapshot.assets.templates, auth.snapshot.metadata),
   };
@@ -47,19 +48,31 @@ export async function handleGetFile(request: Request, env: Env): Promise<Respons
   return jsonResponse({ content: JSON.stringify(asset.content, null, 2), sha: auth.revision, metadata });
 }
 
-export async function handleGetTemplate(request: Request, env: Env): Promise<Response> {
+export async function handleEditorResources(request: Request, env: Env): Promise<Response> {
   const auth = await requirePrimaryWorkspaceAuth(request, env);
   if (auth instanceof Response) return auth;
-  const source = new URL(request.url).searchParams.get('source');
-  if (!source) return errorResponse('Missing template source', 400, 'VALIDATION_FAILED');
-  if (/^https?:\/\//i.test(source)) return errorResponse('External templates are not supported', 400, 'VALIDATION_FAILED');
-  const target = parseManagedAssetPath(source);
-  if (!target || target.kind !== 'templates') {
-    return errorResponse('Unsupported template source', 400, 'VALIDATION_FAILED');
+  const parsed = editorSelectionSchema.safeParse(await request.json().catch(() => null));
+  const invalid = () => errorResponse('Invalid resource selection', 400, 'VALIDATION_FAILED');
+  if (!parsed.success) return invalid();
+  const { template, nodes } = parsed.data;
+  if (new Set(nodes).size !== nodes.length) return invalid();
+  const selection = { nodes, templates: template ? [template] : [] };
+  const result: { nodes: unknown[]; template: unknown; revision: string } = { nodes: [], template: null, revision: auth.revision };
+  let bytes = 0;
+  for (const kind of ['templates', 'nodes'] as const) {
+    const assets = auth.snapshot.assets[kind];
+    for (const path of selection[kind]) {
+      const target = parseManagedAssetPath(path);
+      if (target?.kind !== kind) return invalid();
+      if (!Object.hasOwn(assets, target.entityId)) return errorResponse('Asset not found', 404, 'ASSET_NOT_FOUND');
+      const { content } = assets[target.entityId];
+      bytes += new TextEncoder().encode(JSON.stringify(content)).byteLength;
+      if (bytes > 8 * 1024 * 1024) return errorResponse('Selection too large', 413, 'VALIDATION_FAILED');
+      if (kind === 'templates') result.template = content;
+      else result.nodes.push(content);
+    }
   }
-  if (!Object.hasOwn(auth.snapshot.assets.templates, target.entityId)) return errorResponse('Template not found', 404, 'ASSET_NOT_FOUND');
-  const asset = auth.snapshot.assets.templates[target.entityId];
-  return jsonResponse({ content: asset.content, metadata: auth.snapshot.metadata?.entities[asset.path] ?? {} });
+  return jsonResponse(result);
 }
 
 export async function handlePutFile(request: Request, env: Env): Promise<Response> {

@@ -12,13 +12,11 @@ import type { StateData } from '../schemas/profile.schema';
 export interface StateResult {
   state: StateData;
   revision: string;
-  warning?: string;
 }
 
 export interface SaveResult {
   state?: StateData;
   revision: string;
-  warning?: string;
 }
 
 export interface PreviewResult {
