@@ -1,3 +1,4 @@
+import { RemoteError } from '../application/ports/remote-subscription';
 import { observed } from '../application/commands/subscription/refresh';
 import { deleteAsset, saveAsset, saveManagedAsset, type SaveAssetCommand } from '../application/commands/assets/mutate-asset';
 import { createPrimaryWorkspaceServices } from '../composition/primary-workspace-services';
@@ -34,18 +35,29 @@ export async function handleGetAssets(request: Request, env: Env): Promise<Respo
 export async function handleGetFile(request: Request, env: Env): Promise<Response> {
   const auth = await requirePrimaryWorkspaceAuth(request, env);
   if (auth instanceof Response) return auth;
-  const path = new URL(request.url).searchParams.get('path');
+  const { searchParams } = new URL(request.url);
+  const path = searchParams.get('path');
   const target = path ? parseManagedAssetPath(path) : null;
   if (!path || !target) return errorResponse('Unsupported file path', 400, 'VALIDATION_FAILED');
   const assets = auth.snapshot.assets[target.kind];
   if (!Object.hasOwn(assets, target.entityId)) return errorResponse('Asset not found', 404, 'ASSET_NOT_FOUND');
   const asset = assets[target.entityId];
   const metadata = auth.snapshot.metadata?.entities[path] ?? {};
+  let remoteUrl: string | null | undefined;
   if (metadata.editor?.remoteSubscription) {
-    const states = await createPrimaryWorkspaceServices(env).privateMetadataStore.observations(auth.workspaceId);
-    metadata.editor.remoteSubscription = observed(metadata.editor.remoteSubscription, states);
+    const vault = createPrimaryWorkspaceServices(env).privateMetadataStore;
+    const remote = metadata.editor.remoteSubscription;
+    metadata.editor.remoteSubscription = observed(remote, await vault.observations(auth.workspaceId));
+    if (target.kind === 'nodes' && searchParams.get('includeSource') === '1') {
+      try {
+        remoteUrl = (await vault.source(auth.workspaceId, path, remote.bindingId)).url;
+      } catch (error) {
+        if (!(error instanceof RemoteError && error.code === 'REMOTE_CREDENTIAL')) throw error;
+        remoteUrl = null;
+      }
+    }
   }
-  return jsonResponse({ content: JSON.stringify(asset.content, null, 2), sha: auth.revision, metadata });
+  return jsonResponse({ remoteUrl, content: JSON.stringify(asset.content, null, 2), sha: auth.revision, metadata });
 }
 
 export async function handleEditorResources(request: Request, env: Env): Promise<Response> {

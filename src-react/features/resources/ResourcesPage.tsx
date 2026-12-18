@@ -53,6 +53,7 @@ interface EditorState {
   metadata?: EntityMetadata;
   remote?: boolean;
   url?: string;
+  originalUrl?: string | null;
   prefix?: string;
   hours?: RemoteSubscription['intervalHours'];
   paste?: string;
@@ -143,10 +144,11 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     const requestId = ++editorRequest.current;
     setEditor({ requestId, file, name: basename(file.path), note: file.note, content: '', originalContent: '', originalNote: file.note, sha: null, mode });
     try {
-      const data = await api.getFile(file.path);
+      const data = await api.getFile(file.path, type === 'node' && mode === 'edit');
       const note = data.metadata?.note ?? file.note;
       setEditor((current) => current?.requestId === requestId ? {
-        ...current, remote: !!data.metadata?.editor?.remoteSubscription, metadata: data.metadata, content: data.content, originalContent: data.content, note, originalNote: note, sha: data.sha,
+        ...current, url: data.remoteUrl ?? '', originalUrl: data.remoteUrl,
+        remote: !!data.metadata?.editor?.remoteSubscription, metadata: data.metadata, content: data.content, originalContent: data.content, note, originalNote: note, sha: data.sha,
       } : current);
     } catch (error) {
       if (editorRequest.current !== requestId) return;
@@ -173,9 +175,12 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
   const prefix = editor?.prefix ?? bound?.tagPrefix ?? '';
   const patch = (fields: Partial<EditorState>) => setEditor(current =>
     current && current.requestId === editor?.requestId ? { ...current, ...fields } : current);
+  const link = editor?.url?.trim() ?? '';
+  const changedUrl = link === (editor?.originalUrl ?? '') ? undefined : link;
+  const sourceChanged = changedUrl !== undefined || prefix !== (bound?.tagPrefix ?? '');
   const dirty = Boolean(editor && (
     (!editor.file.isNew && remote !== !!bound) ||
-    (remote && (editor.url || prefix !== (bound?.tagPrefix ?? '') || hours !== (bound?.intervalHours ?? 24))) ||
+    (remote && (sourceChanged || hours !== (bound?.intervalHours ?? 24))) ||
     editor.paste ||
     editor.content !== editor.originalContent || editor.note !== editor.originalNote
     || (editor.file.isNew ? editor.name !== '' : editor.name !== basename(editor.file.path))
@@ -204,9 +209,8 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
   const validName = name.length <= 128 && SAFE_ENTITY_NAME.test(name);
   const nameTaken = files.some(file => (editor?.file.isNew || file.path !== editor?.file.path) &&
     basename(file.path).toLowerCase() === name.toLowerCase());
-  const link = editor?.url?.trim();
   const invalidUrl = !!link && !subscriptionUrl.safeParse(link).success;
-  const valid = validName && !nameTaken && (remote ? !invalidUrl && !!(link || bound) : content === validatedContent && !jsonError && !editor?.paste);
+  const valid = validName && !nameTaken && (remote ? !invalidUrl && !!link : content === validatedContent && !jsonError && !editor?.paste);
   const opening = Boolean(editor && !editor.file.isNew && !editor.sha);
 
   const closeEditor = () => { editorRequest.current += 1; setEditor(null); };
@@ -265,7 +269,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     try {
       patch(remote ? { mode: 'preview', preview: undefined, conversionError: undefined } : { conversionError: undefined });
       const result = await api.previewRemote(remote
-        ? { path: bound ? editor.file.path : undefined, url: editor.url?.trim() || undefined, tagPrefix: prefix }
+        ? { path: bound ? editor.file.path : undefined, url: changedUrl, tagPrefix: prefix }
         : { rawText: editor.paste });
       if (!remote) {
         const nodes = nodeSetSchema.parse(JSON.parse(editor.content));
@@ -315,7 +319,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
       const write = { path, expectedRevision: expected, oldPath: rename ? editor.file.path : undefined, note: editor.note };
       const content = remote ? '' : JSON.stringify(JSON.parse(editor.content), null, 2);
       const result = remote ? await api.bindRemote({ ...write, createOnly: editor.file.isNew, intervalHours: hours,
-        tagPrefix: prefix, url: editor.url?.trim() || undefined })
+        tagPrefix: prefix, url: changedUrl })
         : bound ? await api.detachRemote({ ...write, content }) : await api.putFile({
         metadata: { note: editor.note, editor: editor.metadata?.editor },
         path, content, expectedRevision: expected,
@@ -434,21 +438,23 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                     value={editor.mode}
                     disabled={opening || saving}
                     onChange={mode => {
-                      if (mode === 'preview' && remote && (link || prefix !== (bound?.tagPrefix ?? ''))) {
+                      if (mode === 'edit' && bound && editor.originalUrl === undefined) {
+                        void openFile(editor.file);
+                      } else if (mode === 'preview' && remote && sourceChanged) {
                         void convert();
                       } else {
                         patch({ mode: mode === 'preview' ? 'preview' : 'edit', preview: undefined });
                       }
                     }}
                     data={[{ value: 'edit', label: t('common.edit') }, {
-                      value: 'preview', label: t('common.preview'), disabled: remote && (invalidUrl || (!link && !bound)),
+                      value: 'preview', label: t('common.preview'), disabled: remote && (invalidUrl || (!link && editor.mode === 'edit')),
                     }]}
                   />
                   {opening || (remote && saving && editor.mode === 'preview') ? <Center h="52dvh" role="status" aria-label={t('common.loading')}><Loader /></Center> : editor.mode === 'edit' ? remote ? (
                     <Stack mih="52dvh">
-                      <TextInput styles={inputStyles} type="url" autoComplete="off" aria-required={!bound}
-                        error={invalidUrl ? t('remote.REMOTE_URL') : undefined} label={t('remote.url')} disabled={saving}
-                        placeholder={bound ? t('remote.keep', { host: bound.host }) : 'https://'}
+                      <TextInput styles={inputStyles} type="url" autoComplete="off" aria-required
+                        error={invalidUrl ? t('remote.REMOTE_URL') : !link && editor.originalUrl === null ? t('remote.REMOTE_CREDENTIAL') : undefined} label={t('remote.url')} disabled={saving}
+                        placeholder="https://"
                         value={editor.url ?? ''} onChange={event => patch({ url: event.currentTarget.value, conversionError: undefined, preview: undefined })} />
                       <Switch styles={{ body: { minHeight: 44, alignItems: 'center' } }} label={t('remote.auto')} checked={!!hours} disabled={saving} mih={44}
                         onChange={event => patch({ hours: event.currentTarget.checked ? 24 : 0 })} />

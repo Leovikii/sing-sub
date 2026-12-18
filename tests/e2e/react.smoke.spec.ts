@@ -13,6 +13,7 @@ interface ReactApiMock {
   assets: Array<{ path: string; note: string; updatedAt?: string }>;
   templates: Array<{ path: string; note: string; updatedAt?: string }>;
   previewRequests: Request[];
+  remoteUrls: Record<string, string>;
   contents: Record<string, string>;
   stateRequests: Request[];
   metadataRequests: Request[];
@@ -35,6 +36,7 @@ async function mockReactApi(page: Page): Promise<ReactApiMock> {
     assets: [],
     templates: [],
     previewRequests: [],
+    remoteUrls: {},
     contents: {},
     stateRequests: [],
     metadataRequests: [], metadata: {},
@@ -141,6 +143,7 @@ async function mockReactApi(page: Page): Promise<ReactApiMock> {
       }
       await respond({
         ...assetData(path),
+        remoteUrl: new URL(request.url()).searchParams.get('includeSource') === '1' ? state.remoteUrls[path] : undefined,
         sha: `revision-${state.revision}`,
       });
       return;
@@ -935,6 +938,7 @@ test('React updates remote modal timestamps and errors without losing the curren
     state.assets = [{ path, note: '', updatedAt, ...{ remoteSubscription } }];
     state.metadata[path] = { editor: { remoteSubscription } } as EntityMetadata;
   };
+  state.remoteUrls[path] = 'https://provider.example/live';
   setup(first, 1);
   let calls = 0;
   await page.route('**/api/nodes/remote/refresh', async route => {
@@ -1030,6 +1034,37 @@ test('React creates a remote node set from a single entry and validates its sett
   expect(payload).toEqual({ intervalHours: 168, createOnly: true, tagPrefix: 'A ', path: 'sing-sub/nodes/fresh.json' });
 });
 
+test('React remote URL stays scoped to the edited node', async ({ page }) => {
+  const state = await mockReactApi(page);
+  const reads: boolean[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/file') reads.push(url.searchParams.has('includeSource'));
+  });
+  for (const name of ['alpha', 'beta']) {
+    const path = 'sing-sub/nodes/' + name + '.json';
+    state.assets.push({ path, note: '' });
+    state.contents[path] = '{"outbounds":[]}';
+    state.metadata[path] = { editor: { remoteSubscription: { bindingId: name, host: 'provider.example', intervalHours: 24 } } } as EntityMetadata;
+    state.remoteUrls[path] = 'https://provider.example/sub?key=' + name;
+  }
+  await page.goto('/#/resources/nodes');
+  const dialog = page.getByRole('dialog');
+  await page.getByRole('button', { name: '预览 alpha', exact: true }).click();
+  await expect(dialog.getByLabel('JSON 预览')).toContainText('outbounds');
+  expect(reads).toEqual([false]);
+  await dialog.getByText('编辑', { exact: true }).click();
+  const link = dialog.getByLabel('订阅链接', { exact: true });
+  await expect(link).toHaveValue('https://provider.example/sub?key=alpha');
+  await link.selectText();
+  await expect(link).toBeEditable();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await page.getByRole('article', { name: 'beta' }).getByRole('button', { name: '编辑', exact: true }).click();
+  await expect(link).toHaveValue('https://provider.example/sub?key=beta');
+  expect(reads).toEqual([false, true, true]);
+});
+
 test('React previews, binds, refreshes, detaches and imports nodes', async ({ page }) => {
   const state = await mockReactApi(page);
   const path = 'sing-sub/nodes/example.json';
@@ -1050,6 +1085,8 @@ test('React previews, binds, refreshes, detaches and imports nodes', async ({ pa
     methods.push(request.method());
     expect(input.expectedRevision).toBe('revision-' + state.revision);
     const remote = request.method() !== 'DELETE';
+    if (input.url) state.remoteUrls[path] = input.url;
+    if (input.note === 'updated') expect(input).not.toHaveProperty('url');
     const remoteSubscription = remote ? config : undefined;
     state.metadata[path] = { editor: { remoteSubscription } } as EntityMetadata;
     state.assets = [{ path, note: '', ...{ remoteSubscription } }];
@@ -1065,7 +1102,9 @@ test('React previews, binds, refreshes, detaches and imports nodes', async ({ pa
   await edit.click();
   await source.click();
   await page.getByRole('option', { name: '远程订阅' }).click();
-  await dialog.getByLabel('订阅链接', { exact: true }).fill('https://provider.example/sub');
+  const link = dialog.getByLabel('订阅链接', { exact: true });
+  const original = 'https://provider.example/sub?key=a%2Fb&format=json';
+  await link.fill(original);
   await expect(dialog.getByRole('button', { name: '试转换' })).toHaveCount(0);
   await dialog.getByText('预览', { exact: true }).click();
   await expect(dialog.getByLabel('JSON 预览')).toContainText('HK');
@@ -1078,8 +1117,30 @@ test('React previews, binds, refreshes, detaches and imports nodes', async ({ pa
   await expect.poll(() => methods.join(',')).toBe('preview,PUT,POST');
   await page.reload();
   await edit.click();
-  await expect(dialog.getByLabel('订阅链接', { exact: true })).toHaveValue('');
-  await expect(dialog.getByLabel('订阅链接', { exact: true })).toHaveAttribute('placeholder', /provider\.example.*留空/);
+  await expect(link).toHaveValue(original);
+  await expect(link).toHaveAttribute('type', 'url');
+  await expect(save).toBeDisabled();
+  await link.fill('');
+  await expect(save).toBeDisabled();
+  await link.fill(original + '&next=1');
+  await expect(save).toBeEnabled();
+  await link.fill(original);
+  await expect(save).toBeDisabled();
+  await dialog.getByText('预览', { exact: true }).click();
+  await expect(dialog.getByLabel('JSON 预览')).toContainText('HK');
+  await dialog.getByText('编辑', { exact: true }).click();
+  await dialog.getByRole('textbox', { name: '备注', exact: true }).fill('updated');
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await card.getByRole('button', { name: '预览 example' }).click();
+  await expect(dialog.getByLabel('JSON 预览')).toContainText('HK');
+  await dialog.getByText('编辑', { exact: true }).click();
+  await expect(link).toHaveValue(original);
+  await link.fill(original + '&next=1');
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await edit.click();
+  await expect(link).toHaveValue(original + '&next=1');
   await expect(dialog.getByTestId('code-editor-shell')).toHaveCount(0);
   expect(await page.evaluate(() => performance.getEntriesByType('resource').some(entry => /CodeEditor-.*\.js/.test(entry.name)))).toBe(false);
   await source.click();
@@ -1100,7 +1161,7 @@ test('React previews, binds, refreshes, detaches and imports nodes', async ({ pa
   await expect(dialog.getByTestId('code-editor-shell')).toContainText('HK (2)');
   await expect(dialog.getByTestId('code-editor-shell')).toContainText('"HK"');
   await expect(dialog.getByTestId('code-editor-shell')).toContainText('lan');
-  expect(methods).toEqual(['preview', 'PUT', 'POST', 'DELETE', 'paste']);
+  expect(methods).toEqual(['preview', 'PUT', 'POST', 'PUT', 'PUT', 'DELETE', 'paste']);
 });
 
 test('React saves node sets in selection order and keeps outbounds separate', async ({ page }) => {

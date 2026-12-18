@@ -37,7 +37,9 @@ export const api = {
   postPreview: (profile: Profile) => apiRequest<PreviewResult>('/api/preview', { method: 'POST', body: JSON.stringify(profile) }),
   saveMetadata: (data: MetadataCommand) => apiRequest<{ revision: string }>('/api/metadata', { method: 'PUT', body: JSON.stringify(data) }),
   getAssets: () => apiRequest<AssetSnapshot>('/api/assets'),
-  getFile: (path: string) => apiRequest<FileContent>(`/api/file?path=${encodeURIComponent(path)}`),
+  getFile: (path: string, includeSource = false) => apiRequest<FileContent>(
+    `/api/file?path=${encodeURIComponent(path)}${includeSource ? '&includeSource=1' : ''}`,
+  ),
   editorResources: (selection: EditorSelection, signal: AbortSignal) => apiRequest<EditorResources>('/api/assets/selection',
     { method: 'POST', body: JSON.stringify(selection), signal }),
   putFile: (data: PutFileRequest) => apiRequest<PutFileResult>('/api/file', { method: 'PUT', body: JSON.stringify(data) }),

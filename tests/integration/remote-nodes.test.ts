@@ -50,6 +50,34 @@ async function setup() {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('remote subscriptions', () => {
+  it('returns only the URL on authenticated single-node edit and supports rebind after key loss', async () => {
+    const { api, bind, env, request, credentials } = await setup();
+    const bound = await bind();
+    const file = '/api/file?path=' + path;
+    const edit = 'https://app.example' + file + '&includeSource=1';
+    expect((await worker.fetch(new Request(edit), env)).status).toBe(401);
+    const read = async () => {
+      const response = await worker.fetch(new Request(edit, { headers: { 'Cf-Access-Jwt-Assertion': await accessAssertion() } }), env);
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+      const body = await response.text();
+      expect(body).not.toContain(userAgent);
+      return JSON.parse(body).data.remoteUrl;
+    };
+    expect(await read()).toBe(url);
+    expect(await api(file)).not.toHaveProperty('remoteUrl');
+    await api('/api/assets');
+    await api('/api/assets/selection', 'POST', { template: '', nodes: [path] });
+    const before = await credentials();
+    const saved = await api(base, 'PUT', { path, expectedRevision: bound.revision, note: 'test', intervalHours: 72 });
+    expect(await credentials()).toBe(before);
+    expect(request).toHaveBeenCalledOnce();
+    env.SUBSCRIPTION_SIGNING_SECRET = secret + '-changed';
+    expect(await read()).toBeNull();
+    const replacement = url + '&new=1';
+    await api(base, 'PUT', { path, expectedRevision: saved.revision, url: replacement });
+    expect(await read()).toBe(replacement);
+    expect(await credentials()).not.toContain('never-return');
+  });
   it('exports only subscription inputs, previews offline and restores with CAS', async () => {
     const { api, bind, request, store, source, credentials } = await setup();
     const bound = await bind();

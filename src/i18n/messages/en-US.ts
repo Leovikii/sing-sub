@@ -103,7 +103,6 @@ export default {
     local: 'Local nodes',
     remote: 'Remote subscription',
     url: 'Subscription URL',
-    keep: '{host} · Leave blank to keep URL',
     auto: 'Automatic updates',
     period: 'Update interval',
     prefix: 'Tag prefix',

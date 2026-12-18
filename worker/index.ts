@@ -115,7 +115,7 @@ export default {
 
     const secured = withRequestId(addSecurityHeaders(response), requestId);
     if (path.startsWith('/api/')) secured.headers.set('Cache-Control', 'no-store');
-    if (path.startsWith('/sub/') || path.startsWith('/api/backup/')) secured.headers.set('Cache-Control', 'private, no-store');
+    if (path === '/api/file' || path.startsWith('/sub/') || path.startsWith('/api/backup/')) secured.headers.set('Cache-Control', 'private, no-store');
     return secured;
   },
 }

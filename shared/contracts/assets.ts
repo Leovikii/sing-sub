@@ -15,6 +15,7 @@ export interface AssetSnapshot {
 }
 
 export interface FileContent {
+  remoteUrl?: string | null;
   metadata?: EntityMetadata;
   content: string;
   sha: string;

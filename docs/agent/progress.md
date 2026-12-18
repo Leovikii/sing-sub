@@ -21,8 +21,8 @@
 | B3-15 R2 一次性迁移与清退 | 内存 R2 演练通过 | 实例升级前完整归档并验证回退，正式版前按下表清退 |
 | B3-16 订阅 Token 重置操作 | 已实现 · 集成测试通过 | POST 专用接口要求 confirm=true，旧入口 404，重复请求 409 |
 | B3-17 依赖精简 | 已完成本地验收 | 直接依赖 41 → 36，原 26 项 npm 安全告警已清零。托管 CI 与实际部署待验 |
-| B3-18 远程订阅链接明文编辑 | 已核实并记录，待实现 | 新建已明文，重开仅显示域名提示。补单项链接回填、变更判断与回归测试 |
-| 版本验收 | B3-01 至 B3-17 本地与模拟通过 | B3-18 尚未实现。真实 Cloudflare 安装、登录及目标工作区升级待验 |
+| B3-18 远程订阅链接明文编辑 | 已完成本地验收 | 管理员单项编辑回填完整链接，清空禁止保存。仅改备注或周期沿用原绑定，列表与预览不返回链接 |
+| 版本验收 | B3-01 至 B3-18 本地与模拟通过 | 真实 Cloudflare 安装、登录及目标工作区升级待验 |
 
 ## B3-03 专项台账
 
@@ -56,8 +56,8 @@ B3-03a/c/d 已实现入口覆盖检测、登录目标一致性检查与默认登
 
 ## 本地验收记录
 
-- Node 26.15.1 下启用 TEST_WEBKIT=1 运行 npm run verify 通过。248 项单元及集成测试、79 项生产 E2E 通过，移动端按计划跳过 1 项桌面 500 卡排序。含 Chromium、移动模拟、Firefox 与 Playwright WebKit。WebKit 非 Safari 真机。项目 `.npmrc` 启用 `engine-strict`，只支持 Node 26.x。离线 `npm ci --dry-run` 验证 Node 24.22.1 按预期返回 EBADENGINE，26.15.1 安装预检和 `npm run verify:build` 通过。
-- gzip 体积为普通应用 281.39 KiB、编辑器 115.31 KiB、总 JS 396.70 KiB、CSS 39.64 KiB。Worker dry-run 通过，gzip 212.14 KiB，确认 WORKSPACE_BUCKET 绑定。未部署。
+- Node 26.15.1 下启用 TEST_WEBKIT=1 运行 npm run verify 通过。249 项单元及集成测试、83 项生产构建 E2E 通过，移动端按计划跳过 1 项桌面 500 卡排序。含 Chromium、移动模拟、Firefox 与 Playwright WebKit。WebKit 非 Safari 真机。项目 `.npmrc` 启用 `engine-strict`，只支持 Node 26.x。离线 `npm ci --dry-run` 验证 Node 24.22.1 按预期返回 EBADENGINE，26.15.1 安装预检和 `npm run verify:build` 通过。
+- gzip 体积为普通应用 281.43 KiB、编辑器 115.31 KiB、总 JS 396.74 KiB、CSS 39.64 KiB。Worker dry-run 通过，gzip 212.25 KiB，确认 WORKSPACE_BUCKET 绑定。未部署。
 - 本机浏览器验收从原单路 3.0 分钟降至新版四路 1.1 分钟。优化前最近五次 Actions 总时长中位数 5 分 44 秒，新工作流待 PR 实测。
 - `3.2.0-beta.2` 本地验收见 `6e34d8e`。Beta 3 的部署、登录与 R2 操作仅在本地模拟。未访问生产数据、轮换密钥或发布。
 - ADR-089、B3-13/14 改为仅支持 `sing-sub.md`，保留用户输入和订阅来源，恢复时按需重建。旧格式按 B3-15 清退。

@@ -103,7 +103,6 @@ export default {
     local: '本地节点',
     remote: '远程订阅',
     url: '订阅链接',
-    keep: '{host} · 留空保留原链接',
     auto: '自动更新',
     period: '更新周期',
     prefix: '节点名前缀',
