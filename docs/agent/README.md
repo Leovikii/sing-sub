@@ -37,6 +37,7 @@
 
 ## 4. 验证门禁
 
+- **版本徽章**：升级 `package.json` 版本时，同步更新中英文 README 的 Shields.io 静态徽章。版本写入图片路径，连字符写成 `--`，让各分支和历史提交显示各自版本。单元测试离线核对两份徽章。
 - **工具版本**：仅使用 Node.js 26.x。CI 从 `.node-version` 读取版本，npm 安装时严格检查版本。升级依赖后核对 `npm ci --strict-peer-deps`、生产与全量 `npm audit`，并为 Playwright 安装匹配的浏览器。
 - **全量验证**：`npm run verify`（lint、license、全量 typecheck、unit、integration、生产 build、gzip 预算、生产 E2E）。改 Worker 入口、配置或部署流程须做 dry-run。刚通过验证且源码与产物未变时用 `npm run worker:check-bundle`，独立运行用 `npm run worker:dry-run`。
 - **浏览器测试**：本地最多 4 个并行进程，CI 使用 2 个。单独复查时可用 `npm run test:e2e -- --workers=1`。CI 首次重试时录制 trace，本地保留失败用例的 trace。
