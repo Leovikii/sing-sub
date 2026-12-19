@@ -10,4 +10,4 @@ export interface BootstrapResult {
 
 export type WorkspaceSettingsResult = PublicUserSettings & { revision: string };
 
-export type { UpdateSettingsRequest } from '../schemas/auth.schema';
+export type { ResetSubscriptionTokenRequest } from '../schemas/auth.schema';

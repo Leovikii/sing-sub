@@ -10,7 +10,7 @@ import { createPrimaryWorkspaceServices } from '../composition/primary-workspace
 import { requirePrimaryWorkspaceAuth } from '../http/authenticate';
 import { fetchSubscription, publicTarget } from '../infrastructure/subscription/fetch';
 import { errorResponse, jsonResponse } from '../lib/security';
-import { parseStrictJson } from '../lib/strict-json';
+import { parseStrictJson } from '../../shared/strict-json';
 import type { Env } from '../types';
 
 const path = z.string().regex(/^sing-sub\/nodes\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.json$/);
@@ -22,7 +22,7 @@ const source = {
 };
 const preview = z.strictObject({ ...source, path: path.optional(), rawText: z.string().max(2097152).optional() });
 const edit = write.extend({ oldPath: path.optional(), note: z.string().optional() });
-const bind = edit.extend({ ...source, enabled: z.boolean().optional(), intervalHours: remoteSubscriptionSchema.shape.intervalHours.optional(),
+const bind = edit.extend({ ...source, intervalHours: remoteSubscriptionSchema.shape.intervalHours.optional(),
   createOnly: z.boolean().optional() });
 const detach = edit.extend({ content: z.string().optional() });
 const invalid = () => errorResponse('Invalid remote node request', 400, 'VALIDATION_FAILED');
@@ -54,7 +54,7 @@ export async function handleRemoteNodes(request: Request, env: Env) {
     if (route === '/api/nodes/remote/refresh' && request.method === 'POST') {
       const parsed = write.safeParse(input);
       if (!parsed.success) return invalid();
-      return jsonResponse(await refreshRemote({ ...services, download: fetchSubscription }, workspaceId, now, parsed.data));
+      return jsonResponse(await refreshRemote({ ...services, download: fetchSubscription }, workspaceId, now, parsed.data, undefined, auth));
     }
     if (route !== '/api/nodes/remote' || !['PUT', 'DELETE'].includes(request.method)) return invalid();
     const removing = request.method === 'DELETE';
@@ -77,14 +77,14 @@ export async function handleRemoteNodes(request: Request, env: Env) {
         if (!nodeSetSchema.safeParse(content).success) return invalid();
       }
       const saved = await saveManagedAsset(services.workspaceStore, vault,
-        { ...command, asset: { path: data.path, content: content as JsonAsset['content'] } }, null);
+        { ...command, asset: { path: data.path, content: content as JsonAsset['content'] } }, null, auth);
       return jsonResponse({ success: true, revision: saved.revision, state: { profiles: saved.snapshot.profiles } });
     }
 
     const options = data as z.infer<typeof bind>;
     if (options.url) publicTarget(options.url);
     if (!options.url && !snapshot.metadata?.entities[options.oldPath ?? options.path]?.editor?.remoteSubscription) return invalid();
-    return jsonResponse(await bindRemote({ ...services, download: fetchSubscription }, snapshot, options, now));
+    return jsonResponse(await bindRemote({ ...services, download: fetchSubscription }, auth, options, now));
   } catch (error) {
     if (error instanceof RemoteError) return errorResponse('Remote subscription failed', error.code === 'REMOTE_URL' ? 400 : 422, error.code);
     throw error;

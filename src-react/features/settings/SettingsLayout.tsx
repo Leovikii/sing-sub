@@ -1,7 +1,7 @@
 import { Container, Tabs, Title } from '@mantine/core';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Outlet, useLocation, useNavigate } from 'react-router';
 import classes from '../../components/SectionTabs.module.css';
 
 const sections = ['general', 'connections'] as const;

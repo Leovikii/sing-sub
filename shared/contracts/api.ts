@@ -12,5 +12,3 @@ export interface ApiFailure {
     requestId?: string;
   };
 }
-
-export type ApiResponse<T> = ApiSuccess<T> | ApiFailure;

@@ -16,7 +16,7 @@ export function initializeEmptyWorkspace(
   command: InitializeEmptyWorkspaceCommand,
 ) {
   const snapshot = workspaceSnapshotSchema.parse({
-    schemaVersion: 5,
+    schemaVersion: 6,
     workspaceId: command.workspaceId,
     revisionId: command.revisionId,
     previousRevisionId: null,
@@ -30,7 +30,6 @@ export function initializeEmptyWorkspace(
       templates: {},
     },
     metadata: { schemaVersion: 1, entities: {} },
-    sync: { status: 'never' },
   });
   return store.create({ workspaceId: command.workspaceId, snapshot: projectWorkspace(snapshot) });
 }

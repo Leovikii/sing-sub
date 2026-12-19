@@ -6,9 +6,11 @@ export function parseStrictJson(source: string): unknown {
   const stack: Array<{ keys?: Set<string>; expectingKey: boolean }> = [];
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
+    if (stack.length > 128) throw new Error('JSON nesting limit');
     if (token === '{' || token === '[') stack.push({ keys: token === '{' ? new Set() : undefined, expectingKey: token === '{' });
     else if (token === '}' || token === ']') stack.pop();
     else {
+      if (/^[-0-9]/.test(token) && !Number.isFinite(Number(token))) throw new Error('Non-finite number');
       const frame = stack[stack.length - 1];
       if (!frame?.keys) continue;
       if (token === ',') frame.expectingKey = true;

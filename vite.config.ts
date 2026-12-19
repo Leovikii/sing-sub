@@ -15,12 +15,11 @@ export default defineConfig({
     chunkSizeWarningLimit: 1000,
     rolldownOptions: {
       output: {
-        strictExecutionOrder: true,
+        strictExecutionOrder: false,
         // Keep the existing initial dependency set together; deferred routes/editor stay lazy.
         codeSplitting: {
           groups: [{ name: 'initial', tags: ['$initial'], priority: 2 }, {
-            name: 'mantine', test: /node_modules[\\/]@mantine[\\/]core/,
-            entriesAware: true, entriesAwareMergeThreshold: 30_000,
+            name: 'mantine', test: /@mantine\//,
           }],
         },
       },

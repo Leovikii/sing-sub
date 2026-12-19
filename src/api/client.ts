@@ -1,5 +1,5 @@
 import type { ApiFailure, ApiSuccess } from '../../shared/contracts/api';
-import { API_ERROR_CODES, type ApiErrorCode } from '../../shared/contracts/errors';
+import { ACCESS_FAILURE_REASONS, API_ERROR_CODES, type ApiErrorCode } from '../../shared/contracts/errors';
 
 type UnauthorizedHandler = () => void;
 
@@ -58,27 +58,42 @@ export function invalidateApiSession() {
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const generation = sessionGeneration;
   const assertCurrentSession = () => {
+    options.signal?.throwIfAborted();
     if (generation !== sessionGeneration) throw new DOMException('Session changed', 'AbortError');
   };
   const response = await fetch(path, {
     ...options,
     redirect: 'manual',
-    headers: { 'Content-Type': 'application/json', ...options.headers },
+    headers: { 'Content-Type': 'application/json', ...options.headers,
+      ...(path.startsWith('/api/') ? { 'X-Requested-With': 'XMLHttpRequest' } : {}) },
   });
   assertCurrentSession();
   const contentType = response.headers.get('Content-Type')?.toLowerCase();
-  const unauthorized = response.status === 401 || response.type === 'opaqueredirect' ||
-    (response.status === 403 && contentType?.includes('text/html')) ||
-    (response.status >= 300 && response.status < 400 && response.headers.has('Location'));
-  if (unauthorized) {
-    const failure: unknown = contentType?.includes('json') ? await response.json().catch(() => null) : null;
-    assertCurrentSession();
-    for (const handler of unauthorizedHandlers) handler();
-    throw new ApiClientError('Cloudflare Access required', 401, 'NOT_AUTHENTICATED',
-      isFailure(failure) ? failure.error.requestId : undefined);
+  if (response.headers.get('cf-mitigated') === 'challenge') {
+    throw new ApiClientError('Security check required', response.status, 'ACCESS_CHALLENGE');
   }
-  const payload = await response.json().catch(() => null) as unknown;
+  const redirect = response.type === 'opaqueredirect' ||
+    (response.status >= 300 && response.status < 400 && response.headers.has('Location'));
+  const payload: unknown = redirect || contentType?.includes('text/html') ? null : await response.json().catch(error => {
+    if (!(error instanceof SyntaxError)) throw error;
+    return null;
+  });
   assertCurrentSession();
+  const failure = isFailure(payload) ? payload.error : null;
+  const reason = ACCESS_FAILURE_REASONS.find(item => item === failure?.details?.reason);
+  const id = failure?.requestId ?? response.headers.get('X-Request-ID');
+  const requestId = typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id) ? id : undefined;
+  if (response.status === 401 || redirect) {
+    if (reason && reason !== 'ACCESS_ASSERTION_MISSING' && reason !== 'ACCESS_ASSERTION_TIME_INVALID') {
+      throw new ApiClientError(reason, 401, 'ACCESS_CONFIGURATION', requestId, { reason });
+    }
+    for (const handler of unauthorizedHandlers) handler();
+    throw new ApiClientError('Cloudflare Access required', 401, 'NOT_AUTHENTICATED', requestId, reason ? { reason } : undefined);
+  }
+  if (response.status === 403) throw new ApiClientError('Access denied', 403, 'FORBIDDEN', requestId);
+  if (response.status === 503 && failure?.code === 'SERVICE_UNAVAILABLE') {
+    throw new ApiClientError('Service unavailable', 503, failure.code, requestId, reason ? { reason } : undefined);
+  }
 
   if (!response.ok) {
     if (isFailure(payload)) {

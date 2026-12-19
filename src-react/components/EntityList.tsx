@@ -6,7 +6,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { ArrowDown, ArrowUp, ArrowUpDown, GripVertical, MoreHorizontal, Pencil, Save } from 'lucide-react';
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useBeforeUnload, useBlocker } from 'react-router-dom';
+import { useBeforeUnload, useBlocker } from 'react-router';
 import { reconcileOrder } from './entity-order';
 import { useSessionDraft } from '../app/session';
 import classes from './EntityList.module.css';

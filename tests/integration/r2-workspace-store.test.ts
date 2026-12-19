@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkspaceSnapshot } from '../../shared';
 import { WorkspaceConflictError } from '../../worker/application/errors/workspace-conflict';
-import { canonicalJson, sha256Hex } from '../../worker/domain/revisions/canonical-json';
+import { canonicalJson } from '../../worker/domain/revisions/canonical-json';
 import { r2ObjectKeys } from '../../worker/infrastructure/r2/r2-object-keys';
 import {
   WorkspaceAlreadyExistsError,
@@ -14,23 +14,15 @@ const now = '2026-07-14T12:00:00.000Z';
 
 function snapshot(revisionId: string, previousRevisionId: string | null): WorkspaceSnapshot {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     workspaceId: 'workspace-1',
     revisionId,
     previousRevisionId,
     createdAt: now,
-    settings: {
-      owner: 'owner',
-      repo: 'repo',
-      userLogin: 'user',
-      userAvatar: '',
-      defaultBranch: 'main',
-      tokenVersion: 1,
-    },
+    settings: { tokenVersion: 1 },
     profiles: [],
     assets: { nodes: {}, templates: {} },
     metadata: { schemaVersion: 1, entities: {} },
-    sync: { status: 'never' },
   };
 }
 
@@ -102,31 +94,6 @@ describe('R2WorkspaceStore', () => {
     ]);
   });
 
-  it('verifies a v5 snapshot with retired fields against its original hash before projection', async () => {
-    const bucket = new InMemoryR2Bucket();
-    const store = new R2WorkspaceStore(bucket);
-    const source = snapshot('old-format', null);
-    const path = 'sing-sub/templates/base.json';
-    source.assets.templates.base = { path, content: { display: 'business' } };
-    await store.create({ workspaceId: source.workspaceId, snapshot: source });
-    const key = r2ObjectKeys.revision(source.workspaceId, source.revisionId);
-    const headKey = r2ObjectKeys.head(source.workspaceId);
-    const raw = JSON.parse(await (await bucket.get(key))!.text());
-    const head = JSON.parse(await (await bucket.get(headKey))!.text());
-    raw.migration = { source: 'github-import' };
-    raw.metadata.entities[path] = { display: { outboundOrder: ['x'] }, editor: { annotations: [] }, note: 'keep' };
-    await bucket.put(key, JSON.stringify(raw));
-    await expect(store.read(source.workspaceId)).rejects.toBeInstanceOf(WorkspaceStorageCorruptError);
-    head.contentHash = await sha256Hex(canonicalJson(raw));
-    await bucket.put(headKey, JSON.stringify(head));
-    const { snapshot: current } = await store.read(source.workspaceId);
-    expect(current).not.toHaveProperty('migration');
-    expect(current.metadata.entities[path]).toEqual({ note: 'keep' });
-    expect(current.assets.templates.base.content).toEqual({ display: 'business' });
-    expect(await store.readRevision(source.workspaceId, source.revisionId)).toEqual(current);
-    expect(await (await bucket.get(key))!.text()).toBe(JSON.stringify(raw));
-  });
-
   it('does not replace an existing workspace head', async () => {
     const bucket = new InMemoryR2Bucket();
     const store = new R2WorkspaceStore(bucket);
@@ -177,7 +144,7 @@ describe('R2WorkspaceStore', () => {
     const store = new R2WorkspaceStore(bucket);
     await store.create({ workspaceId: 'workspace-1', snapshot: snapshot('revision-1', null) });
     bucket.raceNextConditionalPut(r2ObjectKeys.head('workspace-1'), canonicalJson({
-      schemaVersion: 1,
+      schemaVersion: 2,
       workspaceId: 'workspace-1',
       currentRevision: 'revision-race',
       previousRevision: 'revision-1',
@@ -200,7 +167,7 @@ describe('R2WorkspaceStore', () => {
     const store = new R2WorkspaceStore(bucket);
     await store.create({ workspaceId: 'workspace-1', snapshot: snapshot('revision-1', null) });
     const changed = snapshot('revision-1', null);
-    changed.settings.repo = 'tampered';
+    changed.settings.tokenVersion += 1;
     bucket.forcePut(r2ObjectKeys.revision('workspace-1', 'revision-1'), canonicalJson(changed));
 
     await expect(store.read('workspace-1')).rejects.toBeInstanceOf(WorkspaceStorageCorruptError);

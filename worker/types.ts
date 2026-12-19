@@ -6,5 +6,4 @@ export interface Env {
   ACCESS_AUDIENCE?: string;
   SUBSCRIPTION_SIGNING_SECRET: string;
   R2_WARNING_BYTES?: string;
-  R2_HISTORY_PAUSE_BYTES?: string;
 }

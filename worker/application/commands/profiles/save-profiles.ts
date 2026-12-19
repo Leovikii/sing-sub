@@ -1,7 +1,6 @@
 import { stateDataSchema, type StateData, type WorkspaceSnapshot } from '../../../../shared';
 import { executeWorkspaceCommand } from '../execute-workspace-command';
 import type { WorkspaceStore } from '../../ports/workspace-store';
-import { markSyncLocalChange } from '../../../domain/sync/sync-state';
 import { profilePath, projectProfile, pureProfile } from '../../../lib/workspace-metadata';
 
 export interface SaveProfilesCommand {
@@ -36,7 +35,7 @@ export async function saveProfiles(store: WorkspaceStore<WorkspaceSnapshot>, com
       for (const path of Object.keys(metadata.entities)) if (path.startsWith('sing-sub/configs/') && !kept.has(path)) delete metadata.entities[path];
       canonical = { profiles };
       return { ...snapshot, revisionId: command.revisionId, previousRevisionId: command.expectedRevision,
-        createdAt: command.createdAt, profiles, sync: markSyncLocalChange(snapshot.sync, command.createdAt) };
+        createdAt: command.createdAt, profiles };
     },
   });
   return { revision: result.revision, previousRevision: result.previousRevision, state: canonical };

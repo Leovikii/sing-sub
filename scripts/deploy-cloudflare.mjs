@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { setTimeout as waitFor } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { unstable_readConfig } from 'wrangler';
-import { accessSessionDurations, cloudflareApi, configureWorkerAccess, ensureWorker, hasDeployment, prepareAccessOrganization, prepareWorkerSubdomain, readAccountId, verifyPublicAccess, workerCustomOrigins } from './configure-cloudflare-access.mjs';
+import { cloudflareApi, configureWorkerAccess, ensureWorker, hasDeployment, prepareAccessOrganization, prepareWorkerSubdomain, readAccountId, verifyPublicAccess, workerCustomOrigins } from './configure-cloudflare-access.mjs';
 
 const deploymentConfig = unstable_readConfig({ config: fileURLToPath(new URL('../wrangler.toml', import.meta.url)) });
 const workerName = deploymentConfig.name;
@@ -98,12 +98,12 @@ async function readExistingSecretNames(run) {
   throw new Error('Unable to inspect Worker secrets. For a first deployment, configure Zero Trust with SING_SUB_ADMIN_EMAIL.');
 }
 
-async function ensureWorkspaceBucket(api, accountId) {
+async function ensureWorkspaceBucket(api, accountId, bucketName) {
   const collection = `/accounts/${accountId}/r2/buckets`;
-  const path = `${collection}/${encodeURIComponent(workspaceBucketName)}`;
+  const path = `${collection}/${encodeURIComponent(bucketName)}`;
   if (await api(path, { missing: true })) return false;
   try {
-    await api(collection, { method: 'POST', body: { name: workspaceBucketName } });
+    await api(collection, { method: 'POST', body: { name: bucketName } });
     return true;
   } catch (error) {
     if (await api(path, { missing: true })) return false;
@@ -130,6 +130,7 @@ export async function deployCloudflare(options = {}) {
   const {
     SING_SUB_ACCESS_API_TOKEN: accessToken,
     SING_SUB_ADMIN_EMAIL: adminEmail,
+    SING_SUB_RECONFIGURE_ACCESS: reconfigure,
     ...workerEnvironment
   } = options.environment || process.env;
   const runner = options.run || runWrangler;
@@ -137,45 +138,44 @@ export async function deployCloudflare(options = {}) {
   const request = options.request || fetch;
   const generateSecret = options.generateSecret || (() => randomBytes(32).toString('base64url'));
   const useSecretFile = options.withSecretFile || withTemporarySecrets;
-  const email = adminEmail?.trim().toLowerCase();
   if (!workerName || !workspaceBucketName) throw new Error('Configure the Worker name and WORKSPACE_BUCKET in wrangler.toml');
-  if (!email) {
-    if (accessToken?.trim()) console.warn('SING_SUB_ACCESS_API_TOKEN is configured without SING_SUB_ADMIN_EMAIL and will not be used');
-    const existingNames = await readExistingSecretNames(run);
-    if (!REQUIRED_WORKER_SECRETS.every(name => existingNames.has(name))) {
-      throw new Error('Install Access first by setting SING_SUB_ADMIN_EMAIL and running the initial setup');
-    }
-    await run(['deploy']);
-    return { configuredAccess: false };
-  }
-
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Invalid SING_SUB_ADMIN_EMAIL');
-  if (!accessToken?.trim()) throw new Error('The initial Access setup needs SING_SUB_ACCESS_API_TOKEN');
-  const durations = accessSessionDurations(workerEnvironment);
-  const accessApi = cloudflareApi(accessToken.trim(), request);
   const workerToken = workerEnvironment.CLOUDFLARE_API_TOKEN?.trim() || await readWorkerToken(run);
   const workerApi = cloudflareApi(workerToken, request);
   const accountId = await readAccountId(workerApi, workerEnvironment.CLOUDFLARE_ACCOUNT_ID);
   workerEnvironment.CLOUDFLARE_ACCOUNT_ID = accountId;
   const deployed = await hasDeployment(workerApi, accountId, workerName);
-  const customOrigins = new Set([...configuredCustomOrigins, ...await workerCustomOrigins(workerApi, accountId, workerName)]);
   const existingNames = deployed ? await readExistingSecretNames(run) : new Set();
   if (deployed && !existingNames.has('SUBSCRIPTION_SIGNING_SECRET')) {
     throw new Error('The deployed Worker is missing SUBSCRIPTION_SIGNING_SECRET. Restore it before upgrading.');
   }
-  const createdBucket = await ensureWorkspaceBucket(workerApi, accountId);
-  const issuer = await prepareAccessOrganization(accessApi, accountId, durations.organization);
+  if (deployed && reconfigure !== '1') {
+    if (!REQUIRED_WORKER_SECRETS.every(name => existingNames.has(name))) {
+      throw new Error('Restore missing Access bindings or explicitly reconfigure Access before upgrading.');
+    }
+    await run(['deploy']);
+    return { configuredAccess: false };
+  }
+  const email = adminEmail?.trim().toLowerCase();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Set SING_SUB_ADMIN_EMAIL in Build variables and secrets.');
+  if (!accessToken?.trim()) throw new Error('The initial Access setup needs SING_SUB_ACCESS_API_TOKEN');
+  const accessApi = cloudflareApi(accessToken.trim(), request);
+  const customOrigins = new Set([...configuredCustomOrigins, ...await workerCustomOrigins(workerApi, accountId, workerName)]);
+  const createdBucket = await ensureWorkspaceBucket(workerApi, accountId, workspaceBucketName);
+  const issuer = await prepareAccessOrganization(accessApi, accountId);
   const subdomain = await prepareWorkerSubdomain(workerApi, accountId, workerEnvironment.SING_SUB_WORKERS_SUBDOMAIN);
   const workerId = await ensureWorker(workerApi, accountId, workerName);
-  const audience = await configureWorkerAccess(accessApi, accountId, workerId, workerName, email, durations.application);
+  const origin = `https://${workerName}.${subdomain}.workers.dev`;
+  const origins = [...new Set([...(deploymentConfig.workers_dev === false ? [] : [origin]), ...customOrigins])];
+  if (!origins.length) throw new Error('Configure at least one Worker entry before publishing.');
+  const application = await configureWorkerAccess(accessApi, accountId, workerId, workerName, email, origins);
+  const { audience } = application;
   /** @type {Record<string, string>} */
   const secrets = { ACCESS_ISSUER: issuer, ACCESS_AUDIENCE: audience };
   if (!existingNames.has('SUBSCRIPTION_SIGNING_SECRET')) secrets.SUBSCRIPTION_SIGNING_SECRET = generateSecret();
 
   await useSecretFile(secrets, path => run(['deploy', '--secrets-file', path]));
-  const origin = `https://${workerName}.${subdomain}.workers.dev`;
-  await Promise.all([origin, ...customOrigins].map(url => verifyPublicAccess(url, issuer, request, options.wait || waitFor)));
-  return { configuredAccess: true, createdBucket, origin };
+  await Promise.all(origins.map(url => verifyPublicAccess(url, issuer, request, options.wait || waitFor, application)));
+  return { configuredAccess: true, createdBucket, origin: origins[0] };
 }
 
 const entry = process.argv[1] && resolve(process.argv[1]);
@@ -185,7 +185,7 @@ if (isDirectExecution) {
   access(new URL('../dist/index.html', import.meta.url)).catch(() => {
     throw new Error('Production assets are missing. Run npm run build before deploying.');
   }).then(() => deployCloudflare()).then(result => {
-    if (result.origin) console.log(`Cloudflare Access verified at ${result.origin}`);
+    if (result.origin) console.log(`Access entry protection checked at ${result.origin}`);
   }).catch(error => {
     console.error(error instanceof Error ? error.message : 'Cloudflare deployment failed');
     process.exitCode = 1;

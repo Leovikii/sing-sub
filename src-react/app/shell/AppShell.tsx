@@ -21,7 +21,7 @@ import {
   Boxes,
   Languages,
   Moon,
-  RefreshCw,
+  FileArchive,
   Settings,
   Sun,
   LogOut,
@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { modals } from '@mantine/modals';
-import { NavLink as RouterNavLink, useLocation, useOutlet } from 'react-router-dom';
+import { NavLink as RouterNavLink, useLocation, useOutlet } from 'react-router';
 import { useEffect, type ReactNode } from 'react';
 import { clearApplicationSession } from '../session';
 import classes from './AppShell.module.css';
@@ -39,7 +39,7 @@ import classes from './AppShell.module.css';
 const navigation = [
   { to: '/profiles', label: 'nav.profiles', icon: UserRound },
   { to: '/resources', label: 'nav.resources', icon: Boxes },
-  { to: '/sync', label: 'nav.sync', icon: RefreshCw },
+  { to: '/backup', label: 'nav.backup', icon: FileArchive },
   { to: '/settings', label: 'nav.settings', icon: Settings },
 ] as const;
 

@@ -2,23 +2,21 @@ import type { WorkspaceSnapshot } from '../../../../shared';
 import { WorkspaceConflictError } from '../../errors/workspace-conflict';
 import type { WorkspaceStore } from '../../ports/workspace-store';
 
-export interface UpdateWorkspaceSettingsCommand {
+export interface ResetSubscriptionTokenCommand {
   workspaceId: string;
   expectedRevision: string;
   revisionId: string;
   createdAt: string;
-  rotateSubscriptionToken: boolean;
 }
 
-export async function updateWorkspaceSettings(
+export async function resetSubscriptionToken(
   store: WorkspaceStore<WorkspaceSnapshot>,
-  command: UpdateWorkspaceSettingsCommand,
+  command: ResetSubscriptionTokenCommand,
 ) {
   const current = await store.read(command.workspaceId);
   if (current.revision !== command.expectedRevision) {
     throw new WorkspaceConflictError(command.expectedRevision, current.revision);
   }
-  if (!command.rotateSubscriptionToken) return current;
   const snapshot = {
     ...current.snapshot,
     revisionId: command.revisionId,

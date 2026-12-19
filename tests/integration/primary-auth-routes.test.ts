@@ -3,7 +3,7 @@ import { persistCurrentWorkspace, projectWorkspace } from '../../worker/lib/work
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceSnapshot } from '../../shared';
 import type { Env } from '../../worker/types';
-import { R2PrivateMetadataStore } from '../../worker/infrastructure/r2/r2-private-metadata-store';
+import { r2ObjectKeys } from '../../worker/infrastructure/r2/r2-object-keys';
 import { R2WorkspaceStore } from '../../worker/infrastructure/r2/r2-workspace-store';
 import { InMemoryR2Bucket } from '../fakes/in-memory-r2-bucket';
 import { InMemoryCacheApi } from '../fakes/in-memory-cache-api';
@@ -12,23 +12,15 @@ import { CacheApiResponseCache } from '../../worker/infrastructure/cache/cache-a
 
 function snapshot(): WorkspaceSnapshot {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     workspaceId: 'primary',
     revisionId: 'revision-1',
     previousRevisionId: null,
     createdAt: '2026-07-14T12:00:00.000Z',
-    settings: {
-      owner: 'owner',
-      repo: 'repo',
-      userLogin: 'user',
-      userAvatar: '',
-      defaultBranch: 'main',
-      tokenVersion: 1,
-    },
+    settings: { tokenVersion: 1 },
     profiles: [],
     assets: { nodes: {}, templates: {} },
     metadata: { schemaVersion: 1, entities: {} },
-    sync: { status: 'never' },
   };
 }
 
@@ -97,11 +89,11 @@ describe('primary workspace auth routes', () => {
     const [first, second] = await Promise.all(responses.map(data));
     expect(first).toEqual(second);
     expect(first).toMatchObject({ settings: { subToken: expect.stringMatching(/^s2\./) }, state: { profiles: [] } });
-    expect(await new R2PrivateMetadataStore(bucket, env.SUBSCRIPTION_SIGNING_SECRET).read('primary')).toBeNull();
+    expect(await bucket.get(r2ObjectKeys.privateCredentials('primary'))).toBeNull();
   });
 
   it('does not expose the removed login and logout endpoints', async () => {
-    for (const path of ['/api/login', '/api/logout']) {
+    for (const path of ['/api/login', '/api/logout', '/api/github-sync/push', '/api/github-sync/pull']) {
       expect((await worker.fetch(new Request('https://example.com' + path, { method: 'POST' }), environment(new InMemoryR2Bucket()))).status).toBe(404);
     }
   });
@@ -133,22 +125,28 @@ describe('primary workspace auth routes', () => {
     expect(read.snapshot.metadata?.entities[path]).not.toHaveProperty('editor');
   });
 
-  it('returns the current settings without publishing a no-op revision', async () => {
+  it('requires explicit reset and rejects stale or repeated requests', async () => {
     const bucket = new InMemoryR2Bucket();
     await new R2WorkspaceStore(bucket).create({ workspaceId: 'primary', snapshot: snapshot() });
     const put = vi.spyOn(bucket, 'put');
-    const response = await worker.fetch(new Request('https://example.com/api/settings', {
-      method: 'PUT', headers: { 'Cf-Access-Jwt-Assertion': await accessAssertion() },
-      body: JSON.stringify({ expectedRevision: 'revision-1', rotateSubscriptionToken: false }),
+    const headers = { 'Cf-Access-Jwt-Assertion': await accessAssertion() };
+    const reset = (fields: object, legacy = false) => worker.fetch(new Request('https://example.com/api/' +
+      (legacy ? 'settings' : 'subscription-token/reset'), {
+      method: legacy ? 'PUT' : 'POST', headers,
+      body: JSON.stringify({ expectedRevision: 'revision-1', ...fields }),
     }), environment(bucket));
-    expect(response.status).toBe(200);
-    expect(await data(response)).toEqual({ revision: 'revision-1', subToken: expect.any(String) });
+    expect((await reset({ rotateSubscriptionToken: false }, true)).status).toBe(404);
+    for (const payload of [{}, { confirm: false }, { rotateSubscriptionToken: true }]) {
+      expect((await reset(payload)).status).toBe(400);
+    }
     expect(put).not.toHaveBeenCalled();
+    expect((await reset({ confirm: true })).status).toBe(200);
+    expect((await reset({ confirm: true })).status).toBe(409);
   });
 
   it('rejects cross-origin writes even with a valid Access assertion', async () => {
     const env = environment(new InMemoryR2Bucket());
-    const response = await worker.fetch(new Request('https://example.com/api/github-sync/push', {
+    const response = await worker.fetch(new Request('https://example.com/api/subscription-token/reset', {
       method: 'POST', headers: { Origin: 'https://elsewhere.test', 'Cf-Access-Jwt-Assertion': await accessAssertion() },
     }), env);
     expect(response.status).toBe(403);
@@ -219,12 +217,12 @@ describe('primary workspace auth routes', () => {
       sha: createdData.revision,
     });
 
-    const rotated = await worker.fetch(new Request('https://example.com/api/settings', {
-      method: 'PUT',
+    const rotated = await worker.fetch(new Request('https://example.com/api/subscription-token/reset', {
+      method: 'POST',
       headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         expectedRevision: createdData.revision,
-        rotateSubscriptionToken: true,
+        confirm: true,
       }),
     }), env);
     expect(rotated.status).toBe(200);
@@ -407,12 +405,12 @@ describe('primary workspace auth routes', () => {
     expect(second.status).toBe(200);
     expect(await second.text()).toContain('"level": "warn"');
 
-    const rotated = await worker.fetch(new Request('https://example.com/api/settings', {
-      method: 'PUT',
+    const rotated = await worker.fetch(new Request('https://example.com/api/subscription-token/reset', {
+      method: 'POST',
       headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         expectedRevision: updatedData.revision,
-        rotateSubscriptionToken: true,
+        confirm: true,
       }),
     }), env);
     expect(rotated.status).toBe(200);

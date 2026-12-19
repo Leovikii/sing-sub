@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { parseStrictJson } from '../../lib/strict-json';
+import { parseStrictJson } from '../../../shared/strict-json';
 
 const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
 const keyCache = new Map<string, {

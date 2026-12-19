@@ -1,10 +1,9 @@
 import type { JsonAsset, RemoteSubscription, WorkspaceSnapshot } from '../../../../shared';
 import { canonicalJson } from '../../../domain/revisions/canonical-json';
 import { convertSubscription, EmptySubscriptionError } from '../../../domain/subscription/converter';
-import { markSyncLocalChange } from '../../../domain/sync/sync-state';
 import { WorkspaceConflictError } from '../../errors/workspace-conflict';
 import { DownloadBudgetExceeded, RemoteError, type Download, type Downloader, type RemoteStore, type RemoteSource } from '../../ports/remote-subscription';
-import type { WorkspaceStore } from '../../ports/workspace-store';
+import type { WorkspaceRead, WorkspaceStore } from '../../ports/workspace-store';
 import { AssetNotFoundError } from '../../errors/asset-errors';
 
 export interface RemoteServices {
@@ -39,11 +38,12 @@ export async function convertSource(download: Downloader, source: RemoteSource |
 }
 
 export async function refreshRemote(services: RemoteServices, workspaceId: string, now: string,
-  manual?: { path: string; expectedRevision: string }, cached?: Map<string, Promise<Awaited<ReturnType<typeof convertSource>>>>): Promise<{
+  manual?: { path: string; expectedRevision: string }, cached?: Map<string, Promise<Awaited<ReturnType<typeof convertSource>>>>,
+  loaded?: WorkspaceRead<WorkspaceSnapshot>): Promise<{
     revision: string; stats?: { nodeCount: number; skippedCount: number }; subscriptionInfo?: RemoteSubscription['subscriptionInfo'];
   }> {
   const { workspaceStore, privateMetadataStore: vault, download } = services;
-  const { snapshot, revision, headEtag } = await workspaceStore.read(workspaceId);
+  const { snapshot, revision, headEtag } = loaded ?? await workspaceStore.read(workspaceId);
   if (manual && manual.expectedRevision !== revision) throw new WorkspaceConflictError(manual.expectedRevision, revision);
   const candidates = Object.values(snapshot.assets.nodes).filter(asset =>
     (!manual || manual.path === asset.path) && snapshot.metadata?.entities[asset.path]?.editor?.remoteSubscription);
@@ -55,7 +55,7 @@ export async function refreshRemote(services: RemoteServices, workspaceId: strin
     const config = observed(editor.remoteSubscription!, states);
     const last = config.lastCheckedAt ?? config.lastUpdatedAt;
     return { asset, editor, config, dueAt: (last ? Date.parse(last) : 0) + config.intervalHours * 3600000 };
-  }).filter(item => manual || (item.config.enabled && item.config.intervalHours && item.dueAt - 3600000 <= Date.parse(now)))
+  }).filter(item => manual || (item.config.intervalHours && item.dueAt - 3600000 <= Date.parse(now)))
     .sort((a, b) => a.dueAt - b.dueAt);
   const fetched = cached ?? new Map<string, Promise<Awaited<ReturnType<typeof convertSource>>>>();
   const updates: Record<string, RemoteSubscription> = {};
@@ -107,7 +107,6 @@ export async function refreshRemote(services: RemoteServices, workspaceId: strin
     snapshot.createdAt = now;
     snapshot.previousRevisionId = revision;
     snapshot.revisionId = crypto.randomUUID();
-    snapshot.sync = markSyncLocalChange(snapshot.sync, now);
     try {
       await workspaceStore.publish({ workspaceId, expectedRevision: revision, expectedHeadEtag: headEtag, snapshot });
     } catch (error) {
@@ -115,7 +114,13 @@ export async function refreshRemote(services: RemoteServices, workspaceId: strin
       throw error;
     }
   }
-  if (Object.keys(updates).length) await vault.observe(workspaceId, updates);
+  if (Object.keys(updates).length) {
+    try { await vault.observe(workspaceId, updates); }
+    catch (error) {
+      if (!changed) throw error;
+      console.warn('Subscription observations unavailable after commit');
+    }
+  }
   if (manual && failure) throw failure;
   return { revision: snapshot.revisionId, ...details };
 }

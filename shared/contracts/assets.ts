@@ -9,11 +9,13 @@ export interface AssetSummary {
 }
 
 export interface AssetSnapshot {
+  updatedAt?: string;
   nodes: AssetSummary[];
   templates: AssetSummary[];
 }
 
 export interface FileContent {
+  remoteUrl?: string | null;
   metadata?: EntityMetadata;
   content: string;
   sha: string;
@@ -26,7 +28,6 @@ export interface PutFileResult {
   revision: string;
   state?: StateData;
   content?: string;
-  warning?: string;
 }
 
 export type RemoteInput = { url?: string; path?: string; rawText?: string; userAgent?: string; tagPrefix?: string };
@@ -34,6 +35,5 @@ export type RemoteWrite = { path: string; oldPath?: string; expectedRevision: st
 export type RemoteStats = { stats: { nodeCount: number; skippedCount: number }; subscriptionInfo?: RemoteSubscription['subscriptionInfo'] };
 export type RemoteBinding = RemoteWrite & Omit<RemoteInput, 'rawText'> & {
   intervalHours?: RemoteSubscription['intervalHours'];
-  enabled?: boolean;
   createOnly?: boolean;
 };

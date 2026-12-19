@@ -13,7 +13,7 @@ export function SubscriptionSettings() {
   const { t } = useTranslation();
   const token = useSessionStore((state) => state.settings?.subToken ?? '');
   const loading = useSessionStore((state) => state.loading);
-  const saveSettings = useSessionStore((state) => state.saveSettings);
+  const resetSubscriptionToken = useSessionStore((state) => state.resetSubscriptionToken);
   const clipboard = useClipboard({ timeout: 2000 });
   useEffect(() => {
     if (clipboard.error) notifications.show({ color: 'red', message: t('workspace.copyFailed') });
@@ -25,7 +25,7 @@ export function SubscriptionSettings() {
       return;
     }
     try {
-      const result = await saveSettings({ expectedRevision: revision, rotateSubscriptionToken: true });
+      const result = await resetSubscriptionToken({ expectedRevision: revision, confirm: true });
       const workspace = useWorkspaceStore.getState();
       if (workspace.revision === revision) workspace.replace(workspace.state, result.revision);
       notifications.show({ color: 'green', message: t('workspace.settingsSaved') });

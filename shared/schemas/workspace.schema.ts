@@ -14,51 +14,11 @@ export const jsonAssetSchema = z.object({
   updatedAt: z.iso.datetime().optional(),
 }).strict();
 
-export const syncMetadataSchema = z.object({
-  status: z.enum(['never', 'synced', 'local-ahead', 'remote-ahead', 'conflict', 'running', 'failed']),
-  baseWorkspaceRevision: opaqueIdSchema.optional(),
-  baseRemoteRevision: z.string().optional(),
-  baseContentHash: sha256Schema.optional(),
-  baseWorkspaceContentHash: sha256Schema.optional(),
-  baseHashVersion: z.literal(2).optional(),
-  baseFormatVersion: z.literal(4).optional(),
-  baseRepository: z.string().regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/).optional(),
-  updatedAt: z.iso.datetime().optional(),
-}).strict().superRefine((sync, context) => {
-  const base = [
-    sync.baseWorkspaceRevision,
-    sync.baseRemoteRevision,
-    sync.baseContentHash,
-    sync.baseRepository,
-  ];
-  if (base.some(Boolean) && !base.every(Boolean)) {
-    context.addIssue({ code: 'custom', path: ['baseContentHash'], message: 'Sync base fields must be complete' });
-  }
-});
-
-const workspaceSettings = z.object({
-  owner: z.string().min(1).optional(),
-  repo: z.string().min(1).optional(),
-  userLogin: z.string().min(1).optional(),
-  userAvatar: z.string().optional(),
-  defaultBranch: z.string().min(1).optional(),
-  tokenVersion: z.number().int().nonnegative(),
-}).strict();
-
-function validateCoordinates(settings: z.infer<typeof workspaceSettings>, context: z.RefinementCtx) {
-  if (Boolean(settings.owner) !== Boolean(settings.repo)) {
-    context.addIssue({
-      code: 'custom',
-      path: ['owner'],
-      message: 'GitHub owner and repository must be configured together',
-    });
-  }
-}
-export const workspaceSettingsSchema = workspaceSettings.superRefine(validateCoordinates);
+export const workspaceSettingsSchema = z.strictObject({ tokenVersion: z.number().int().nonnegative() });
 
 const pureAsset = jsonAssetSchema.omit({ note: true, updatedAt: true });
-const persistedWorkspaceV5 = z.strictObject({
-  schemaVersion: z.literal(5),
+const persistedWorkspaceV6 = z.strictObject({
+  schemaVersion: z.literal(6),
   workspaceId: opaqueIdSchema,
   revisionId: opaqueIdSchema,
   previousRevisionId: opaqueIdSchema.nullable(),
@@ -70,7 +30,6 @@ const persistedWorkspaceV5 = z.strictObject({
     templates: z.record(entityIdSchema, pureAsset),
   }),
   metadata: workspaceMetadataSchema,
-  sync: syncMetadataSchema,
 });
 
 export function isPureAssetContent(root: JsonAsset['content']) {
@@ -82,7 +41,7 @@ export function isPureAssetContent(root: JsonAsset['content']) {
   return [root.inbounds, root.outbounds].every(items => !Array.isArray(items) || !items.some(managed));
 }
 
-function validatePersistedWorkspace(snapshot: z.infer<typeof persistedWorkspaceV5>, context: z.RefinementCtx) {
+function validatePersistedWorkspace(snapshot: z.infer<typeof persistedWorkspaceV6>, context: z.RefinementCtx) {
   const paths = new Set<string>();
   const add = (path: string) => {
     if (paths.has(path.toLowerCase()) || !Object.hasOwn(snapshot.metadata.entities, path)) {
@@ -105,7 +64,7 @@ function validatePersistedWorkspace(snapshot: z.infer<typeof persistedWorkspaceV
   }
 }
 
-export const workspaceSnapshotSchema = persistedWorkspaceV5.superRefine(validatePersistedWorkspace);
+export const workspaceSnapshotSchema = persistedWorkspaceV6.superRefine(validatePersistedWorkspace);
 export type CurrentWorkspaceSnapshot = z.infer<typeof workspaceSnapshotSchema>;
 // Management fields are projected for editing only.
 export type WorkspaceSnapshot = Omit<CurrentWorkspaceSnapshot, 'profiles' | 'assets'> & {
@@ -114,7 +73,7 @@ export type WorkspaceSnapshot = Omit<CurrentWorkspaceSnapshot, 'profiles' | 'ass
 };
 
 export const workspaceHeadSchema = z.object({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.literal(2),
   workspaceId: opaqueIdSchema,
   currentRevision: opaqueIdSchema,
   previousRevision: opaqueIdSchema.nullable(),
@@ -128,18 +87,10 @@ export const privateCredentialsSchema = z.object({
   remoteSubscriptions: z.record(z.string(), z.record(z.uuid(), z.strictObject({
     version: z.literal(1), iv: z.base64(), ciphertext: z.base64(),
   }))).optional(),
-  github: z.object({
-    pat: z.string().min(1),
-    owner: z.string().min(1),
-    repo: z.string().min(1),
-    defaultBranch: z.string().min(1),
-  }).strict().optional(),
   updatedAt: z.iso.datetime(),
 }).strict();
 
 export type JsonAsset = z.infer<typeof jsonAssetSchema>;
-export type SyncMetadata = z.infer<typeof syncMetadataSchema>;
-export type WorkspaceSettings = z.infer<typeof workspaceSettingsSchema>;
 
 export type WorkspaceHeadDocument = z.infer<typeof workspaceHeadSchema>;
 export type PrivateCredentials = z.infer<typeof privateCredentialsSchema>;

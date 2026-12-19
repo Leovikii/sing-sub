@@ -6,7 +6,6 @@ export const MAX_AUTO_SUBSCRIPTIONS = 10;
 const counter = z.number().int().nonnegative().optional();
 export const remoteSubscriptionSchema = z.strictObject({
   bindingId: z.uuid(),
-  enabled: z.boolean(),
   intervalHours: z.literal([0, 24, 72, 168]),
   host: z.string().max(260).regex(/^[a-zA-Z0-9.:[\]-]+$/),
   tagPrefix: z.string().max(128).optional(),
@@ -19,8 +18,6 @@ export const remoteSubscriptionSchema = z.strictObject({
 });
 export type RemoteSubscription = z.infer<typeof remoteSubscriptionSchema> & { lastCheckedAt?: string };
 export const entityMetadataSchema = z.object({
-  // Preserve the repository's existing sync binding; body edits do not rewrite metadata.
-  contentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   note: z.string().optional(),
   order: z.number().int().nonnegative().optional(),
   createdAt: z.iso.datetime().optional(),
@@ -36,7 +33,7 @@ function validateKinds(document: { entities: Record<string, EntityMetadata> }, c
   let automatic = 0;
   for (const [path, metadata] of Object.entries(document.entities)) {
     const subscription = metadata.editor?.remoteSubscription;
-    if (subscription?.enabled && subscription.intervalHours && ++automatic > MAX_AUTO_SUBSCRIPTIONS) {
+    if (subscription?.intervalHours && ++automatic > MAX_AUTO_SUBSCRIPTIONS) {
       context.addIssue({ code: 'custom', path: ['entities', path], message: 'REMOTE_LIMIT' });
     }
     const kind = path.split('/')[1];
@@ -51,12 +48,7 @@ function validateKinds(document: { entities: Record<string, EntityMetadata> }, c
 export const workspaceMetadataSchema = z.object({
   schemaVersion: z.literal(1), entities: z.record(entityPathSchema, entityMetadataSchema),
 }).strict().superRefine(validateKinds);
-export const portableMetadataSchema = z.object({
-  schemaVersion: z.literal(1),
-  entities: z.record(entityPathSchema, entityMetadataSchema.extend({ contentHash: z.string().regex(/^[a-f0-9]{64}$/) })),
-}).strict().superRefine(validateKinds);
 export type WorkspaceMetadata = z.infer<typeof workspaceMetadataSchema>;
-export type PortableMetadata = z.infer<typeof portableMetadataSchema>;
 
 export const metadataCommandSchema = z.strictObject({
   operation: z.literal('order'),

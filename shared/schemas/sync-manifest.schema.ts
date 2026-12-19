@@ -1,3 +1,4 @@
+// TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
 import { z } from 'zod';
 
 const opaqueIdSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/);
@@ -38,5 +39,4 @@ export const syncManifestSchema = z.object({
   }
 });
 
-export type SyncManifestFile = z.infer<typeof syncManifestFileSchema>;
 export type SyncManifest = z.infer<typeof syncManifestSchema>;
