@@ -1,4 +1,4 @@
-import { profilePath, updateAssetMetadata } from '../../../lib/workspace-metadata';
+import { editableMetadata, profilePath, updateAssetMetadata } from '../../../lib/workspace-metadata';
 import type { RemoteStore, RemoteSource } from '../../ports/remote-subscription';
 import { WorkspaceConflictError } from '../../errors/workspace-conflict';
 import type { EntityEditMetadata, RemoteSubscription } from '../../../../shared';
@@ -93,6 +93,12 @@ export function saveAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: Sav
   const asset = jsonAssetSchema.parse({ ...command.asset, path: command.path });
   return executeWorkspaceCommand(store, {
     current,
+    unchanged: (before, after) => {
+      const previous = before.metadata.entities[command.path];
+      return !!previous && source.entityId === target.entityId &&
+        canonicalJson(editableMetadata(previous)) === canonicalJson(editableMetadata(after.metadata.entities[command.path])) &&
+        canonicalJson(before.assets[target.kind][target.entityId].content) === canonicalJson(asset.content);
+    },
     workspaceId: command.workspaceId,
     expectedRevision: command.expectedRevision,
     update: snapshot => {

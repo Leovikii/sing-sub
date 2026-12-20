@@ -77,6 +77,7 @@ async function mockReactApi(page: Page): Promise<ReactApiMock> {
       return;
     }
 
+    if (pathname === '/api/backup/status') return respond({});
     if (pathname === '/api/bootstrap') {
       await respond({ settings, state: { profiles: state.profiles }, revision: 'revision-' + state.revision });
       return;
@@ -205,7 +206,7 @@ test('React entry bootstraps after Cloudflare Access', async ({ page }) => {
   expect(brandIconBox!.height).toBe(36);
   await page.goto('/#/settings/about');
   await expect(page).toHaveURL(/\/settings\/general$/);
-  await expect(page.getByRole('main').getByText('v3.2.0-beta.4', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText('v3.2.0-beta.5', { exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Leovikii/sing-sub');
 });
 
@@ -1255,6 +1256,7 @@ test('React backup downloads, validates, previews changes and confirms deletion'
   const writes: Request[] = [];
   await page.route('**/api/backup/*', async route => {
     const request = route.request();
+    if (request.url().endsWith('/status')) return route.fallback();
     if (request.url().endsWith('/download')) {
       expect(request.postDataJSON()).toEqual({ modules: ['nodes'] });
       return route.fulfill({ json: { data: { text } } });
@@ -1268,6 +1270,8 @@ test('React backup downloads, validates, previews changes and confirms deletion'
     return route.fulfill({ json: { data: { revision: 'revision-3' } } });
   });
   await page.goto('/#/backup');
+  await expect(page.getByText('尚无完整导出记录')).toBeVisible();
+  await expect(page.getByRole('button', { name: '查看变更' })).toHaveCount(0);
   await page.getByRole('button', { name: '下载备份' }).click();
   const modal = page.getByRole('dialog');
   for (const label of ['配置', '模板', '节点']) {
@@ -1281,9 +1285,9 @@ test('React backup downloads, validates, previews changes and confirms deletion'
   await expect(modal.getByText(/节点凭据/)).toBeVisible();
   const download = page.waitForEvent('download');
   await page.getByRole('dialog').getByRole('button', { name: '下载备份' }).click();
-  expect((await download).suggestedFilename()).toBe('sing-sub.md');
+  expect((await download).suggestedFilename()).toMatch(/^sing-sub_nodes_\d{8}_\d{6}\.md$/);
   const select = (data: string) => page.locator('input[type=file]').setInputFiles({
-    name: 'sing-sub.md', mimeType: 'text/markdown', buffer: Buffer.from(data),
+    name: 'renamed.md', mimeType: 'text/markdown', buffer: Buffer.from(data),
   });
   await select('invalid');
   await expect(page.getByText(/文档结构错误/).first()).toBeVisible();
@@ -1303,6 +1307,54 @@ test('React backup downloads, validates, previews changes and confirms deletion'
   await page.getByRole('dialog').getByRole('button', { name: '确认恢复' }).click();
   await expect.poll(() => writes.length).toBe(2);
   expect(writes[1].postDataJSON().expectedRevision).toBe('revision-2');
+});
+
+test('React backup reports exports and previews undo again after a conflict', async ({ page }) => {
+  await mockReactApi(page);
+  const time = '2026-12-20T10:00:00.000Z';
+  let checks = 0, writes = 0;
+  await page.route('**/api/backup/status', route => route.fulfill({ json: { data: {
+    exportedAt: time, current: writes > 1, undoAt: time, unavailable: ++checks === 1,
+  } } }));
+  await page.route('**/api/backup/undo', route => {
+    const payload = route.request().postDataJSON();
+    if (payload.confirm) {
+      expect(payload).toEqual({ expectedRevision: 'r' + writes, confirm: true });
+      if (++writes === 1) return route.fulfill({ status: 409, json: { error: { code: 'REVISION_CONFLICT' } } });
+      return route.fulfill({ json: { data: { revision: 'r2' } } });
+    }
+    expect(payload).toEqual({});
+    return route.fulfill({ json: { data: { revision: 'r' + writes, modules: ['configs', 'nodes', 'templates'],
+      issues: [], unchanged: 0, stale: false, changes: [
+        { section: 'Subscriptions', name: 'sub-' + writes, action: 'delete', before: '••••' },
+      ] } } });
+  });
+  await page.goto('/#/backup');
+  await expect(page.getByText('导出记录暂不可用')).toBeVisible();
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await expect(page.getByText(/当前版本与上次导出不同/)).toBeVisible();
+  await page.getByRole('button', { name: '查看变更' }).press('Enter');
+  await expect(page.getByText('当前 → 回滚后')).toBeVisible();
+  const submit = page.getByRole('button', { name: '确认回滚', exact: true });
+  const dialog = page.getByRole('dialog');
+  await submit.click();
+  await expect(dialog.getByText(/清理凭据/)).toBeVisible();
+  await dialog.getByRole('button', { name: '取消' }).click();
+  await expect(dialog).toBeHidden();
+  expect(writes).toBe(0);
+  for (const index of [0, 1]) {
+    await expect(page.getByRole('button', { name: new RegExp('sub-' + index) })).toBeVisible();
+    await submit.click();
+    await dialog.getByRole('button', { name: '确认回滚' }).click();
+    await expect(dialog).toBeHidden();
+  }
+  await expect(page.getByText(/已导出当前版本/)).toBeVisible();
+  await page.getByRole('button', { name: '切换语言', exact: true }).click();
+  await expect(page.getByText(/Current version exported/)).toBeVisible();
+  for (const width of [320, 390, 412, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
 });
 
 test('React backup shows only nearby changes without loading the editor', async ({ page }) => {

@@ -414,6 +414,14 @@ describe('primary workspace auth routes', () => {
       }),
     }), env);
     expect(rotated.status).toBe(200);
+    const reset = await data(rotated) as { revision: string };
+    const undo = await worker.fetch(new Request('https://example.com/api/backup/undo', {
+      method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': assertion, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedRevision: reset.revision, confirm: true }),
+    }), env);
+    expect(undo.status).toBe(200);
+    expect((await new R2WorkspaceStore(bucket).read('primary')).snapshot.assets.templates.default.content)
+      .toMatchObject({ log: { level: 'info' } });
     read.mockClear();
     const invalidated = await worker.fetch(new Request(subscriptionUrl, {
       headers: { 'User-Agent': 'sing-box/1.12' },

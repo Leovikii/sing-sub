@@ -1,9 +1,15 @@
 import type { WorkspaceRevision } from '../../../shared';
 
+export interface UndoTarget {
+  undoRevision: WorkspaceRevision;
+  undoAt: string;
+}
+
 export interface WorkspaceRead<TSnapshot> {
   workspaceId: string;
   revision: WorkspaceRevision;
   headEtag?: string;
+  undo?: UndoTarget;
   snapshot: TSnapshot;
 }
 
@@ -11,6 +17,7 @@ export interface PublishWorkspaceCommand<TSnapshot> {
   workspaceId: string;
   expectedRevision: WorkspaceRevision;
   expectedHeadEtag?: string;
+  preserveUndo?: UndoTarget | null;
   snapshot: TSnapshot;
 }
 

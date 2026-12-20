@@ -1,4 +1,5 @@
 import { stateDataSchema, type StateData, type WorkspaceSnapshot } from '../../../../shared';
+import { canonicalJson } from '../../../domain/revisions/canonical-json';
 import { executeWorkspaceCommand } from '../execute-workspace-command';
 import type { WorkspaceStore } from '../../ports/workspace-store';
 import { profilePath, projectProfile, pureProfile } from '../../../lib/workspace-metadata';
@@ -12,6 +13,7 @@ export async function saveProfiles(store: WorkspaceStore<WorkspaceSnapshot>, com
   let canonical: StateData = { profiles: [] };
   const result = await executeWorkspaceCommand(store, {
     workspaceId: command.workspaceId, expectedRevision: command.expectedRevision,
+    unchanged: (before, after) => canonicalJson(before.profiles) === canonicalJson(after.profiles),
     update: snapshot => {
       const metadata = snapshot.metadata!;
       const previousEntities = { ...metadata.entities };

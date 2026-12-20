@@ -4,6 +4,7 @@ import worker from '../../worker';
 import type { Env } from '../../worker/types';
 import { accessAssertion, accessBindings, stubAccessKeys } from '../fakes/cloudflare-access';
 import { InMemoryR2Bucket } from '../fakes/in-memory-r2-bucket';
+import { R2RetentionService } from '../../worker/infrastructure/r2/r2-retention-service';
 import { R2WorkspaceStore } from '../../worker/infrastructure/r2/r2-workspace-store';
 import { R2PrivateMetadataStore } from '../../worker/infrastructure/r2/r2-private-metadata-store';
 import { r2ObjectKeys } from '../../worker/infrastructure/r2/r2-object-keys';
@@ -30,9 +31,8 @@ async function setup() {
   const api = async (endpoint: string, method = 'GET', payload?: object, status = 200) => {
     const response = await worker.fetch(new Request('https://app.example' + endpoint, { method, headers, body: JSON.stringify(payload) }), env);
     const body = await response.text();
-    if (endpoint === '/api/backup/download') {
-      expect(response.headers.get('Cache-Control')).toBe('private, no-store');
-    } else {
+    if (endpoint.startsWith('/api/backup/')) expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    if (endpoint !== '/api/backup/download') {
       expect(body).not.toContain('never-return');
       expect(body).not.toContain(userAgent);
     }
@@ -48,6 +48,164 @@ async function setup() {
   return { api, source, env, bucket, store, credentials, revision, bind, cron, request };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe('backup status and undo', () => {
+  const status = '/api/backup/status';
+  const undo = '/api/backup/undo';
+  const download = '/api/backup/download';
+  const template = 'sing-sub/templates/home.json';
+  const confirm = (expectedRevision: string) => ({ expectedRevision, confirm: true });
+
+  it('records only complete exports without publishing revisions or overwriting newer records', async () => {
+    const { api, bucket, revision, store, bind } = await setup();
+    expect(await api(status)).toEqual({ current: false });
+    await api(download, 'POST', { modules: ['nodes'] });
+    expect(await api(status)).toEqual({ current: false });
+    await api(download, 'POST', { modules: ['templates', 'nodes', 'configs'] });
+    const exported = await api(status);
+    expect(exported).toMatchObject({ current: true, exportedAt: expect.any(String) });
+    expect((await store.read('primary')).revision).toBe(revision);
+    const vault = new R2PrivateMetadataStore(bucket, secret);
+    await vault.recordExport('primary', 'older', '2020-01-01T00:00:00.000Z');
+    expect(await vault.lastExport('primary')).toEqual({ exportedAt: exported.exportedAt, sourceRevision: revision });
+    await bind();
+    const get = vi.spyOn(bucket, 'get');
+    expect(await api(status)).toMatchObject({ current: false, undoAt: expect.any(String) });
+    expect(get).toHaveBeenCalledTimes(3);
+    get.mockRestore();
+    const key = r2ObjectKeys.lastExport('primary');
+    const newer = { exportedAt: '2099-01-01T00:00:00.000Z', sourceRevision: 'newest' };
+    bucket.raceNextConditionalPut(key, JSON.stringify(newer));
+    await vault.recordExport('primary', 'later', '2098-01-01T00:00:00.000Z');
+    expect(await vault.lastExport('primary')).toEqual(newer);
+    const failed = vi.spyOn(R2PrivateMetadataStore.prototype, 'recordExport').mockRejectedValueOnce(new Error());
+    expect(await api(download, 'POST')).toMatchObject({ recordFailed: true, text: expect.stringContaining('## Nodes') });
+    failed.mockRestore();
+    bucket.forcePut(r2ObjectKeys.lastExport('primary'), 'broken');
+    expect(await api(status)).toMatchObject({ unavailable: true });
+  });
+
+  it('does not record oversized downloads or accept a file that omits a subscription URL', async () => {
+    const { api, bind, store } = await setup();
+    const bound = await bind();
+    const { data } = parseBackup((await api(download, 'POST', { modules: ['nodes'] })).text);
+    delete data.entries[0].content.url;
+    await api('/api/backup/restore', 'POST', { ...confirm(bound.revision), text: formatBackup(data) }, 400);
+    const current = await store.read('primary');
+    const large = structuredClone(current.snapshot);
+    large.revisionId = 'oversized';
+    large.previousRevisionId = current.revision;
+    large.metadata.entities[path].note = 'x'.repeat(8 * 1024 * 1024);
+    vi.spyOn(R2WorkspaceStore.prototype, 'read').mockResolvedValueOnce({ ...current, snapshot: large, revision: large.revisionId });
+    await api(download, 'POST', undefined, 413);
+    expect((await api(status)).exportedAt).toBeUndefined();
+  });
+
+  it('rejects unauthenticated, forged, stale, unconfirmed and corrupt undo requests', async () => {
+    const { api, env, bucket, revision, store } = await setup();
+    for (const endpoint of [status, undo]) {
+      const response = await worker.fetch(new Request('https://app.example' + endpoint, { method: endpoint === status ? 'GET' : 'POST' }), env);
+      expect(response.status).toBe(401);
+    }
+    await api(undo, 'POST', {}, 404);
+    const saved = await api('/api/file', 'PUT', { path: template, content: '{}', expectedRevision: revision });
+    await api(undo, 'POST', { revision }, 400);
+    await api(undo, 'POST', { expectedRevision: saved.revision }, 400);
+    await api(undo, 'POST', confirm(revision), 409);
+    const key = r2ObjectKeys.revision('primary', revision);
+    const old = (await bucket.get(key))!;
+    await bucket.put(key, (await old.text()) + ' ', { customMetadata: { ...old.customMetadata, contentHash: 'a'.repeat(64) } });
+    await api(undo, 'POST', {}, 422);
+    bucket.forceDelete(key);
+    await api(undo, 'POST', confirm(saved.revision), 422);
+    expect((await store.read('primary')).revision).toBe(saved.revision);
+  });
+
+  it('undoes only the last edit across no-op saves, manual refresh, Cron and token reset', async () => {
+    const { api, bind, source, cron, store, request, bucket } = await setup();
+    const bound = await bind();
+    const write = (expectedRevision: string, value: number) => api('/api/file', 'PUT', {
+      path: template, content: JSON.stringify({ value }), expectedRevision,
+    });
+    const first = await write(bound.revision, 1);
+    const second = await write(first.revision, 2);
+    const noop = await write(second.revision, 2);
+    source.body = 'http://proxy.example:8080#manual';
+    await api(base + '/refresh', 'POST', { path, expectedRevision: noop.revision });
+    source.body = 'http://proxy.example:8080#latest';
+    await cron(25);
+    const latest = await store.read('primary');
+    const reset = await api('/api/subscription-token/reset', 'POST', confirm(latest.revision));
+    expect((await store.read('primary')).undo?.undoRevision).toBe(first.revision);
+    const preview = await api(undo, 'POST', {});
+    expect(preview.changes).toMatchObject([{ name: 'home', before: expect.stringContaining('2'), after: expect.stringContaining('1') }]);
+    expect(preview.stale).toBe(false);
+    await api(undo, 'POST', confirm(latest.revision), 409);
+    const result = await api(undo, 'POST', confirm(reset.revision));
+    const restored = await store.read('primary');
+    expect(restored.snapshot.assets.templates.home.content).toEqual({ value: 1 });
+    expect(restored.snapshot.assets.nodes.test.content).toMatchObject({ outbounds: [{ tag: 'latest' }] });
+    expect(restored.snapshot.settings.tokenVersion).toBe(latest.snapshot.settings.tokenVersion + 1);
+    expect(restored.undo?.undoRevision).toBe(reset.revision);
+    const retention = new R2RetentionService(bucket, () => new Date(Date.now() + 2 * 86400000));
+    await retention.pruneWorkspace('primary');
+    expect((await bucket.list({ prefix: r2ObjectKeys.revisionPrefix('primary') })).objects).toHaveLength(2);
+    await api(undo, 'POST', confirm(result.revision));
+    expect((await store.read('primary')).snapshot.assets.templates.home.content).toEqual({ value: 2 });
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('reverts manual edits, sorting, and full and partial restores one step at a time', async () => {
+    const { api, revision, store } = await setup();
+    const write = (name: string, expectedRevision: string) => api('/api/file', 'PUT', {
+      path: 'sing-sub/nodes/' + name + '.json', expectedRevision, content: '{"outbounds":[]}',
+    });
+    const a = await write('a', revision);
+    const b = await write('b', a.revision);
+    const ordered = await api('/api/metadata', 'PUT', {
+      operation: 'order', kind: 'nodes', paths: ['sing-sub/nodes/b.json', 'sing-sub/nodes/a.json'], expectedRevision: b.revision,
+    });
+    expect((await api(undo, 'POST', {})).changes.map((item: { name: string }) => item.name)).toEqual(['a', 'b']);
+    const moved = await api(undo, 'POST', confirm(ordered.revision));
+    const input = formatBackup({ sourceRevision: moved.revision, modules: ['configs'], entries: [
+      { section: 'Configs', name: 'home', note: 'original', content: { nodes: ['b'] } },
+    ] });
+    const partial = await api('/api/backup/restore', 'POST', { text: input, ...confirm(moved.revision) });
+    expect((await api(undo, 'POST', {})).changes).toMatchObject([{ name: 'home', action: 'delete' }]);
+    const removed = await api(undo, 'POST', confirm(partial.revision));
+    const full = await api('/api/backup/restore', 'POST', {
+      text: formatBackup({ sourceRevision: removed.revision, entries: [] }), ...confirm(removed.revision),
+    });
+    expect((await api(undo, 'POST', {})).changes).toMatchObject([{ action: 'add' }, { action: 'add' }]);
+    await api(undo, 'POST', confirm(full.revision));
+    expect(Object.keys((await store.read('primary')).snapshot.assets.nodes)).toEqual(['a', 'b']);
+  });
+
+  it('avoids decrypting unrelated sources and blocks undo after the binding was retired', async () => {
+    const { api, bind, env, store } = await setup();
+    const saved = await bind();
+    const added = await api('/api/file', 'PUT', { path: template, expectedRevision: saved.revision, content: '{}' });
+    env.SUBSCRIPTION_SIGNING_SECRET = secret + '-changed';
+    expect((await api(undo, 'POST', {})).changes).toMatchObject([{ action: 'delete', name: 'home' }]);
+    const rolled = await api(undo, 'POST', confirm(added.revision));
+    env.SUBSCRIPTION_SIGNING_SECRET = secret;
+    const deleted = await api('/api/file?path=' + path + '&expectedRevision=' + rolled.revision, 'DELETE');
+    expect((await api(undo, 'POST', {})).issues).toMatchObject([{ code: 'credential', node: 'test' }]);
+    await api(undo, 'POST', confirm(deleted.revision), 400);
+    expect((await store.read('primary')).revision).toBe(deleted.revision);
+  });
+
+  it('does not fetch on preview and aborts a prefix rollback on upstream failure', async () => {
+    const { api, bind, request, source, store } = await setup();
+    const saved = await bind();
+    const changed = await api(base, 'PUT', { path, tagPrefix: 'new', expectedRevision: saved.revision });
+    expect((await api(undo, 'POST', {})).changes).toMatchObject([{ name: 'test' }]);
+    expect(request).toHaveBeenCalledTimes(2);
+    source.body = 'empty';
+    await api(undo, 'POST', confirm(changed.revision), 422);
+    expect((await store.read('primary')).revision).toBe(changed.revision);
+  });
+});
 
 describe('remote subscriptions', () => {
   it('returns only the URL on authenticated single-node edit and supports rebind after key loss', async () => {

@@ -43,7 +43,7 @@ export async function refreshRemote(services: RemoteServices, workspaceId: strin
     revision: string; stats?: { nodeCount: number; skippedCount: number }; subscriptionInfo?: RemoteSubscription['subscriptionInfo'];
   }> {
   const { workspaceStore, privateMetadataStore: vault, download } = services;
-  const { snapshot, revision, headEtag } = loaded ?? await workspaceStore.read(workspaceId);
+  const { snapshot, revision, headEtag, undo } = loaded ?? await workspaceStore.read(workspaceId);
   if (manual && manual.expectedRevision !== revision) throw new WorkspaceConflictError(manual.expectedRevision, revision);
   const candidates = Object.values(snapshot.assets.nodes).filter(asset =>
     (!manual || manual.path === asset.path) && snapshot.metadata?.entities[asset.path]?.editor?.remoteSubscription);
@@ -108,7 +108,7 @@ export async function refreshRemote(services: RemoteServices, workspaceId: strin
     snapshot.previousRevisionId = revision;
     snapshot.revisionId = crypto.randomUUID();
     try {
-      await workspaceStore.publish({ workspaceId, expectedRevision: revision, expectedHeadEtag: headEtag, snapshot });
+      await workspaceStore.publish({ workspaceId, expectedRevision: revision, expectedHeadEtag: headEtag, preserveUndo: undo ?? null, snapshot });
     } catch (error) {
       if (!manual && !cached && error instanceof WorkspaceConflictError) return refreshRemote(services, workspaceId, now, undefined, fetched);
       throw error;

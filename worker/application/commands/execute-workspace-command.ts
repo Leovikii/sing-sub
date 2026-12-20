@@ -7,6 +7,7 @@ export interface ExecuteWorkspaceCommand<TSnapshot> {
   expectedRevision: WorkspaceRevision;
   current?: WorkspaceRead<TSnapshot>;
   update(snapshot: TSnapshot): TSnapshot;
+  unchanged?(before: TSnapshot, after: TSnapshot): boolean;
 }
 
 export async function executeWorkspaceCommand<TSnapshot>(
@@ -24,6 +25,7 @@ export async function executeWorkspaceCommand<TSnapshot>(
     workspaceId: command.workspaceId,
     expectedRevision: command.expectedRevision,
     expectedHeadEtag: current.headEtag,
+    preserveUndo: command.unchanged?.(current.snapshot, next) ? current.undo ?? null : undefined,
     snapshot: next,
   });
   return { ...result, snapshot: next };
