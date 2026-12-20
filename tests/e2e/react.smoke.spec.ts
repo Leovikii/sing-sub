@@ -205,7 +205,7 @@ test('React entry bootstraps after Cloudflare Access', async ({ page }) => {
   expect(brandIconBox!.height).toBe(36);
   await page.goto('/#/settings/about');
   await expect(page).toHaveURL(/\/settings\/general$/);
-  await expect(page.getByRole('main').getByText('v3.2.0-beta.3', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText('v3.2.0-beta.4', { exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Leovikii/sing-sub');
 });
 
@@ -217,6 +217,9 @@ test('React resource times show modification dates and missing dates', async ({ 
   state.assets = [
     { path: 'sing-sub/nodes/recent.json', note: '备注说明 '.repeat(30), updatedAt },
     { path: 'sing-sub/nodes/legacy.json', note: '' },
+    { path: 'sing-sub/nodes/sub.json', note: '', updatedAt, ...{ remoteSubscription: {
+      intervalHours: 0, lastCheckedAt: now.toISOString(), nodeCount: 32, skippedCount: 2,
+    } } },
     { path: 'sing-sub/nodes/old.json', note: '', updatedAt: '2026-08-01T00:00:00Z' },
   ];
   state.templates = [{ path: 'sing-sub/templates/template.json', note: '', updatedAt }];
@@ -225,6 +228,11 @@ test('React resource times show modification dates and missing dates', async ({ 
   await openApplication(page);
   await page.goto('/#/resources/nodes');
   const card = page.getByRole('article', { name: 'recent', exact: true });
+  const sub = page.getByRole('article', { name: 'sub', exact: true });
+  await expect(sub).toContainText('远程');
+  await expect(sub).toContainText('2分钟前');
+  await expect(sub.locator('svg.lucide-cloud, svg.lucide-clock')).toHaveCount(2);
+  await expect(sub).not.toContainText(/手动|个节点|跳过/);
   await expect(card).toContainText('2分钟前');
   await expect(card).not.toContainText('上次修改');
   await expect(page.getByRole('article', { name: 'legacy', exact: true })).toContainText('时间未记录');
@@ -348,7 +356,7 @@ test('React entry opens mobile navigation and confirms sign out', async ({ page 
 
   await page.getByRole('button', { name: '打开导航', exact: true }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
-  await expect(page.getByRole('link', { name: '备份与恢复', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: '备份', exact: true })).toBeVisible();
   await page.getByRole('dialog', { name: '主导航' }).getByRole('button', { name: '退出登录', exact: true }).click();
 
   const dialog = page.getByRole('dialog', { name: '退出登录', exact: true });
@@ -405,7 +413,7 @@ test('React settings tabs match section layouts and retain keyboard focus', asyn
   await openApplication(page);
   const main = page.getByRole('main');
   const titles = [await main.getByRole('heading', { name: '配置', exact: true }).boundingBox()];
-  for (const [path, name] of [['resources/nodes', '资源'], ['backup', '备份与恢复'], ['settings/general', '设置']]) {
+  for (const [path, name] of [['resources/nodes', '资源'], ['backup', '备份'], ['settings/general', '设置']]) {
     await page.goto(`/#/${path}`);
     const heading = main.getByRole('heading', { name, exact: true });
     await expect(heading).toBeVisible();
@@ -1111,7 +1119,8 @@ test('React previews, binds, refreshes, detaches and imports nodes', async ({ pa
   await dialog.getByText('编辑', { exact: true }).click();
   await save.click();
   await page.getByRole('button', { name: '确认覆盖' }).click();
-  await expect(card.getByText(/24h · \d+ 个节点/)).toBeVisible();
+  await expect(card.getByText('远程', { exact: true })).toBeVisible();
+  await expect(card).not.toContainText(/24h|个节点|MiB/);
   await card.getByRole('button', { name: '更多操作' }).click();
   await page.getByRole('menuitem', { name: '立即更新' }).click();
   await expect.poll(() => methods.join(',')).toBe('preview,PUT,POST');
@@ -1241,14 +1250,17 @@ test('React profile filters preserve protocol semantics without overflowing mobi
 
 test('React backup downloads, validates, previews changes and confirms deletion', async ({ page }) => {
   await mockReactApi(page);
-  const text = ['# Sing Sub', '```json', '{"version":1,"sourceRevision":"revision-1"}', '```',
-    '## Configs', '## Subscriptions', '## Nodes', '## Templates'].join('\n');
+  const text = ['# Sing Sub', '```json', '{"version":2,"sourceRevision":"revision-1","modules":["nodes"]}', '```',
+    '## Nodes'].join('\n');
   const writes: Request[] = [];
   await page.route('**/api/backup/*', async route => {
     const request = route.request();
-    if (request.url().endsWith('/download')) return route.fulfill({ json: { data: { text } } });
+    if (request.url().endsWith('/download')) {
+      expect(request.postDataJSON()).toEqual({ modules: ['nodes'] });
+      return route.fulfill({ json: { data: { text } } });
+    }
     if (request.url().endsWith('/preview')) return route.fulfill({ json: { data: {
-      revision: writes.length ? 'revision-2' : 'revision-1', stale: Boolean(writes.length), unchanged: 0, issues: [],
+      modules: ['nodes'], revision: writes.length ? 'revision-2' : 'revision-1', stale: Boolean(writes.length), unchanged: 0, issues: [],
       changes: [{ name: writes.length ? 'Changed' : 'Legacy', section: 'Nodes', action: 'delete', before: '{"tag":"example"}' }],
     } } });
     writes.push(request);
@@ -1257,6 +1269,16 @@ test('React backup downloads, validates, previews changes and confirms deletion'
   });
   await page.goto('/#/backup');
   await page.getByRole('button', { name: '下载备份' }).click();
+  const modal = page.getByRole('dialog');
+  for (const label of ['配置', '模板', '节点']) {
+    const box = modal.getByRole('checkbox', { name: label });
+    await expect(box).toBeChecked();
+    await box.uncheck();
+  }
+  await expect(modal.getByRole('button', { name: '下载备份' })).toBeDisabled();
+  await expect(modal.getByText(/节点凭据/)).toHaveCount(0);
+  await modal.getByRole('checkbox', { name: '节点' }).press('Space');
+  await expect(modal.getByText(/节点凭据/)).toBeVisible();
   const download = page.waitForEvent('download');
   await page.getByRole('dialog').getByRole('button', { name: '下载备份' }).click();
   expect((await download).suggestedFilename()).toBe('sing-sub.md');
@@ -1266,10 +1288,12 @@ test('React backup downloads, validates, previews changes and confirms deletion'
   await select('invalid');
   await expect(page.getByText(/文档结构错误/).first()).toBeVisible();
   await select(text);
+  await expect(page.getByText('恢复范围：节点')).toBeVisible();
   await page.getByRole('button', { name: /Legacy/ }).click();
   await expect(page.getByText(/example/)).toBeVisible();
   await page.getByRole('button', { name: '确认恢复' }).click();
   expect(writes).toHaveLength(0);
+  await expect(modal.getByText('恢复范围：节点')).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: '确认恢复' }).click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0].postDataJSON()).toEqual({ text, expectedRevision: 'revision-1', confirm: true });
@@ -1279,6 +1303,35 @@ test('React backup downloads, validates, previews changes and confirms deletion'
   await page.getByRole('dialog').getByRole('button', { name: '确认恢复' }).click();
   await expect.poll(() => writes.length).toBe(2);
   expect(writes[1].postDataJSON().expectedRevision).toBe('revision-2');
+});
+
+test('React backup shows only nearby changes without loading the editor', async ({ page }) => {
+  await mockReactApi(page);
+  const text = ['# Sing Sub', '```json', '{"version":2,"sourceRevision":"r1","modules":["templates"]}', '```',
+    '## Templates', '### Base', '```json', '{}', '```'].join('\n');
+  const lines = Array.from({ length: 17 }, (_, index) => 'row-' + index);
+  await page.route('**/api/backup/preview', route => route.fulfill({ json: { data: {
+    revision: 'r1', modules: ['templates'], stale: false, unchanged: 0, issues: [],
+    changes: [{ section: 'Templates', name: 'Base', action: 'modify',
+      before: lines.join('\n'), after: lines.join('\n').replace('row-8', 'edited') }],
+  } } }));
+  await page.goto('/#/backup');
+  await page.getByRole('button', { name: '切换语言', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Backup', exact: true })).toBeVisible();
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'sing-sub.md', mimeType: 'text/markdown', buffer: Buffer.from(text),
+  });
+  await page.getByRole('button', { name: /Base/ }).click();
+  const diff = page.locator('pre');
+  await expect(diff).toContainText('5 lines omitted');
+  await expect(diff).toContainText('- row-8');
+  await expect(diff).toContainText('+ edited');
+  await expect(diff).not.toContainText(/row-4|row-12/);
+  for (const width of [320, 390, 412, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+  expect(await page.evaluate(() => performance.getEntriesByType('resource').some(entry => /CodeEditor-.*\.js/.test(entry.name)))).toBe(false);
 });
 
 test('React filter modes respond to clicks and keyboard before and after entering keywords', async ({ page }) => {
@@ -1358,6 +1411,9 @@ test('React shared card sorting saves workspace metadata, cancels, guards naviga
   await handle.scrollIntoViewIfNeeded();
   await handle.focus(); await page.keyboard.press('Space');
   await expect(handle).toHaveAttribute('aria-pressed', 'true');
+  // dnd-kit attaches the key listener after activation and measures targets on the next frame.
+  await expect(page.getByRole('status')).toHaveText('已移至第 1 位，共 8 项。');
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('status')).toHaveText(/已移至第 [2-8] 位，共 8 项。/);
   await page.keyboard.press('Space');
@@ -1661,7 +1717,8 @@ test('React resource tabs share card text and footer alignment with profiles', a
   await expect(page.getByRole('tab', { name: '节点', exact: true })).toBeVisible();
   await expect(card.getByRole('button', { name: /调整.*顺序/ })).toHaveCount(0);
   await expectSharedLayout('time');
-  const nodeTime = await card.locator('time').boundingBox();
+  await expect(card.getByText('本地', { exact: true })).toBeVisible();
+  const nodeIcon = await card.locator('svg.lucide-hard-drive').boundingBox();
   const nodeCard = await card.boundingBox();
   await page.getByRole('tab', { name: '模板', exact: true }).click();
   await expect(card.getByText('时间未记录', { exact: true })).toBeVisible();
@@ -1669,7 +1726,7 @@ test('React resource tabs share card text and footer alignment with profiles', a
   expect(profile.textStart).toBe(49);
   const templateTime = await card.getByText('时间未记录', { exact: true }).boundingBox();
   const templateCard = await card.boundingBox();
-  expect(nodeTime!.x - nodeCard!.x).toBeCloseTo(templateTime!.x - templateCard!.x);
+  expect(nodeIcon!.x - nodeCard!.x).toBeCloseTo(templateTime!.x - templateCard!.x);
 });
 
 test('React shows template order and clears only the selected group', async ({ page }) => {

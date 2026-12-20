@@ -5,7 +5,7 @@ import {
 import { useDebouncedValue, useMediaQuery } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
-import { Boxes, Plus, Save, Trash2 } from 'lucide-react';
+import { Boxes, Clock, Cloud, HardDrive, Plus, Save, Trash2 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod/mini';
 import { useTranslation } from 'react-i18next';
@@ -61,7 +61,7 @@ interface EditorState {
   conversionError?: string;
 }
 
-function RemoteSummary({ value, compact }: { value: RemoteSubscription; compact?: boolean }) {
+function RemoteSummary({ value }: { value: RemoteSubscription }) {
   const { t } = useTranslation();
   const info = value.subscriptionInfo;
   const period = value.intervalHours ? value.intervalHours + 'h' : t('remote.manual');
@@ -69,7 +69,6 @@ function RemoteSummary({ value, compact }: { value: RemoteSubscription; compact?
   return <Text size="sm" c="dimmed" style={{ overflowWrap: 'anywhere' }}>
     {t('remote.summary', { period, count: value.nodeCount ?? 0 })}
     {value.lastErrorCode && <Text span inherit c="red">{' · ' + t('remote.' + value.lastErrorCode)}</Text>}
-    {!compact && (value.lastCheckedAt || value.lastUpdatedAt) ? ' · ' + new Date((value.lastCheckedAt ?? value.lastUpdatedAt)!).toLocaleString() : ''}
     {!!value.skippedCount && ' · ' + t('remote.skip', { count: value.skippedCount })}
     {info && ' · ' + mb((info.upload ?? 0) + (info.download ?? 0)) + (info.total ? '/' + mb(info.total) : '') + ' MiB'}
     {!!info?.expire && ' · ' + t('remote.expires', { date: new Date(info.expire * 1000).toLocaleDateString() })}
@@ -387,7 +386,16 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
               {file.remoteSubscription && <Menu.Item mih={44} disabled={saving} onClick={() => void update(file)}>{t('remote.update')}</Menu.Item>}
               <Menu.Item color="red" leftSection={<Trash2 size={16} />} onClick={() => remove(file)}>{t('assets.removeFile')}</Menu.Item>
             </EntityCardActions>}
-            footer={file.remoteSubscription ? <RemoteSummary value={file.remoteSubscription} /> : <ResourceTime value={file.updatedAt} compact />} />;
+            footer={type === 'node' ? <Group gap="xs" c="dimmed">
+              <Group gap={4} wrap="nowrap">
+                {file.remoteSubscription ? <Cloud size={15} aria-hidden /> : <HardDrive size={15} aria-hidden />}
+                <Text size="xs">{t(file.remoteSubscription ? 'remote.remoteType' : 'remote.localType')}</Text>
+              </Group>
+              <Group gap={4} wrap="nowrap">
+                <Clock size={15} aria-hidden />
+                <ResourceTime value={file.updatedAt} compact />
+              </Group>
+            </Group> : <ResourceTime value={file.updatedAt} compact />} />;
         }}
       </EntityList>
 
@@ -466,7 +474,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
                       <TextInput styles={inputStyles} label={t('remote.prefix')} value={prefix} maxLength={128} disabled={saving}
                         onChange={event => patch({ prefix: event.currentTarget.value, conversionError: undefined, preview: undefined })} />
                       {editor.conversionError && <Text role="alert" size="sm" c="red">{t(editor.conversionError)}</Text>}
-                      {bound && <RemoteSummary value={bound} compact />}
+                      {bound && <RemoteSummary value={bound} />}
                     </Stack>
                   ) : (
                     <Suspense fallback={<Center h="52dvh" role="status" aria-label={t('common.loading')}><Loader /></Center>}>

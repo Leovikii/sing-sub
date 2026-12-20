@@ -111,6 +111,48 @@ describe('remote subscriptions', () => {
     expect(await credentials()).not.toContain('other-secret');
     expect((await api('/api/backup/download', 'POST')).text).toContain('other-secret');
   });
+  it('scopes downloads, validates both directions of references and preserves untouched nodes', async () => {
+    const { api, bind, store, request, bucket } = await setup();
+    const bound = await bind();
+    const before = (await store.read('primary')).snapshot;
+    const get = vi.spyOn(bucket, 'get');
+    const download = (modules: string[], status = 200) => api('/api/backup/download', 'POST', { modules }, status);
+    for (const modules of [[], ['other'], ['configs', 'configs']]) await download(modules, 400);
+    const { text } = await download(['templates']);
+    expect(text).not.toMatch(/Subscriptions|Nodes|never-return|private-agent/);
+    const preview = (input: string) => api('/api/backup/preview', 'POST', { text: input });
+    const restore = (input: string, expectedRevision: string, status = 200) =>
+      api('/api/backup/restore', 'POST', { text: input, expectedRevision, confirm: true }, status);
+    const data = parseBackup(text).data;
+    data.entries.push({ section: 'Templates', name: 'base', note: '', content: {
+      outbounds: [{ type: 'selector', tag: 'proxy', outbounds: [] }],
+    } });
+    const template = formatBackup(data);
+    expect(await preview(template)).toMatchObject({ issues: [], changes: [{ name: 'base', action: 'add' }] });
+    const saved = await restore(template, bound.revision);
+    const config = formatBackup({ sourceRevision: saved.revision, modules: ['configs'], entries: [
+      { section: 'Configs', name: 'home', note: '', content: { template: 'base', nodes: ['test'],
+        rules: [{ group: 'proxy', filters: [] }], inboundRules: [] } },
+    ] });
+    expect((await preview(config.replace('"test"', '"missing"'))).issues[0].code).toBe('reference');
+    expect((await preview(config)).issues).toEqual([]);
+    const current = await restore(config, saved.revision);
+    expect((await preview(text)).issues).toEqual([{ code: 'reference', profile: 'home', line: 0 }]);
+    await restore(text, current.revision, 400);
+    const after = (await store.read('primary')).snapshot;
+    expect(after.assets.nodes).toEqual(before.assets.nodes);
+    expect(after.metadata.entities[path]).toEqual(before.metadata.entities[path]);
+    expect(after.profiles[0].name).toBe('home');
+    expect(get.mock.calls.some(([key]) => key === r2ObjectKeys.privateCredentials('primary'))).toBe(false);
+    expect(request).toHaveBeenCalledOnce();
+    const empty = formatBackup({ modules: ['configs'], sourceRevision: current.revision, entries: [] });
+    expect((await preview(empty)).changes).toMatchObject([{ action: 'delete', name: 'home' }]);
+    await restore(empty, current.revision);
+    const cleared = (await store.read('primary')).snapshot;
+    expect(cleared.profiles).toEqual([]);
+    expect(cleared.assets).toEqual(after.assets);
+  });
+
   it('keeps the Cron revision and removes only staged credentials on a restore race', async () => {
     const { api, bind, request, store, source, credentials, cron } = await setup();
     const bound = await bind();
@@ -132,6 +174,23 @@ describe('remote subscriptions', () => {
     expect((await api('/api/backup/download', 'POST')).text).toContain(url);
   });
 
+  // TEMP-COMPAT[B4-02][remove-before=3.2.0] Remove the v1 restore fixture after migration verification.
+  it('restores mixed v1 nodes on an isolated workspace and re-exports v2', async () => {
+    const { api, revision, request } = await setup();
+    const text = ['# Sing Sub', '```json', JSON.stringify({ version: 1, sourceRevision: revision, nodeOrder: ['local', 'test'] }),
+      '```', '## Configs', '## Subscriptions', '### test', '```json', JSON.stringify({ url, intervalHours: 24 }),
+      '```', '## Nodes', '### local', '```json', '{"outbounds":[]}', '```', '## Templates'].join('\n');
+    const preview = await api('/api/backup/preview', 'POST', { text });
+    expect(preview.changes.map((change: { name: string }) => change.name)).toEqual(['local', 'test']);
+    expect(request).not.toHaveBeenCalled();
+    await api('/api/backup/restore', 'POST', { text, expectedRevision: revision, confirm: true });
+    const exported = (await api('/api/backup/download', 'POST')).text;
+    expect(exported).toContain('"version": 2');
+    expect(exported).not.toMatch(/nodeOrder|## Subscriptions/);
+    expect((await api('/api/backup/preview', 'POST', { text: exported })).changes).toEqual([]);
+    expect(parseBackup(exported).data.entries.map(item => item.name)).toEqual(['local', 'test']);
+  });
+
   it('rebuilds a subscription on a fresh instance in a single revision', async () => {
     const original = await setup();
     const bound = await original.bind();
@@ -143,7 +202,7 @@ describe('remote subscriptions', () => {
       { section: 'Configs', name: 'home', note: 'keep', content: { template: 'base', nodes: ['manual', 'test'],
         rules: [{ group: 'proxy', filters: [] }], inboundRules: [] } },
     );
-    data.nodeOrder = ['manual', 'test'];
+    data.entries.unshift(data.entries.splice(1, 1)[0]);
     const source = await original.api('/api/backup/restore', 'POST', {
       text: formatBackup(data), expectedRevision: bound.revision, confirm: true,
     });
@@ -159,6 +218,18 @@ describe('remote subscriptions', () => {
     expect(await target.credentials()).not.toContain(url);
     const copy = await target.api('/api/backup/download', 'POST');
     expect(copy.text).toBe(text.replace(source.revision, saved.revision));
+    const before = (await target.store.read('primary')).snapshot;
+    const nodes = parseBackup((await target.api('/api/backup/download', 'POST', { modules: ['nodes'] })).text).data;
+    expect(nodes.entries.map(entry => entry.name)).toEqual(['manual', 'test']);
+    nodes.entries.reverse();
+    const moved = formatBackup(nodes);
+    const changes = await target.api('/api/backup/preview', 'POST', { text: moved });
+    expect(changes.changes).toMatchObject([{ action: 'modify', name: 'test' }, { action: 'modify', name: 'manual' }]);
+    await target.api('/api/backup/restore', 'POST', { text: moved, expectedRevision: saved.revision, confirm: true });
+    const after = (await target.store.read('primary')).snapshot;
+    expect(after.profiles).toEqual(before.profiles);
+    expect(after.metadata.entities[path]).toEqual({ ...before.metadata.entities[path], order: 0 });
+    expect(target.request).toHaveBeenCalledOnce();
   });
 
   it('reads a template and ten node sets in order in one authenticated snapshot', async () => {

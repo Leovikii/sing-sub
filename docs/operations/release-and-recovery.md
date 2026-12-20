@@ -1,6 +1,6 @@
 # 部署和更新 Sing Sub
 
-适用于 3.2.0-beta.3。已有 Sing Sub 实例请先看[工作区升级与回退](./workspace-upgrade.md)。从 3.1 升级时，先按指南经 `3.2.0-alpha.1` 迁移，再更新代码。
+适用于 3.2.0-beta.4。已有 Sing Sub 实例请先看[工作区升级与回退](./workspace-upgrade.md)。从 3.1 升级时，先按指南经 `3.2.0-alpha.1` 迁移，再更新代码。
 
 ## 手动安装
 

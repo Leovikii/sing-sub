@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { isPureAssetContent, nodeSetSchema, profileDefinitionSchema, MAX_AUTO_SUBSCRIPTIONS,
   type EntityMetadata, type JsonAsset, type RemoteSubscription, type WorkspaceSnapshot } from '../../shared';
-import { parseBackup, type Backup, type BackupEntry, type BackupPreview } from '../../shared/backup';
+import { backupModules, moduleOf, type BackupModule, type parseBackup, type Backup, type BackupEntry, type BackupPreview } from '../../shared/backup';
 import { canonicalJson, canonicalPrettyJson } from '../domain/revisions/canonical-json';
 import { buildProfileFromWorkspace } from '../lib/workspace-builder';
 import { ProfileBuildValidationError } from '../lib/builder';
@@ -32,22 +32,17 @@ function profile(entry: BackupEntry) {
   });
 }
 
-function nodesInOrder(data: Backup) {
-  const entries = data.entries.filter(e => e.section === 'Subscriptions' || e.section === 'Nodes');
-  const rank = new Map(data.nodeOrder?.map((name, i) => [name, i]));
-  return entries.sort((a, b) => (rank.get(a.name) ?? Infinity) - (rank.get(b.name) ?? Infinity));
-}
-
-export async function exportBackup(snapshot: WorkspaceSnapshot, vault: RemoteStore): Promise<Backup> {
+export async function exportBackup(snapshot: WorkspaceSnapshot, vault: RemoteStore,
+  modules: readonly BackupModule[] = backupModules): Promise<Backup> {
   const entries: BackupEntry[] = [];
-  for (const item of [...snapshot.profiles].sort((a, b) => a.order - b.order)) {
+  if (modules.includes('configs')) for (const item of [...snapshot.profiles].sort((a, b) => a.order - b.order)) {
     entries.push({ section: 'Configs', name: item.name, note: item.note ?? '', content: {
       template: nameOf(item.templateUrl), nodes: item.nodesPaths.map(nameOf), rules: item.rules, inboundRules: item.inboundRules,
     } });
   }
-  const data: Backup = { entries, sourceRevision: snapshot.revisionId };
   const entities = snapshot.metadata.entities;
   for (const kind of ['nodes', 'templates'] as const) {
+    if (!modules.includes(kind)) continue;
     const assets = Object.values(snapshot.assets[kind]).sort((a, b) =>
       (entities[a.path].order ?? Infinity) - (entities[b.path].order ?? Infinity) || (a.path < b.path ? -1 : 1));
     for (const asset of assets) {
@@ -68,14 +63,8 @@ export async function exportBackup(snapshot: WorkspaceSnapshot, vault: RemoteSto
         inbounds: content.inbounds, extra: Object.keys(extra).length ? extra : undefined,
       } });
     }
-    if (kind === 'nodes') {
-      const firstLocal = entries.findIndex(e => e.section === 'Nodes');
-      if (firstLocal >= 0 && entries.slice(firstLocal).some(e => e.section === 'Subscriptions')) {
-        data.nodeOrder = assets.map(asset => nameOf(asset.path));
-      }
-    }
   }
-  return data;
+  return { entries, sourceRevision: snapshot.revisionId, modules };
 }
 
 function normalize(entry: BackupEntry) {
@@ -96,26 +85,36 @@ function view(entry: BackupEntry, other?: BackupEntry) {
   return canonicalPrettyJson(redact({ note: entry.note, ...entry.content }, other && { note: other.note, ...other.content }, ''));
 }
 
-function ordered(data: Backup) {
-  return [...data.entries.filter(e => e.section === 'Configs'), ...nodesInOrder(data),
-    ...data.entries.filter(e => e.section === 'Templates')];
-}
-
-export function compareBackup(current: Backup, text: string, validateURL: (url: string) => unknown) {
-  const { issues, data, locations } = parseBackup(text);
+export function compareBackup(current: Backup, parsedBackup: ReturnType<typeof parseBackup>,
+  validateURL: (url: string) => unknown, snapshot: Pick<WorkspaceSnapshot, 'profiles' | 'assets'>) {
+  const { issues, data, locations } = parsedBackup;
+  const modules = data.modules ?? backupModules;
   const preview: BackupPreview = {
-    revision: current.sourceRevision, stale: data.sourceRevision !== current.sourceRevision, changes: [], unchanged: 0, issues,
+    modules, revision: current.sourceRevision, stale: data.sourceRevision !== current.sourceRevision, changes: [], unchanged: 0, issues,
   };
+  if (issues.length) return { preview, data };
   const original = new Map(current.entries.map(entry => [entryKey(entry), normalize(entry)]));
   const targets = new Set(data.entries.map(e => e.section === 'Configs' ? profilePath(e.name)
     : assetPath(e.section === 'Templates' ? 'templates' : 'nodes', e.name)));
+  for (const kind of ['nodes', 'templates'] as const) {
+    if (!modules.includes(kind)) for (const asset of Object.values(snapshot.assets[kind])) targets.add(asset.path);
+  }
+  const missing = (item: { templateUrl: string; nodesPaths: string[] }) =>
+    [item.templateUrl, ...item.nodesPaths].some(path => path && !targets.has(path));
+  if (!modules.includes('configs')) {
+    for (const item of snapshot.profiles) {
+      if (issues.length >= 100) break;
+      if (missing(item)) issues.push({ line: 0, profile: item.name, code: 'reference' });
+    }
+  }
   let automatic = 0;
   for (const entry of data.entries) {
+    if (issues.length >= 100) break;
     const line = locations.get(entry)!;
     try {
       if (entry.section === 'Configs') {
         const parsed = profile(entry);
-        if ([parsed.templateUrl, ...parsed.nodesPaths].some(path => path && !targets.has(path))) issues.push({ line, code: 'reference' });
+        if (missing(parsed)) issues.push({ line, code: 'reference' });
         entry.content = { template: nameOf(parsed.templateUrl), nodes: parsed.nodesPaths.map(nameOf), rules: parsed.rules, inboundRules: parsed.inboundRules };
       } else if (entry.section === 'Subscriptions') {
         const source = sourceSchema.parse(entry.content);
@@ -130,9 +129,10 @@ export function compareBackup(current: Backup, text: string, validateURL: (url: 
       }
     } catch { issues.push({ line, code: 'invalid' }); }
   }
-  const previous = ordered(current).map(entryKey);
-  const next = ordered(data);
-  if (!issues.length) {
+  if (issues.length) return { preview, data };
+  for (const kind of modules) {
+    const previous = current.entries.filter(entry => moduleOf(entry.section) === kind).map(entryKey);
+    const next = data.entries.filter(entry => moduleOf(entry.section) === kind);
     const retained = new Set(next.map(entryKey));
     const oldRanks = new Map(previous.filter(key => retained.has(key)).map((key, i) => [key, i]));
     let rank = 0;
@@ -147,8 +147,8 @@ export function compareBackup(current: Backup, text: string, validateURL: (url: 
         before: old && (moved ? '#' + (oldRanks.get(key)! + 1) + '\n' : '') + view(old),
         after: (moved ? '#' + rank + '\n' : '') + view(entry, old) });
     }
-    for (const old of original.values()) preview.changes.push({ section: old.section, name: old.name, action: 'delete', before: view(old) });
   }
+  for (const old of original.values()) preview.changes.push({ section: old.section, name: old.name, action: 'delete', before: view(old) });
   return { preview, data };
 }
 
@@ -156,13 +156,20 @@ export async function restoreBackup(services: RemoteServices, current: Workspace
   const { workspaceId, revision, headEtag, snapshot } = current;
   const vault = services.privateMetadataStore;
   const now = new Date().toISOString();
+  const modules = data.modules ?? backupModules;
+  const entities = { ...snapshot.metadata.entities };
+  for (const entry of original.entries) delete entities[assetPath(moduleOf(entry.section), entry.name)];
   const next: WorkspaceSnapshot = { ...snapshot, previousRevisionId: revision, revisionId: crypto.randomUUID(), createdAt: now,
-    profiles: [], assets: { nodes: {}, templates: {} }, metadata: { schemaVersion: 1, entities: {} } };
+    profiles: modules.includes('configs') ? [] : snapshot.profiles,
+    assets: {
+      nodes: modules.includes('nodes') ? {} : snapshot.assets.nodes,
+      templates: modules.includes('templates') ? {} : snapshot.assets.templates,
+    }, metadata: { schemaVersion: 1, entities } };
   const prior = new Map(original.entries.map(e => [entryKey(e), e]));
   const staged: { path: string; id: string; source: RemoteSource }[] = [];
   const counts = { configs: 0, templates: 0, nodes: 0 };
-  for (const entry of ordered(data)) {
-    const kind = entry.section === 'Configs' ? 'configs' : entry.section === 'Templates' ? 'templates' : 'nodes';
+  for (const entry of data.entries) {
+    const kind = moduleOf(entry.section);
     const path = assetPath(kind, entry.name);
     const former = snapshot.metadata.entities[path];
     const before = prior.get(entryKey(entry));
