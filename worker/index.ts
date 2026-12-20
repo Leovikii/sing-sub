@@ -40,7 +40,7 @@ export default {
     const retention = new R2RetentionService(env.WORKSPACE_BUCKET);
     const budget = new R2UsageBudgetService(env.WORKSPACE_BUCKET, r2BudgetConfigFromEnvironment(env));
     try {
-      const report = await retention.pruneWorkspace(PRIMARY_WORKSPACE_ID, { revisionLimit: 30 });
+      const report = await retention.pruneWorkspace(PRIMARY_WORKSPACE_ID);
       if (report.deletedRevisions) logEvent('log', { operation: 'workspace.retention', revisionsDeleted: report.deletedRevisions });
     } catch (error) {
       if (error instanceof RetentionHeadChangedError) {
@@ -67,6 +67,10 @@ export default {
         response = await handleBootstrap(request, env);
       } else if (['/api/nodes/remote', '/api/nodes/remote/preview', '/api/nodes/remote/refresh'].includes(path)) {
         response = await handleRemoteNodes(request, env);
+      } else if (path === '/api/backup/status' && method === 'GET') {
+        response = await handleBackup(request, env, 'status');
+      } else if (path === '/api/backup/undo' && method === 'POST') {
+        response = await handleBackup(request, env, 'undo');
       } else if (path === '/api/backup/download' && method === 'POST') {
         response = await handleBackup(request, env, 'download');
       } else if (path === '/api/backup/preview' && method === 'POST') {

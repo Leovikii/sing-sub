@@ -23,8 +23,14 @@ export interface Backup {
   entries: BackupEntry[];
 }
 export const backupLimit = 8 * 1024 * 1024;
-export type BackupIssue = { line: number; profile?: string; column?: number; code: 'structure' | 'json' | 'duplicate' | 'limit' | 'version' | 'invalid' | 'reference' };
+export type BackupIssue = { line: number; profile?: string; node?: string; column?: number; code: 'credential' | 'structure' | 'json' | 'duplicate' | 'limit' | 'version' | 'invalid' | 'reference' };
 export type BackupChange = { name: string; section: Section; action: 'add' | 'modify' | 'delete'; before?: string; after?: string };
+export interface BackupStatus {
+  undoAt?: string;
+  exportedAt?: string;
+  current?: boolean;
+  unavailable?: boolean;
+}
 export interface BackupPreview {
   revision: string;
   stale: boolean;

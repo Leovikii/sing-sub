@@ -28,6 +28,7 @@ export async function resetSubscriptionToken(
     workspaceId: command.workspaceId,
     expectedRevision: current.revision,
     expectedHeadEtag: current.headEtag,
+    preserveUndo: current.undo ?? null,
     snapshot,
   });
   return { workspaceId: command.workspaceId, revision, snapshot };

@@ -87,8 +87,8 @@ it('runs retention and reports storage usage from the scheduled Worker entry poi
   await workspaces.create({ workspaceId, snapshot: { ...snapshot('current', null, createdAt), workspaceId } });
   const expired = r2ObjectKeys.revision(workspaceId, 'expired');
   await bucket.put(expired, '{}', { customMetadata: { revisionId: 'expired', createdAt: oldest } });
-  for (let index = 0; index < 29; index += 1) {
-    const revisionId = `retained-${index}`;
+  for (let index = 0; index < 31; index += 1) {
+    const revisionId = `unreferenced-${index}`;
     await bucket.put(r2ObjectKeys.revision(workspaceId, revisionId), '{}', { customMetadata: { revisionId, createdAt } });
   }
   const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -99,7 +99,7 @@ it('runs retention and reports storage usage from the scheduled Worker entry poi
     } as unknown as Env);
     expect(await bucket.get(expired)).toBeNull();
     expect((await workspaces.read(workspaceId)).snapshot.revisionId).toBe('current');
-    expect(log).toHaveBeenCalledWith(JSON.stringify({ operation: 'workspace.retention', revisionsDeleted: 1 }));
+    expect(log).toHaveBeenCalledWith(JSON.stringify({ operation: 'workspace.retention', revisionsDeleted: 32 }));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('"operation":"workspace.storage","level":"warning"'));
   } finally {
     log.mockRestore();
@@ -138,21 +138,19 @@ it('lists beyond the first page and deletes old candidates in batches of at most
     customMetadata: { revisionId: 'latest', createdAt: '2026-07-05T00:00:00.000Z', contentHash: hash },
   });
   const remove = vi.spyOn(bucket, 'delete');
-  await expect(retention.pruneWorkspace('workspace-1', { revisionLimit: 1 })).resolves.toMatchObject({
-    deletedRevisions: 1003,
+  await expect(retention.pruneWorkspace('workspace-1')).resolves.toMatchObject({
+    deletedRevisions: 1004,
   });
-  expect(remove.mock.calls.map(([keys]) => keys.length)).toEqual([1000, 3]);
-  expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'latest'))).toBe(true);
+  expect(remove.mock.calls.map(([keys]) => keys.length)).toEqual([1000, 4]);
+  expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'latest'))).toBe(false);
   expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'revision-2'))).toBe(true);
 });
-
-const policy = { revisionLimit: 1, orphanGraceSeconds: 86400 };
 
 describe('R2RetentionService', () => {
   it('removes unreferenced revisions while leaving legacy SRS data alone', async () => {
     const { bucket, retention } = await fixture();
 
-    await expect(retention.pruneWorkspace('workspace-1', policy)).resolves.toEqual({
+    await expect(retention.pruneWorkspace('workspace-1')).resolves.toEqual({
       deletedRevisions: 1,
       dryRun: false,
     });
@@ -163,10 +161,49 @@ describe('R2RetentionService', () => {
     expect(bucket.has(legacyJob)).toBe(true);
   });
 
+  it('keeps the undo target instead of a background predecessor, with the full grace period', async () => {
+    const { bucket, retention } = await fixture();
+    const store = new R2WorkspaceStore(bucket);
+    const current = await store.read('workspace-1');
+    await store.publish({ workspaceId: 'workspace-1', expectedRevision: current.revision,
+      preserveUndo: current.undo, snapshot: snapshot('refresh', current.revision, '2026-07-03T01:00:00.000Z') });
+    const early = new R2RetentionService(bucket, () => new Date('2026-07-03T23:59:59.999Z'));
+    expect((await early.pruneWorkspace('workspace-1', true)).deletedRevisions).toBe(1);
+    const boundary = new R2RetentionService(bucket, () => new Date('2026-07-04T00:00:00.000Z'));
+    expect((await boundary.pruneWorkspace('workspace-1', true)).deletedRevisions).toBe(2);
+    expect((await retention.pruneWorkspace('workspace-1')).deletedRevisions).toBe(2);
+    expect((await store.read('workspace-1')).undo?.undoRevision).toBe('revision-2');
+    expect(await store.readRevision('workspace-1', 'revision-2')).toMatchObject({ revisionId: 'revision-2' });
+    expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'revision-3'))).toBe(false);
+  });
+
+  it('upgrades a head without undo metadata and matches dry-run candidates', async () => {
+    const { bucket, retention } = await fixture();
+    const key = r2ObjectKeys.head('workspace-1');
+    const head = (await bucket.get(key))!;
+    await bucket.put(key, await head.text(), { customMetadata: { tokenVersion: '1' } });
+    expect((await retention.pruneWorkspace('workspace-1', true)).deletedRevisions).toBe(2);
+    expect((await retention.pruneWorkspace('workspace-1')).deletedRevisions).toBe(2);
+    expect((await new R2WorkspaceStore(bucket).read('workspace-1')).revision).toBe('revision-3');
+  });
+
+  it.each(['missing', 'corrupt', 'metadata', 'migrating'])('stops before deletion on %s protected data', async problem => {
+    const { bucket, retention } = await fixture();
+    const target = r2ObjectKeys.revision('workspace-1', 'revision-2');
+    const key = r2ObjectKeys.head('workspace-1');
+    if (problem === 'missing') bucket.forceDelete(target);
+    else if (problem === 'corrupt') bucket.forcePut(target, await (await bucket.get(target))!.text());
+    else await bucket.put(key, await (await bucket.get(key))!.text(), {
+      customMetadata: problem === 'metadata' ? { undoAt: 'invalid' } : { migrating: 'v5' },
+    });
+    await expect(retention.pruneWorkspace('workspace-1')).rejects.toThrow();
+    expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'revision-1'))).toBe(true);
+  });
+
   it('supports a dry run without deleting planned objects', async () => {
     const { bucket, retention } = await fixture();
 
-    const report = await retention.pruneWorkspace('workspace-1', policy, true);
+    const report = await retention.pruneWorkspace('workspace-1', true);
 
     expect(report).toMatchObject({ deletedRevisions: 1, dryRun: true });
     expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'revision-1'))).toBe(true);
@@ -183,7 +220,7 @@ describe('R2RetentionService', () => {
       contentHash: hash,
     }));
 
-    await expect(retention.pruneWorkspace('workspace-1', policy))
+    await expect(retention.pruneWorkspace('workspace-1'))
       .rejects.toBeInstanceOf(RetentionHeadChangedError);
     expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'revision-1'))).toBe(true);
   });

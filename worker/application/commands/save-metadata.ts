@@ -8,6 +8,7 @@ export function saveMetadata(store: WorkspaceStore<WorkspaceSnapshot>, command: 
 }) {
   return executeWorkspaceCommand(store, {
     workspaceId: command.workspaceId, expectedRevision: command.expectedRevision,
+    unchanged: before => command.paths.every((path, index) => before.metadata.entities[path].order === index),
     update: snapshot => {
       const entities = snapshot.metadata!.entities;
       const paths = Object.keys(entities).filter(path => path.startsWith(`sing-sub/${command.kind}/`));

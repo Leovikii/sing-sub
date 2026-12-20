@@ -38,5 +38,3 @@ export const syncManifestSchema = z.object({
     context.addIssue({ code: 'custom', path: ['files'], message: 'Manifest files must be sorted by path' });
   }
 });
-
-export type SyncManifest = z.infer<typeof syncManifestSchema>;

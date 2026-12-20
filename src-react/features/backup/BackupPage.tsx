@@ -4,8 +4,9 @@ import { notifications } from '@mantine/notifications';
 import { Download, Upload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { backupFilename } from './filename';
 import { diffLines } from './diff-lines';
-import { backupLimit, backupModules, parseBackup, type BackupModule, type BackupChange, type BackupIssue, type BackupPreview } from '../../../shared/backup';
+import { backupLimit, backupModules, parseBackup, type BackupModule, type BackupChange, type BackupIssue, type BackupStatus, type BackupPreview } from '../../../shared/backup';
 import { api } from '../../../src/api/endpoints';
 import { ApiClientError, isSessionInterruption } from '../../../src/api/client';
 import { useAssetsStore } from '../../stores/assets';
@@ -35,14 +36,25 @@ export function BackupPage() {
   const { items, load, loaded } = useAssetsStore();
   const [selection, setSelection] = useState<BackupModule[] | null>(null);
   const [busy, setBusy] = useState(false);
-  const [pending, setPending] = useState<{ text: string; preview: BackupPreview }>();
+  const [status, setStatus] = useState<BackupStatus>();
+  const [refresh, setRefresh] = useState(0);
+  const [pending, setPending] = useState<{ text?: string; preview: BackupPreview }>();
   const [issues, setIssues] = useState<BackupIssue[]>([]);
   const [expanded, setExpanded] = useState<string | null>(null);
   const reset = useRef<() => void>(null);
   const preview = pending?.preview;
-  const scope = preview && t('backup.scope', { modules: preview.modules.map(kind => t(moduleLabels[kind])).join(' / ') });
+  const undo = pending && pending.text === undefined;
+  const confirm = t(undo ? 'backup.undo' : 'backup.restore');
+  const scope = undo ? t('backup.direction') : preview && t('backup.scope', { modules: preview.modules.map(kind => t(moduleLabels[kind])).join(' / ') });
   const deleted = preview?.changes.filter(item => item.action === 'delete').length ?? 0;
   useSessionDraft(Boolean(pending));
+  useEffect(() => {
+    let active = true;
+    void api.backupStatus().then(value => {
+      if (active) setStatus(value);
+    }, () => { if (active) setStatus({ unavailable: true }); });
+    return () => { active = false; };
+  }, [refresh]);
   useEffect(() => {
     void load().catch(error => {
       if (!isSessionInterruption(error)) notifications.show({ color: 'red', message: i18n.t('assets.loadFailed') });
@@ -63,18 +75,29 @@ export function BackupPage() {
     if (!selection?.length) return;
     setSelection(null);
     void run(async () => {
-      const { text } = await api.downloadBackup(selection);
+      const { text, recordFailed } = await api.downloadBackup(selection);
       const link = document.createElement('a');
-      link.download = 'sing-sub.md';
+      link.download = backupFilename(selection);
       link.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
       link.click();
+      if (recordFailed) notifications.show({ color: 'yellow', message: t('backup.recordFailed') });
+      setRefresh(value => value + 1);
       setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
     });
   }
 
-  async function review(text: string) {
+  async function review(text?: string) {
     setExpanded(null);
-    const checked = await api.previewBackup(text);
+    setPending(undefined);
+    setIssues([]);
+    let checked: BackupPreview;
+    try { checked = await api.previewBackup(text); }
+    catch (error) {
+      if (text !== undefined || !(error instanceof ApiClientError) || ![404, 422].includes(error.status)) throw error;
+      setRefresh(value => value + 1);
+      notifications.show({ color: 'red', message: t(error.status === 404 ? 'backup.missing' : 'backup.corrupt') });
+      return;
+    }
     setIssues(checked.issues);
     setPending(checked.issues.length ? undefined : { text, preview: checked });
   }
@@ -109,19 +132,24 @@ export function BackupPage() {
         return;
       }
       setPending(undefined);
+      setRefresh(value => value + 1);
       useAssetsStore.getState().reset();
       try {
         const current = await api.getState();
         useWorkspaceStore.getState().replace(current.state, current.revision);
         await load(true);
-        notifications.show({ color: 'green', message: t('backup.done') });
+        notifications.show({ color: 'green', message: t(undo ? 'backup.undone' : 'backup.done') });
       } catch {
         notifications.show({ color: 'yellow', message: t('backup.refresh') });
       }
     });
     if (deleted) modals.openConfirmModal({
-      title: t('backup.deleteConfirm', { count: deleted }), children: scope, confirmProps: { color: 'red', h: 44 }, cancelProps: { h: 44 },
-      labels: { confirm: t('backup.restore'), cancel: t('common.cancel') }, onConfirm: apply,
+      title: t(undo ? 'backup.remove' : 'backup.deleteConfirm', { count: deleted }),
+      children: <Stack><Text>{scope}</Text>
+        {undo && preview?.changes.some(item => item.action === 'delete' && item.section === 'Subscriptions') &&
+          <Text>{t('backup.lost')}</Text>}</Stack>,
+      confirmProps: { color: 'red', h: 44 }, cancelProps: { h: 44 },
+      labels: { confirm, cancel: t('common.cancel') }, onConfirm: apply,
     });
     else apply();
   }
@@ -157,6 +185,14 @@ export function BackupPage() {
             </Group>
             {items.updatedAt && <Text size="sm" c="dimmed">{t('backup.updated')} {new Date(items.updatedAt).toLocaleString()}</Text>}
           </Group>
+          {status && <Group gap="xs" aria-live="polite">
+            {status.unavailable ? <>
+              <Text size="sm">{t('backup.unavailable')}</Text>
+              <Button h={44} variant="subtle" onClick={() => setRefresh(value => value + 1)}>{t('common.retry')}</Button>
+            </> : <Text size="sm">{status.exportedAt
+              ? t('backup.exported') + ' ' + new Date(status.exportedAt).toLocaleString() + ' · ' + t(status.current ? 'backup.current' : 'backup.different')
+              : t('backup.noExport')}</Text>}
+          </Group>}
           <Group>
             <Button h={44} disabled={busy} leftSection={<Download size={17} />} onClick={() => setSelection([...backupModules])}>{t('backup.download')}</Button>
             <FileButton accept=".md,text/markdown" resetRef={reset} onChange={select}>
@@ -165,9 +201,14 @@ export function BackupPage() {
           </Group>
         </Stack>
       </Paper>
+      {status?.undoAt && <Group justify="space-between">
+        <Text>{t('backup.lastEdit')} · {new Date(status.undoAt).toLocaleString()}</Text>
+        <Button h={44} variant="default" disabled={busy} onClick={() => void run(() => review())}>{t('backup.review')}</Button>
+      </Group>}
       {issues.length > 0 && <Alert color="red" style={{ overflowWrap: 'anywhere' }}>
         {issues.map((issue, index) => <Text key={index} size="sm">
-          {issue.profile ? t('backup.retained', { name: issue.profile }) : <>{t('backup.line', { line: issue.line })}{issue.column ? ':' + issue.column : ''} · {t(`backup.${issue.code}`)}</>}
+          {issue.node ? t('backup.credential', { name: issue.node }) : !issue.line ? issue.profile
+            ? t('backup.retained', { name: issue.profile }) : t('backup.corrupt') : <>{t('backup.line', { line: issue.line })}{issue.column ? ':' + issue.column : ''} · {t(`backup.${issue.code}`)}</>}
         </Text>)}
       </Alert>}
       {preview && <>
@@ -197,7 +238,7 @@ export function BackupPage() {
         </Accordion>
         <Group justify="flex-end">
           <Button h={44} variant="default" disabled={busy} onClick={() => setPending(undefined)}>{t('common.cancel')}</Button>
-          <Button h={44} loading={busy} disabled={!preview.changes.length} onClick={restore}>{t('backup.restore')}</Button>
+          <Button h={44} loading={busy} disabled={!preview.changes.length} onClick={restore}>{confirm}</Button>
         </Group>
       </>}
     </Stack>

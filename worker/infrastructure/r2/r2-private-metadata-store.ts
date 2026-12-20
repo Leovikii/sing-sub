@@ -7,6 +7,7 @@ import { canonicalJson } from '../../domain/revisions/canonical-json';
 import { r2ObjectKeys } from './r2-object-keys';
 import type { R2BucketPort } from './r2-workspace-store';
 
+const exportSchema = z.strictObject({ sourceRevision: z.string().min(1).max(128), exportedAt: z.iso.datetime() });
 const observationsSchema = z.record(z.uuid(), remoteSubscriptionSchema.extend({ lastCheckedAt: z.iso.datetime() }));
 const remoteDomain = 'sing-sub:remote-subscription:v1';
 const encoder = new TextEncoder();
@@ -78,6 +79,18 @@ export class R2PrivateMetadataStore implements RemoteStore {
       if (written) return;
     }
     throw new WorkspaceConflictError('private', 'changed');
+  }
+
+  async lastExport(workspaceId: string) {
+    const object = await this.bucket.get(r2ObjectKeys.lastExport(workspaceId));
+    return object ? exportSchema.parse(JSON.parse(await object.text())) : null;
+  }
+
+  async recordExport(workspaceId: string, sourceRevision: string, exportedAt: string) {
+    const record = { sourceRevision, exportedAt };
+    await this.change(r2ObjectKeys.lastExport(workspaceId), exportSchema, () => record, current => {
+      if (current.exportedAt <= exportedAt) Object.assign(current, record);
+    });
   }
 
   private async changeSources(workspaceId: string, mutate: (sources: NonNullable<PrivateCredentials['remoteSubscriptions']>) => void) {

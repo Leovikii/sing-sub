@@ -14,6 +14,7 @@ import type {
   PublishWorkspaceCommand,
   PublishWorkspaceResult,
   WorkspaceRead,
+  UndoTarget,
   WorkspaceStore,
 } from '../../application/ports/workspace-store';
 import { canonicalJson, matchesCanonicalHash, sha256Hex } from '../../domain/revisions/canonical-json';
@@ -65,6 +66,7 @@ interface LoadedHead {
   document: WorkspaceHeadDocument;
   etag: string;
   tokenVersion?: number;
+  undo?: UndoTarget;
 }
 
 export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
@@ -135,17 +137,14 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
   private async readCurrent(head: LoadedHead): Promise<WorkspaceRead<WorkspaceSnapshot>> {
     const { workspaceId } = head.document;
     // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-    const raw = await this.loadRevisionDocument(workspaceId, head.document.currentRevision, head.legacy);
-    if (!(await matchesCanonicalHash(raw, head.document.contentHash))) {
-      throw new WorkspaceStorageCorruptError('Head content hash does not match current revision');
-    }
+    const raw = await this.loadRevisionDocument(workspaceId, head.document.currentRevision, head.document.contentHash, head.legacy);
     // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
     const snapshot = this.parseSnapshot(head.legacy ? upgradeV5(raw) : raw, workspaceId, head.document.currentRevision);
     if (snapshot.previousRevisionId !== head.document.previousRevision) throw new WorkspaceStorageCorruptError('Invalid revision chain');
     if (head.tokenVersion !== undefined && snapshot.settings.tokenVersion !== head.tokenVersion) {
       throw new WorkspaceStorageCorruptError('Head token version does not match current revision');
     }
-    return { workspaceId, revision: snapshot.revisionId, headEtag: head.etag, snapshot: projectWorkspace(snapshot) };
+    return { workspaceId, revision: snapshot.revisionId, headEtag: head.etag, undo: head.undo, snapshot: projectWorkspace(snapshot) };
   }
 
   async readRevision(workspaceId: string, revisionId: string): Promise<WorkspaceSnapshot> {
@@ -153,20 +152,26 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
     return projectWorkspace(raw);
   }
 
-  private async loadRevisionDocument(workspaceId: string, revisionId: string, legacy = false): Promise<unknown> {
+  private async loadRevisionDocument(workspaceId: string, revisionId: string, expectedHash?: string, legacy = false): Promise<unknown> {
     // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
     const object = await this.bucket.get((legacy ? r2ObjectKeys.legacyRevision : r2ObjectKeys.revision)(workspaceId, revisionId));
     if (!object) throw new WorkspaceRevisionNotFoundError(workspaceId, revisionId);
     const source = await object.text();
+    let raw: unknown;
     try {
-      return JSON.parse(source);
+      raw = JSON.parse(source);
     } catch {
       throw new WorkspaceStorageCorruptError('Revision is not valid JSON');
     }
+    if (!await matchesCanonicalHash(raw, expectedHash ?? object.customMetadata?.contentHash ?? '')) {
+      throw new WorkspaceStorageCorruptError('Revision hash mismatch');
+    }
+    return raw;
   }
 
   async publish(command: PublishWorkspaceCommand<WorkspaceSnapshot>): Promise<PublishWorkspaceResult> {
     let etag = command.expectedHeadEtag;
+    let undo = command.preserveUndo;
     if (etag === undefined) {
       const head = await this.loadHead(command.workspaceId);
       // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
@@ -175,6 +180,7 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
         throw new WorkspaceConflictError(command.expectedRevision, head.document.currentRevision);
       }
       etag = head.etag;
+      if (undo !== undefined) undo = head.undo ?? null;
     }
 
     const snapshot = this.validateSnapshot(command.workspaceId, command.snapshot, command.expectedRevision);
@@ -182,12 +188,13 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
     await this.putImmutableRevision(snapshot, body, hash);
 
     const nextHead = this.createHead(snapshot, hash);
+    if (undo === undefined) undo = { undoRevision: command.expectedRevision, undoAt: snapshot.createdAt };
     let updated;
     try {
       updated = await this.bucket.put(
         r2ObjectKeys.head(command.workspaceId),
         canonicalJson(nextHead),
-        this.jsonPutOptions({ etagMatches: etag }, { tokenVersion: String(snapshot.settings.tokenVersion) }),
+        this.jsonPutOptions({ etagMatches: etag }, { tokenVersion: String(snapshot.settings.tokenVersion), ...undo }),
       );
     } catch (error) {
       // A lost response can follow a successful conditional write.
@@ -224,7 +231,16 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
     if (encodedVersion !== undefined && (!/^\d+$/.test(encodedVersion) || !Number.isSafeInteger(tokenVersion))) {
       throw new WorkspaceStorageCorruptError('Head token version is invalid');
     }
-    return { document: parsed.data, etag: object.etag, tokenVersion, legacy, pending };
+    const { undoRevision, undoAt } = object.customMetadata ?? {};
+    let undo: UndoTarget | undefined;
+    if (undoRevision !== undefined || undoAt !== undefined) {
+      if (!undoRevision || !workspaceHeadSchema.shape.currentRevision.safeParse(undoRevision).success ||
+          undoRevision === parsed.data.currentRevision || !undoAt || !workspaceHeadSchema.shape.updatedAt.safeParse(undoAt).success) {
+        throw new WorkspaceStorageCorruptError('Invalid undo metadata');
+      }
+      undo = { undoRevision, undoAt };
+    }
+    return { document: parsed.data, etag: object.etag, tokenVersion, legacy, pending, undo };
   }
 
   private parseSnapshot(document: unknown, workspaceId: string, revisionId: string): StoredSnapshot {
