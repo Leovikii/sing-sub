@@ -1,4 +1,4 @@
-import type { BackupPreview } from '../../shared/backup';
+import type { BackupModule, BackupPreview } from '../../shared/backup';
 import type {
   RemoteBinding, RemoteInput, RemoteStats, RemoteWrite, AssetSnapshot, EditorSelection, EditorResources, MetadataCommand,
   BootstrapResult,
@@ -47,7 +47,9 @@ export const api = {
     `/api/file?path=${encodeURIComponent(path)}&expectedRevision=${encodeURIComponent(expectedRevision)}`,
     { method: 'DELETE' },
   ),
-  downloadBackup: () => apiRequest<{ text: string }>('/api/backup/download', { method: 'POST' }),
+  downloadBackup: (modules: BackupModule[]) => apiRequest<{ text: string }>('/api/backup/download', {
+    method: 'POST', body: JSON.stringify({ modules }),
+  }),
   previewBackup: (text: string) => apiRequest<BackupPreview>('/api/backup/preview', {
     method: 'POST', body: JSON.stringify({ text }),
   }),

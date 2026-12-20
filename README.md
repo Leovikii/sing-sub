@@ -4,7 +4,7 @@
 
 [简体中文](README_zh-CN.md) · [Operations](docs/README.md) · [License](LICENSE)
 
-![Version](https://img.shields.io/badge/version-3.2.0--beta.3-blue)
+![Version](https://img.shields.io/badge/version-3.2.0--beta.4-blue)
 
 Sing Sub is a self-hosted web app for editing and distributing [sing-box](https://sing-box.sagernet.org/) configurations on Cloudflare Workers and R2.
 
@@ -21,7 +21,7 @@ Already running Sing Sub? See the [upgrade guide](docs/operations/workspace-upgr
 3. Under **Settings → Build → Build variables and secrets**, add two production branch build secrets. Set `SING_SUB_ADMIN_EMAIL` to your email address and `SING_SUB_ACCESS_API_TOKEN` to the temporary token. Keep both out of Worker runtime variables.
 4. If the first build stopped for missing secrets, retry under **Deployments → View build history**. Open the deployed URL and sign in with an email code. The token expires automatically.
 
-The button targets the upstream default branch. The Beta 3 setup page has not been verified on Cloudflare. To select a specific branch, use the [manual setup guide](docs/operations/release-and-recovery.md).
+The button targets the upstream default branch. The Beta 4 setup page has not been verified on Cloudflare. To select a specific branch, use the [manual setup guide](docs/operations/release-and-recovery.md).
 
 ### Updates
 
@@ -37,6 +37,6 @@ Local deployment requires Node.js 26.x. For setup, Passkeys, and build troublesh
 
 Add nodes and a template under **Resources**, then combine them under **Profiles** to create a private subscription. Resetting the subscription token invalidates existing profile links.
 
-Manage your subscription token under **Settings → Subscription**. Under **Backup & restore**, download `sing-sub.md`, edit the JSON blocks locally, then choose the file and review changes before restoring. Keep the file private. It contains subscription URLs and node credentials.
+Manage your subscription token under **Settings → Subscription**. Under **Backup**, select modules and download `sing-sub.md`. Edit the JSON blocks or move whole entries to reorder them. Review changes before restoring. Missing entries in selected modules will be deleted. Other modules stay unchanged. Keep the file private. It may contain subscription URLs and node credentials.
 
 Upgrading from GitHub sync? [Convert the old v4 backup](docs/operations/backup.md) locally before retiring your copy. Once you have verified the restore, revoke the dedicated PAT in GitHub **Developer settings → Personal access tokens**.

@@ -4,7 +4,7 @@
 
 [English](README.md) · [运维](docs/README.md) · [许可证](LICENSE)
 
-![版本](https://img.shields.io/badge/version-3.2.0--beta.3-blue)
+![版本](https://img.shields.io/badge/version-3.2.0--beta.4-blue)
 
 Sing Sub 是基于 Cloudflare Workers 和 R2 的自托管控制台，用于编辑和分发 [sing-box](https://sing-box.sagernet.org/) 配置。
 
@@ -21,7 +21,7 @@ Sing Sub 是基于 Cloudflare Workers 和 R2 的自托管控制台，用于编�
 3. 在 **Settings → Build → Build variables and secrets** 添加生产分支构建 Secret。`SING_SUB_ADMIN_EMAIL` 填管理员邮箱，`SING_SUB_ACCESS_API_TOKEN` 填临时 Token。请勿填入 Worker 运行时变量。
 4. 首次构建若因缺少 Secret 停止，在 **Deployments → View build history** 重试。打开部署地址，用邮箱验证码登录。安装 Token 到期自动失效。
 
-按钮指向上游默认分支。Beta 3 尚未完成官方创建页实测，特定版本请使用[手动安装](docs/operations/release-and-recovery.md)并选择对应分支。
+按钮指向上游默认分支。Beta 4 尚未完成官方创建页实测，特定版本请使用[手动安装](docs/operations/release-and-recovery.md)并选择对应分支。
 
 ### 日常更新
 
@@ -37,6 +37,6 @@ Sing Sub 是基于 Cloudflare Workers 和 R2 的自托管控制台，用于编�
 
 在「资源」添加节点和模板，再到「配置」组合为私有订阅。重置订阅 Token 会使现有配置链接失效。
 
-在「设置 → 订阅」管理订阅 Token。在「备份与恢复」下载 `sing-sub.md`，本地修改后选择文件，核对变更再恢复。文件含订阅链接和节点凭据，请妥善保管。
+在「设置 → 订阅」管理订阅 Token。在「备份」选择模块并下载 `sing-sub.md`。可编辑 JSON 或移动整段资源调整顺序。恢复前核对变更，所选模块内缺失的条目将删除，其他模块不变。文件可能含订阅链接和节点凭据，请妥善保管。
 
 旧版 GitHub 同步用户可按[备份指南](docs/operations/backup.md)在本机转换 v4 仓库。确认恢复成功后，在 GitHub **Developer settings → Personal access tokens** 撤销专用 PAT。
