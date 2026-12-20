@@ -1,31 +1,34 @@
-import type { WorkspaceRevision } from '../../../shared';
+import type { WorkspaceSnapshot } from '../../../shared';
 import { WorkspaceConflictError } from '../errors/workspace-conflict';
-import type { PublishWorkspaceResult, WorkspaceRead, WorkspaceStore } from '../ports/workspace-store';
+import type { WorkspaceRead, WorkspaceStore } from '../ports/workspace-store';
 
-export interface ExecuteWorkspaceCommand<TSnapshot> {
+export interface WorkspaceCommand {
   workspaceId: string;
-  expectedRevision: WorkspaceRevision;
-  current?: WorkspaceRead<TSnapshot>;
-  update(snapshot: TSnapshot): TSnapshot;
-  unchanged?(before: TSnapshot, after: TSnapshot): boolean;
+  expectedRevision: string;
+  revisionId: string;
+  createdAt: string;
 }
 
-export async function executeWorkspaceCommand<TSnapshot>(
-  store: WorkspaceStore<TSnapshot>,
-  command: ExecuteWorkspaceCommand<TSnapshot>,
-): Promise<PublishWorkspaceResult & { snapshot: TSnapshot }> {
-  const current = command.current ?? await store.read(command.workspaceId);
-  if (current.workspaceId !== command.workspaceId) throw new Error('Workspace mismatch');
-  if (current.revision !== command.expectedRevision) {
-    throw new WorkspaceConflictError(command.expectedRevision, current.revision);
-  }
+export async function executeWorkspaceCommand(
+  store: WorkspaceStore<WorkspaceSnapshot>,
+  command: WorkspaceCommand,
+  update: (draft: WorkspaceSnapshot, original: WorkspaceSnapshot) => 'unchanged' | 'layout' | void,
+  current?: WorkspaceRead<WorkspaceSnapshot>,
+) {
+  current ??= await store.read(command.workspaceId);
+  const { workspaceId, revision, snapshot } = current;
+  if (workspaceId !== command.workspaceId) throw new Error('Workspace mismatch');
+  if (revision !== command.expectedRevision) throw new WorkspaceConflictError(command.expectedRevision, revision);
 
-  const next = command.update(structuredClone(current.snapshot));
+  // Commands replace edited entries. Never clone or mutate unrelated asset bodies.
+  const next = { ...snapshot, revisionId: command.revisionId, previousRevisionId: revision, createdAt: command.createdAt,
+    metadata: { ...snapshot.metadata, entities: { ...snapshot.metadata.entities } } };
+  const change = update(next, snapshot);
+  if (change === 'unchanged') return { revision, previousRevision: snapshot.previousRevisionId, snapshot };
+
   const result = await store.publish({
-    workspaceId: command.workspaceId,
-    expectedRevision: command.expectedRevision,
-    expectedHeadEtag: current.headEtag,
-    preserveUndo: command.unchanged?.(current.snapshot, next) ? current.undo ?? null : undefined,
+    workspaceId, expectedRevision: revision, expectedHeadEtag: current.headEtag,
+    preserveUndo: change === 'layout' ? current.undo ?? null : undefined,
     snapshot: next,
   });
   return { ...result, snapshot: next };

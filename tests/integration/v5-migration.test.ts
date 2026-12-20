@@ -61,6 +61,7 @@ describe('one-time v5 migration', () => {
     expect((await bootstrap(false)).status).toBe(401);
     await cron();
     await expect(store.read(workspace)).rejects.toBeInstanceOf(MigrationPendingError);
+    await expect(store.readHead(workspace)).rejects.toBeInstanceOf(MigrationPendingError);
     const before = await store.readForSubscription(workspace, async version => version === 7);
     expect(before?.revision).toBe('old');
     expect(writes).not.toHaveBeenCalled();

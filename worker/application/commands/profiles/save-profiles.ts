@@ -1,44 +1,38 @@
 import { stateDataSchema, type StateData, type WorkspaceSnapshot } from '../../../../shared';
 import { canonicalJson } from '../../../domain/revisions/canonical-json';
-import { executeWorkspaceCommand } from '../execute-workspace-command';
+import { executeWorkspaceCommand, type WorkspaceCommand } from '../execute-workspace-command';
 import type { WorkspaceStore } from '../../ports/workspace-store';
 import { profilePath, projectProfile, pureProfile } from '../../../lib/workspace-metadata';
 
-export interface SaveProfilesCommand {
-  workspaceId: string; expectedRevision: string; revisionId: string; createdAt: string;
+export interface SaveProfilesCommand extends WorkspaceCommand {
   state: StateData; oldProfileName?: string; profileName?: string;
 }
 export async function saveProfiles(store: WorkspaceStore<WorkspaceSnapshot>, command: SaveProfilesCommand) {
   const state = stateDataSchema.parse(command.state);
-  let canonical: StateData = { profiles: [] };
-  const result = await executeWorkspaceCommand(store, {
-    workspaceId: command.workspaceId, expectedRevision: command.expectedRevision,
-    unchanged: (before, after) => canonicalJson(before.profiles) === canonicalJson(after.profiles),
-    update: snapshot => {
-      const metadata = snapshot.metadata!;
-      const previousEntities = { ...metadata.entities };
-      const previousProfiles = new Map(snapshot.profiles.map(profile => [profile.name, profile]));
-      const renamedFrom = command.profileName && command.profileName !== command.oldProfileName &&
-        state.profiles.some(profile => profile.name === command.profileName) ? command.oldProfileName : undefined;
-      const kept = new Set(state.profiles.map(profile => profilePath(profile.name)));
-      const profiles = state.profiles.map(profile => {
-        const path = profilePath(profile.name);
-        const oldName = command.profileName === profile.name && command.oldProfileName ? command.oldProfileName : profile.name;
-        const old = profile.name === renamedFrom ? undefined : previousProfiles.get(oldName);
-        const previous = old ? previousEntities[profilePath(oldName)] : undefined;
-        const changed = !old || JSON.stringify(pureProfile(old)) !== JSON.stringify(pureProfile(profile)) || (old.note ?? '') !== (profile.note ?? '');
-        const next = { ...previous, note: profile.note ?? '', order: profile.order,
-          ...(!old ? { createdAt: command.createdAt } : {}),
-          ...(changed ? { updatedAt: command.createdAt } : {}),
-        };
-        metadata.entities[path] = next;
-        return projectProfile(pureProfile(profile), next);
-      });
-      for (const path of Object.keys(metadata.entities)) if (path.startsWith('sing-sub/configs/') && !kept.has(path)) delete metadata.entities[path];
-      canonical = { profiles };
-      return { ...snapshot, revisionId: command.revisionId, previousRevisionId: command.expectedRevision,
-        createdAt: command.createdAt, profiles };
-    },
+  const result = await executeWorkspaceCommand(store, command, (snapshot, original) => {
+    const { entities } = snapshot.metadata;
+    const previous = new Map(snapshot.profiles.map(p => [p.name, p]));
+    const renamedFrom = command.profileName && command.profileName !== command.oldProfileName &&
+      state.profiles.some(p => p.name === command.profileName) ? command.oldProfileName : undefined;
+    let dirty = previous.size !== state.profiles.length;
+    const profiles = state.profiles.map(profile => {
+      const oldName = command.profileName === profile.name && command.oldProfileName ? command.oldProfileName : profile.name;
+      const old = profile.name === renamedFrom ? undefined : previous.get(oldName);
+      const definition = pureProfile(profile);
+      const changed = !old || (old.note ?? '') !== (profile.note ?? '') ||
+        canonicalJson(pureProfile(old)) !== canonicalJson(definition);
+      if (!changed && old.order === profile.order) return old;
+      dirty = true;
+      const meta = { ...(old && original.metadata.entities[profilePath(oldName)]), note: profile.note ?? '', order: profile.order,
+        ...(!old ? { createdAt: command.createdAt } : {}),
+        ...(changed ? { updatedAt: command.createdAt } : {}) };
+      entities[profilePath(profile.name)] = meta;
+      return projectProfile(definition, meta);
+    });
+    if (!dirty) return 'unchanged';
+    for (const p of profiles) previous.delete(p.name);
+    for (const name of previous.keys()) delete entities[profilePath(name)];
+    snapshot.profiles = profiles;
   });
-  return { revision: result.revision, previousRevision: result.previousRevision, state: canonical };
+  return { revision: result.revision, previousRevision: result.previousRevision, state: { profiles: result.snapshot.profiles } };
 }

@@ -71,7 +71,7 @@ describe('backup status and undo', () => {
     await bind();
     const get = vi.spyOn(bucket, 'get');
     expect(await api(status)).toMatchObject({ current: false, undoAt: expect.any(String) });
-    expect(get).toHaveBeenCalledTimes(3);
+    expect(get.mock.calls).toEqual([[r2ObjectKeys.head('primary')], [r2ObjectKeys.lastExport('primary')]]);
     get.mockRestore();
     const key = r2ObjectKeys.lastExport('primary');
     const newer = { exportedAt: '2099-01-01T00:00:00.000Z', sourceRevision: 'newest' };
@@ -83,6 +83,29 @@ describe('backup status and undo', () => {
     failed.mockRestore();
     bucket.forcePut(r2ObjectKeys.lastExport('primary'), 'broken');
     expect(await api(status)).toMatchObject({ unavailable: true });
+  });
+
+  it('preserves unchanged template order and times on a mixed restore and undo', async () => {
+    const { api, revision, store } = await setup();
+    const first = await api('/api/file', 'PUT', { path: template, content: '{"b":1,"a":2}', expectedRevision: revision });
+    const second = await api('/api/file', 'PUT', { path: 'sing-sub/templates/other.json', content: '{}', expectedRevision: first.revision });
+    const before = await store.read('primary');
+    const { data } = parseBackup((await api(download, 'POST')).text);
+    data.entries[0].content = { a: 2, b: 1 };
+    data.entries[1].note = 'edited';
+    data.entries.reverse();
+    const restored = await api('/api/backup/restore', 'POST', { ...confirm(second.revision), text: formatBackup(data) });
+    const { snapshot } = await store.read('primary');
+    expect(snapshot.metadata.entities[template].order).toBe(1);
+    expect(snapshot.assets.templates.other.updatedAt).toBe(snapshot.createdAt);
+    expect(snapshot.assets.templates.other.note).toBe('edited');
+    await api(undo, 'POST', confirm(restored.revision));
+    const undone = (await store.read('primary')).snapshot;
+    expect(undone.metadata.entities[template].order).toBe(0);
+    for (const item of [snapshot, undone]) {
+      expect(item.assets.templates.home.updatedAt).toBe(before.snapshot.assets.templates.home.updatedAt);
+      expect(JSON.stringify(item.assets.templates.home.content)).toBe('{"b":1,"a":2}');
+    }
   });
 
   it('does not record oversized downloads or accept a file that omits a subscription URL', async () => {
@@ -103,10 +126,12 @@ describe('backup status and undo', () => {
 
   it('rejects unauthenticated, forged, stale, unconfirmed and corrupt undo requests', async () => {
     const { api, env, bucket, revision, store } = await setup();
+    const reads = vi.spyOn(bucket, 'get');
     for (const endpoint of [status, undo]) {
       const response = await worker.fetch(new Request('https://app.example' + endpoint, { method: endpoint === status ? 'GET' : 'POST' }), env);
       expect(response.status).toBe(401);
     }
+    expect(reads).not.toHaveBeenCalled();
     await api(undo, 'POST', {}, 404);
     const saved = await api('/api/file', 'PUT', { path: template, content: '{}', expectedRevision: revision });
     await api(undo, 'POST', { revision }, 400);
@@ -129,7 +154,10 @@ describe('backup status and undo', () => {
     });
     const first = await write(bound.revision, 1);
     const second = await write(first.revision, 2);
+    await api(download, 'POST');
     const noop = await write(second.revision, 2);
+    expect(noop.revision).toBe(second.revision);
+    expect((await api(status)).current).toBe(true);
     source.body = 'http://proxy.example:8080#manual';
     await api(base + '/refresh', 'POST', { path, expectedRevision: noop.revision });
     source.body = 'http://proxy.example:8080#latest';
@@ -140,6 +168,7 @@ describe('backup status and undo', () => {
     const preview = await api(undo, 'POST', {});
     expect(preview.changes).toMatchObject([{ name: 'home', before: expect.stringContaining('2'), after: expect.stringContaining('1') }]);
     expect(preview.stale).toBe(false);
+    expect(preview.undoAt).toBe(latest.undo?.undoAt);
     await api(undo, 'POST', confirm(latest.revision), 409);
     const result = await api(undo, 'POST', confirm(reset.revision));
     const restored = await store.read('primary');

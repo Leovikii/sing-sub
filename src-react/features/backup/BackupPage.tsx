@@ -4,6 +4,7 @@ import { notifications } from '@mantine/notifications';
 import { Download, Upload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ResourceTime } from '../resources/ResourceTime';
 import { backupFilename } from './filename';
 import { diffLines } from './diff-lines';
 import { backupLimit, backupModules, parseBackup, type BackupModule, type BackupChange, type BackupIssue, type BackupStatus, type BackupPreview } from '../../../shared/backup';
@@ -13,6 +14,7 @@ import { useAssetsStore } from '../../stores/assets';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useSessionDraft } from '../../app/session';
 
+const actionWidth = { base: '100%', xs: 'auto' };
 const moduleLabels = { configs: 'nav.profiles', nodes: 'nav.nodes', templates: 'nav.templates' } as const;
 const colors = { add: 'teal', modify: 'yellow', delete: 'red' };
 const labels = { Configs: 'nav.profiles', Nodes: 'nav.nodes', Templates: 'nav.templates', Subscriptions: 'backup.subscriptions' } as const;
@@ -37,6 +39,7 @@ export function BackupPage() {
   const [selection, setSelection] = useState<BackupModule[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<BackupStatus>();
+  const exportState = !status?.exportedAt ? 'noExport' : status.current ? 'current' : 'different';
   const [refresh, setRefresh] = useState(0);
   const [pending, setPending] = useState<{ text?: string; preview: BackupPreview }>();
   const [issues, setIssues] = useState<BackupIssue[]>([]);
@@ -81,7 +84,7 @@ export function BackupPage() {
       link.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
       link.click();
       if (recordFailed) notifications.show({ color: 'yellow', message: t('backup.recordFailed') });
-      setRefresh(value => value + 1);
+      if (selection.length === backupModules.length) setRefresh(value => value + 1);
       setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
     });
   }
@@ -183,28 +186,25 @@ export function BackupPage() {
               {([['profiles', profiles], ['nodes', items.nodes.length], ['templates', items.templates.length]] as const)
                 .map(([key, count]) => <Text key={key}>{t(`nav.${key}`)} <strong>{loaded ? count : '—'}</strong></Text>)}
             </Group>
-            {items.updatedAt && <Text size="sm" c="dimmed">{t('backup.updated')} {new Date(items.updatedAt).toLocaleString()}</Text>}
+            {status && !status.unavailable && <Badge size="lg" variant="dot" tt="none" role="status"
+              color={{ noExport: 'gray', current: 'teal', different: 'yellow' }[exportState]}>
+              {t(`backup.${exportState}`)}
+            </Badge>}
           </Group>
-          {status && <Group gap="xs" aria-live="polite">
-            {status.unavailable ? <>
-              <Text size="sm">{t('backup.unavailable')}</Text>
-              <Button h={44} variant="subtle" onClick={() => setRefresh(value => value + 1)}>{t('common.retry')}</Button>
-            </> : <Text size="sm">{status.exportedAt
-              ? t('backup.exported') + ' ' + new Date(status.exportedAt).toLocaleString() + ' · ' + t(status.current ? 'backup.current' : 'backup.different')
-              : t('backup.noExport')}</Text>}
-          </Group>}
-          <Group>
-            <Button h={44} disabled={busy} leftSection={<Download size={17} />} onClick={() => setSelection([...backupModules])}>{t('backup.download')}</Button>
+          {status?.unavailable ? <Group gap="xs" role="status">
+            <Text size="sm">{t('backup.unavailable')}</Text>
+            <Button h={44} variant="subtle" onClick={() => setRefresh(value => value + 1)}>{t('common.retry')}</Button>
+          </Group> : status?.exportedAt && <ResourceTime value={status.exportedAt} label="backup.exported" />}
+          <Group gap="sm">
+            <Button h={44} w={actionWidth} disabled={busy} leftSection={<Download size={17} />} onClick={() => setSelection([...backupModules])}>{t('backup.download')}</Button>
             <FileButton accept=".md,text/markdown" resetRef={reset} onChange={select}>
-              {props => <Button h={44} variant="light" loading={busy} leftSection={<Upload size={17} />} {...props}>{t('backup.choose')}</Button>}
+              {props => <Button h={44} w={actionWidth} variant="light" loading={busy} leftSection={<Upload size={17} />} {...props}>{t('backup.choose')}</Button>}
             </FileButton>
+            {status?.undoAt && <Button h={44} w={actionWidth} variant="default" disabled={busy}
+              onClick={() => void run(() => review())}>{t('backup.review')}</Button>}
           </Group>
         </Stack>
       </Paper>
-      {status?.undoAt && <Group justify="space-between">
-        <Text>{t('backup.lastEdit')} · {new Date(status.undoAt).toLocaleString()}</Text>
-        <Button h={44} variant="default" disabled={busy} onClick={() => void run(() => review())}>{t('backup.review')}</Button>
-      </Group>}
       {issues.length > 0 && <Alert color="red" style={{ overflowWrap: 'anywhere' }}>
         {issues.map((issue, index) => <Text key={index} size="sm">
           {issue.node ? t('backup.credential', { name: issue.node }) : !issue.line ? issue.profile
@@ -212,7 +212,10 @@ export function BackupPage() {
         </Text>)}
       </Alert>}
       {preview && <>
-        <Title order={2}>{t('backup.preview')}</Title>
+        <Group justify="space-between" gap="xs">
+          <Title order={2}>{t('backup.preview')}</Title>
+          {undo && preview.undoAt && <ResourceTime value={preview.undoAt} />}
+        </Group>
         <Text>{scope}</Text>
         {preview.stale && <Alert color="yellow">{t('backup.stale')}</Alert>}
         <Group>

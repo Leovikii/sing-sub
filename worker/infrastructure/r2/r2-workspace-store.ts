@@ -88,10 +88,14 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
   }
 
   async read(workspaceId: string): Promise<WorkspaceRead<WorkspaceSnapshot>> {
+    return this.readCurrent(await this.readHead(workspaceId));
+  }
+
+  async readHead(workspaceId: string) {
     const head = await this.loadHead(workspaceId);
     // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
     if (head.legacy || head.pending) throw new MigrationPendingError();
-    return this.readCurrent(head);
+    return head;
   }
 
   // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
@@ -173,9 +177,7 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
     let etag = command.expectedHeadEtag;
     let undo = command.preserveUndo;
     if (etag === undefined) {
-      const head = await this.loadHead(command.workspaceId);
-      // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-      if (head.legacy || head.pending) throw new MigrationPendingError();
+      const head = await this.readHead(command.workspaceId);
       if (head.document.currentRevision !== command.expectedRevision) {
         throw new WorkspaceConflictError(command.expectedRevision, head.document.currentRevision);
       }
