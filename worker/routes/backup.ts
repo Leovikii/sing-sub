@@ -3,7 +3,8 @@ import { backupModules, backupLimit, formatBackup, parseBackup, validModules, ty
 import { compareBackup, exportBackup, prepareUndo, restoreBackup } from '../application/backup';
 import { WorkspaceConflictError } from '../application/errors/workspace-conflict';
 import { createPrimaryWorkspaceServices } from '../composition/primary-workspace-services';
-import { requirePrimaryWorkspaceAuth } from '../http/authenticate';
+import { PRIMARY_WORKSPACE_ID } from '../domain/workspace/primary-workspace';
+import { requireAccess } from '../http/authenticate';
 import { fetchSubscription, publicTarget } from '../infrastructure/subscription/fetch';
 import { errorResponse, jsonResponse } from '../lib/security';
 import type { Env } from '../types';
@@ -15,18 +16,20 @@ const preview = z.strictObject({ text: z.string() });
 
 export async function handleBackup(request: Request, env: Env, action: 'status' | 'undo' | 'download' | 'preview' | 'restore') {
   const startedAt = Date.now();
-  const auth = await requirePrimaryWorkspaceAuth(request, env);
-  if (auth instanceof Response) return auth;
+  const denied = await requireAccess(request, env);
+  if (denied) return denied;
   const services = createPrimaryWorkspaceServices(env);
   const invalid = () => errorResponse('Invalid backup', 400, 'VALIDATION_FAILED');
   const vault = services.privateMetadataStore;
   if (action === 'status') {
-    const undoAt = auth.undo?.undoAt;
+    const { document, undo } = await services.workspaceStore.readHead(PRIMARY_WORKSPACE_ID);
+    const undoAt = undo?.undoAt;
     try {
-      const record = await vault.lastExport(auth.workspaceId);
-      return jsonResponse({ undoAt, exportedAt: record?.exportedAt, current: record?.sourceRevision === auth.revision });
+      const record = await vault.lastExport(document.workspaceId);
+      return jsonResponse({ undoAt, exportedAt: record?.exportedAt, current: record?.sourceRevision === document.currentRevision });
     } catch { return jsonResponse({ undoAt, unavailable: true }); }
   }
+  const auth = await services.workspaceStore.read(PRIMARY_WORKSPACE_ID);
   if (action === 'download') {
     const selection = download.safeParse(request.body ? await request.json().catch(() => null) : undefined);
     if (!selection.success) return invalid();
@@ -58,11 +61,12 @@ export async function handleBackup(request: Request, env: Env, action: 'status' 
       .catch(() => null);
     if (!target) return errorResponse('Undo target unavailable', 422, 'VALIDATION_FAILED');
     checked = await prepareUndo(auth, target, vault, publicTarget);
+    checked.preview.undoAt = auth.undo.undoAt;
   }
   if (!('confirm' in body)) return jsonResponse(checked.preview);
   if (checked.preview.issues.length) return invalid();
   const revision = checked.preview.changes.length
-    ? await restoreBackup({ ...services, download: fetchSubscription }, auth, checked.original, checked.data)
+    ? await restoreBackup({ ...services, download: fetchSubscription }, auth, checked)
     : auth.revision;
   return jsonResponse({ revision });
 }

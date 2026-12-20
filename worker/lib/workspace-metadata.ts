@@ -3,6 +3,7 @@ import {
   type CurrentWorkspaceSnapshot, type EntityMetadata, type JsonAsset, type Profile,
   type ProfileDefinition, type WorkspaceMetadata, type WorkspaceSnapshot,
 } from '../../shared';
+import { canonicalJson } from '../domain/revisions/canonical-json';
 import { InvalidAssetMetadataError } from '../application/errors/asset-errors';
 
 // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
@@ -86,26 +87,27 @@ export function persistCurrentWorkspace(source: WorkspaceSnapshot): CurrentWorks
 
 export function projectWorkspace(source: CurrentWorkspaceSnapshot): WorkspaceSnapshot {
   const profiles = source.profiles.map(profile => projectProfile(profile, source.metadata.entities[profilePath(profile.name)]));
-  const assets = Object.fromEntries(Object.entries(source.assets).map(([kind, collection]) => [kind, Object.fromEntries(Object.entries(collection).map(([id, asset]) => [id, { ...asset }]))])) as WorkspaceSnapshot['assets'];
-  for (const collection of Object.values(assets)) for (const asset of Object.values(collection)) {
-    const metadata = source.metadata.entities[asset.path] ?? {};
-    if (metadata.note !== undefined) asset.note = metadata.note;
-    if (metadata.updatedAt) asset.updatedAt = metadata.updatedAt;
+  const assets: WorkspaceSnapshot['assets'] = { nodes: {}, templates: {} };
+  for (const kind of ['nodes', 'templates'] as const) {
+    for (const [id, asset] of Object.entries(source.assets[kind])) {
+      const { note, updatedAt } = source.metadata.entities[asset.path];
+      assets[kind][id] = { ...asset, ...(note !== undefined ? { note } : {}), ...(updatedAt ? { updatedAt } : {}) };
+    }
   }
   return { ...source, profiles, assets };
 }
-export function nextOrder(snapshot: WorkspaceSnapshot, kind: string): number {
+function nextOrder(snapshot: WorkspaceSnapshot, kind: string): number {
   const values = Object.entries(snapshot.metadata?.entities ?? {}).filter(([path]) => path.startsWith(`sing-sub/${kind}/`));
   let last = Math.max(-1, ...values.map(([, metadata]) => metadata.order ?? -1));
   values.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-  for (const [, metadata] of values) if (metadata.order === undefined) metadata.order = ++last;
+  for (const [path, metadata] of values) if (metadata.order === undefined) snapshot.metadata.entities[path] = { ...metadata, order: ++last };
   return last + 1;
 }
-export function editableMetadata(metadata: EntityMetadata): unknown {
+function editableMetadata(metadata: EntityMetadata): unknown {
   return { note: metadata.note ?? '', editor: metadata.editor };
 }
 export function updateAssetMetadata(snapshot: WorkspaceSnapshot, incoming: JsonAsset, previous: JsonAsset | undefined,
-  edit: EntityMetadata | undefined, now: string): JsonAsset {
+  edit: EntityMetadata | undefined, now: string) {
   const path = incoming.path;
   const previousPath = previous?.path ?? path;
   const metadata = snapshot.metadata;
@@ -117,14 +119,13 @@ export function updateAssetMetadata(snapshot: WorkspaceSnapshot, incoming: JsonA
   } catch {
     throw new InvalidAssetMetadataError();
   }
-  const changed = !previous || path !== previousPath || JSON.stringify(previous.content) !== JSON.stringify(split.asset.content) ||
-    JSON.stringify(editableMetadata(previousMeta)) !== JSON.stringify(editableMetadata(split.metadata));
-  if (changed) split.metadata.updatedAt = now;
-  else if (previousMeta.updatedAt) split.metadata.updatedAt = previousMeta.updatedAt;
-  else delete split.metadata.updatedAt;
+  const sameMetadata = previous && path === previousPath &&
+    canonicalJson(editableMetadata(previousMeta)) === canonicalJson(editableMetadata(split.metadata));
+  if (sameMetadata && JSON.stringify(previous.content) === JSON.stringify(incoming.content)) return null;
+  const layoutOnly = sameMetadata && canonicalJson(previous.content) === canonicalJson(incoming.content);
+  split.metadata.updatedAt = layoutOnly ? previousMeta.updatedAt : now;
   split.metadata.order ??= nextOrder(snapshot, path.split('/')[1]);
   delete metadata.entities[previousPath];
   metadata.entities[path] = split.metadata;
-  return { ...split.asset, ...(split.metadata.note !== undefined ? { note: split.metadata.note } : {}),
-    ...(split.metadata.updatedAt ? { updatedAt: split.metadata.updatedAt } : {}) };
+  return { layoutOnly, asset: { ...split.asset, note: split.metadata.note, updatedAt: split.metadata.updatedAt } };
 }

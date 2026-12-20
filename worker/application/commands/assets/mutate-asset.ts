@@ -1,22 +1,15 @@
-import { editableMetadata, profilePath, updateAssetMetadata } from '../../../lib/workspace-metadata';
+import { profilePath, updateAssetMetadata } from '../../../lib/workspace-metadata';
 import type { RemoteStore, RemoteSource } from '../../ports/remote-subscription';
 import { WorkspaceConflictError } from '../../errors/workspace-conflict';
 import type { EntityEditMetadata, RemoteSubscription } from '../../../../shared';
 import { jsonAssetSchema, type JsonAsset, type WorkspaceSnapshot } from '../../../../shared';
 import { parseManagedAssetPath } from '../../../domain/assets/managed-asset-path';
-import { executeWorkspaceCommand } from '../execute-workspace-command';
+import { executeWorkspaceCommand, type WorkspaceCommand } from '../execute-workspace-command';
 import { canonicalJson } from '../../../domain/revisions/canonical-json';
 import { AssetAlreadyExistsError, AssetNotFoundError, InvalidAssetMetadataError } from '../../errors/asset-errors';
 import type { WorkspaceRead, WorkspaceStore } from '../../ports/workspace-store';
 
-interface AssetMutationBase {
-  workspaceId: string;
-  expectedRevision: string;
-  revisionId: string;
-  createdAt: string;
-}
-
-export interface SaveAssetCommand extends AssetMutationBase {
+export interface SaveAssetCommand extends WorkspaceCommand {
   path: string;
   oldPath?: string;
   asset: JsonAsset;
@@ -24,23 +17,24 @@ export interface SaveAssetCommand extends AssetMutationBase {
   createOnly?: boolean;
 }
 
-export interface DeleteAssetCommand extends AssetMutationBase {
+export interface DeleteAssetCommand extends WorkspaceCommand {
   path: string;
 }
 
 function updateProfileReferences(snapshot: WorkspaceSnapshot, kind: 'nodes' | 'templates', from: string, to: string, now: string) {
-  for (const profile of snapshot.profiles) {
+  snapshot.profiles = snapshot.profiles.map(profile => {
     if (kind === 'nodes') {
-      if (!profile.nodesPaths.includes(from)) continue;
-      profile.nodesPaths = [...new Set(profile.nodesPaths.map(path => path === from ? to : path).filter(Boolean))];
+      if (!profile.nodesPaths.includes(from)) return profile;
+      profile = { ...profile, nodesPaths: [...new Set(profile.nodesPaths.map(path => path === from ? to : path).filter(Boolean))] };
     } else {
-      if (profile.templateUrl !== from) continue;
-      profile.templateUrl = to;
+      if (profile.templateUrl !== from) return profile;
+      profile = { ...profile, templateUrl: to };
     }
     profile.updated_at = Date.parse(now);
-    const metadata = snapshot.metadata?.entities[profilePath(profile.name)];
-    if (metadata) metadata.updatedAt = now;
-  }
+    const path = profilePath(profile.name);
+    snapshot.metadata.entities[path] = { ...snapshot.metadata.entities[path], updatedAt: now };
+    return profile;
+  });
 }
 
 export async function saveManagedAsset(store: WorkspaceStore<WorkspaceSnapshot>, vault: RemoteStore, command: SaveAssetCommand,
@@ -91,62 +85,40 @@ export function saveAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: Sav
   const source = command.oldPath ? parseManagedAssetPath(command.oldPath) : target;
   if (!target || !source || target.kind !== source.kind) throw new Error('Invalid asset path');
   const asset = jsonAssetSchema.parse({ ...command.asset, path: command.path });
-  return executeWorkspaceCommand(store, {
-    current,
-    unchanged: (before, after) => {
-      const previous = before.metadata.entities[command.path];
-      return !!previous && source.entityId === target.entityId &&
-        canonicalJson(editableMetadata(previous)) === canonicalJson(editableMetadata(after.metadata.entities[command.path])) &&
-        canonicalJson(before.assets[target.kind][target.entityId].content) === canonicalJson(asset.content);
-    },
-    workspaceId: command.workspaceId,
-    expectedRevision: command.expectedRevision,
-    update: snapshot => {
-      const collection = snapshot.assets[target.kind];
-      const oldPath = command.oldPath ?? command.path;
-      const isRename = oldPath !== command.path;
-      if (isRename && !Object.hasOwn(collection, source.entityId)) throw new AssetNotFoundError(oldPath);
-      const targetKey = target.entityId.toLowerCase();
-      const conflicts = Object.keys(collection).some(id => id.toLowerCase() === targetKey &&
-        (isRename ? id !== source.entityId : command.createOnly || id !== target.entityId));
-      if (conflicts) throw new AssetAlreadyExistsError(command.path);
-      const previous = Object.hasOwn(collection, source.entityId) ? collection[source.entityId] : undefined;
-      const prepared = updateAssetMetadata(snapshot, asset, previous, command.metadata, command.createdAt);
-      if (isRename) {
-        delete collection[source.entityId];
-        updateProfileReferences(snapshot, target.kind, oldPath, command.path, command.createdAt);
-      }
-      collection[target.entityId] = prepared;
-      return {
-        ...snapshot,
-        revisionId: command.revisionId,
-        previousRevisionId: command.expectedRevision,
-        createdAt: command.createdAt,
-      };
-    },
-  });
+  return executeWorkspaceCommand(store, command, snapshot => {
+    const collection = snapshot.assets[target.kind];
+    const oldPath = command.oldPath ?? command.path;
+    const isRename = oldPath !== command.path;
+    if (isRename && !Object.hasOwn(collection, source.entityId)) throw new AssetNotFoundError(oldPath);
+    const targetKey = target.entityId.toLowerCase();
+    const conflicts = Object.keys(collection).some(id => id.toLowerCase() === targetKey &&
+      (isRename ? id !== source.entityId : command.createOnly || id !== target.entityId));
+    if (conflicts) throw new AssetAlreadyExistsError(command.path);
+    const previous = Object.hasOwn(collection, source.entityId) ? collection[source.entityId] : undefined;
+    const prepared = updateAssetMetadata(snapshot, asset, previous, command.metadata, command.createdAt);
+    if (!prepared) return 'unchanged';
+    const updated = { ...collection, [target.entityId]: prepared.asset };
+    if (isRename) {
+      delete updated[source.entityId];
+      updateProfileReferences(snapshot, target.kind, oldPath, command.path, command.createdAt);
+    }
+    snapshot.assets = { ...snapshot.assets, [target.kind]: updated };
+    if (prepared.layoutOnly) return 'layout';
+  }, current);
 }
 
 export async function deleteAsset(store: WorkspaceStore<WorkspaceSnapshot>, command: DeleteAssetCommand, vault?: RemoteStore) {
   let bindingId: string | undefined;
   const target = parseManagedAssetPath(command.path);
   if (!target) throw new Error('Invalid asset path');
-  const result = await executeWorkspaceCommand(store, {
-    workspaceId: command.workspaceId,
-    expectedRevision: command.expectedRevision,
-    update: snapshot => {
-      if (!Object.hasOwn(snapshot.assets[target.kind], target.entityId)) throw new AssetNotFoundError(command.path);
-      bindingId = snapshot.metadata?.entities[command.path]?.editor?.remoteSubscription?.bindingId;
-      delete snapshot.assets[target.kind][target.entityId];
-      delete snapshot.metadata!.entities[command.path];
-      updateProfileReferences(snapshot, target.kind, command.path, '', command.createdAt);
-      return {
-        ...snapshot,
-        revisionId: command.revisionId,
-        previousRevisionId: command.expectedRevision,
-        createdAt: command.createdAt,
-      };
-    },
+  const result = await executeWorkspaceCommand(store, command, snapshot => {
+    if (!Object.hasOwn(snapshot.assets[target.kind], target.entityId)) throw new AssetNotFoundError(command.path);
+    bindingId = snapshot.metadata?.entities[command.path]?.editor?.remoteSubscription?.bindingId;
+    const updated = { ...snapshot.assets[target.kind] };
+    delete updated[target.entityId];
+    snapshot.assets = { ...snapshot.assets, [target.kind]: updated };
+    delete snapshot.metadata!.entities[command.path];
+    updateProfileReferences(snapshot, target.kind, command.path, '', command.createdAt);
   });
   if (bindingId && vault) await vault.discard(command.workspaceId, command.path, bindingId);
   return result;

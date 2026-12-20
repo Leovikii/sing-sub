@@ -32,6 +32,7 @@ export interface BackupStatus {
   unavailable?: boolean;
 }
 export interface BackupPreview {
+  undoAt?: string;
   revision: string;
   stale: boolean;
   modules: readonly BackupModule[];

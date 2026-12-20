@@ -206,7 +206,7 @@ test('React entry bootstraps after Cloudflare Access', async ({ page }) => {
   expect(brandIconBox!.height).toBe(36);
   await page.goto('/#/settings/about');
   await expect(page).toHaveURL(/\/settings\/general$/);
-  await expect(page.getByRole('main').getByText('v3.2.0-beta.5', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText('v3.2.0-beta.6', { exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Leovikii/sing-sub');
 });
 
@@ -256,7 +256,7 @@ test('React resource times show modification dates and missing dates', async ({ 
   await page.goto('/#/resources/templates');
   await expect(page.getByRole('article', { name: 'template' })).toContainText('3分钟前');
   await page.getByRole('button', { name: '切换语言', exact: true }).click();
-  await expect(page.getByRole('article', { name: 'template' }).locator('time')).toHaveAttribute('aria-label', /Last modified:/);
+  await expect(page.getByRole('article', { name: 'template' }).locator('time')).toHaveAccessibleDescription(/Last modified:/);
   await expect(page.getByRole('article', { name: 'template' })).not.toContainText('Last modified:');
   await page.getByRole('button', { name: 'Switch color scheme', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', 'dark');
@@ -1270,7 +1270,8 @@ test('React backup downloads, validates, previews changes and confirms deletion'
     return route.fulfill({ json: { data: { revision: 'revision-3' } } });
   });
   await page.goto('/#/backup');
-  await expect(page.getByText('尚无完整导出记录')).toBeVisible();
+  await expect(page.getByText('未导出', { exact: true })).toBeVisible();
+  await expect(page.locator('main time')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '查看变更' })).toHaveCount(0);
   await page.getByRole('button', { name: '下载备份' }).click();
   const modal = page.getByRole('dialog');
@@ -1289,6 +1290,7 @@ test('React backup downloads, validates, previews changes and confirms deletion'
   const select = (data: string) => page.locator('input[type=file]').setInputFiles({
     name: 'renamed.md', mimeType: 'text/markdown', buffer: Buffer.from(data),
   });
+  await expect(page.getByRole('button', { name: '选择备份' })).toBeEnabled();
   await select('invalid');
   await expect(page.getByText(/文档结构错误/).first()).toBeVisible();
   await select(text);
@@ -1309,12 +1311,36 @@ test('React backup downloads, validates, previews changes and confirms deletion'
   expect(writes[1].postDataJSON().expectedRevision).toBe('revision-2');
 });
 
-test('React backup reports exports and previews undo again after a conflict', async ({ page }) => {
+test('React accepts an unchanged save and retains the full export status', async ({ page }) => {
+  const state = await mockReactApi(page);
+  state.profiles = [{ name: 'home', note: '', templateUrl: '', nodesPaths: [], rules: [], inboundRules: [], order: 0 }];
+  let savedRevision: string | undefined;
+  await page.route('**/api/backup/status', route => route.fulfill({ json: { data: {
+    current: savedRevision === 'revision-1', exportedAt: '2026-12-20T10:00:00.000Z',
+  } } }));
+  await page.route('**/api/state', route => {
+    if (route.request().method() !== 'PUT') return route.fallback();
+    const { expectedRevision, state: submitted } = route.request().postDataJSON();
+    expect(submitted.profiles).toMatchObject(state.profiles);
+    savedRevision = expectedRevision;
+    return route.fulfill({ json: { data: { revision: expectedRevision, state: { profiles: state.profiles } } } });
+  });
+  await openApplication(page);
+  await page.getByRole('button', { name: '编辑', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await page.goto('/#/backup');
+  await expect(page.getByText('已导出', { exact: true })).toBeVisible();
+});
+
+test('React backup reports exports and previews undo again after a conflict', async ({ page }, testInfo) => {
   await mockReactApi(page);
-  const time = '2026-12-20T10:00:00.000Z';
+  const time = new Date(Date.now() - 305_000).toISOString();
+  const edits = [10, 7].map(minutes => new Date(Date.now() - minutes * 60_000).toISOString());
   let checks = 0, writes = 0;
   await page.route('**/api/backup/status', route => route.fulfill({ json: { data: {
-    exportedAt: time, current: writes > 1, undoAt: time, unavailable: ++checks === 1,
+    exportedAt: time, current: writes > 1, undoAt: edits[0], unavailable: ++checks === 1,
   } } }));
   await page.route('**/api/backup/undo', route => {
     const payload = route.request().postDataJSON();
@@ -1324,7 +1350,7 @@ test('React backup reports exports and previews undo again after a conflict', as
       return route.fulfill({ json: { data: { revision: 'r2' } } });
     }
     expect(payload).toEqual({});
-    return route.fulfill({ json: { data: { revision: 'r' + writes, modules: ['configs', 'nodes', 'templates'],
+    return route.fulfill({ json: { data: { revision: 'r' + writes, undoAt: edits[writes], modules: ['configs', 'nodes', 'templates'],
       issues: [], unchanged: 0, stale: false, changes: [
         { section: 'Subscriptions', name: 'sub-' + writes, action: 'delete', before: '••••' },
       ] } } });
@@ -1332,7 +1358,14 @@ test('React backup reports exports and previews undo again after a conflict', as
   await page.goto('/#/backup');
   await expect(page.getByText('导出记录暂不可用')).toBeVisible();
   await page.getByRole('button', { name: '重试', exact: true }).click();
-  await expect(page.getByText(/当前版本与上次导出不同/)).toBeVisible();
+  await expect(page.getByText('有更新', { exact: true })).toBeVisible();
+  const times = page.locator('main time');
+  await expect(times).toHaveCount(1);
+  await expect(times).toHaveText('最近导出 · 5分钟前');
+  await expect(times).toHaveAccessibleDescription(/最近导出.*(GMT|UTC)/);
+  if (testInfo.project.name === 'mobile-chromium') await times.tap();
+  else await page.getByRole('button', { name: '下载备份' }).press('Shift+Tab');
+  await expect(page.getByRole('tooltip')).toContainText(/最近导出.*(GMT|UTC)/);
   await page.getByRole('button', { name: '查看变更' }).press('Enter');
   await expect(page.getByText('当前 → 回滚后')).toBeVisible();
   const submit = page.getByRole('button', { name: '确认回滚', exact: true });
@@ -1344,13 +1377,18 @@ test('React backup reports exports and previews undo again after a conflict', as
   expect(writes).toBe(0);
   for (const index of [0, 1]) {
     await expect(page.getByRole('button', { name: new RegExp('sub-' + index) })).toBeVisible();
+    await expect(times).toHaveCount(2);
+    await expect(times.last()).toHaveAttribute('datetime', edits[index]);
+    await expect(times.last()).toContainText('上次修改');
     await submit.click();
     await dialog.getByRole('button', { name: '确认回滚' }).click();
     await expect(dialog).toBeHidden();
   }
-  await expect(page.getByText(/已导出当前版本/)).toBeVisible();
+  await expect(page.getByText('已导出', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '切换语言', exact: true }).click();
-  await expect(page.getByText(/Current version exported/)).toBeVisible();
+  await expect(page.getByText('Exported', { exact: true })).toBeVisible();
+  await expect(times).toHaveCount(1);
+  await expect(times).toHaveText('Last export · 5 minutes ago');
   for (const width of [320, 390, 412, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
@@ -1374,6 +1412,7 @@ test('React backup shows only nearby changes without loading the editor', async 
     name: 'sing-sub.md', mimeType: 'text/markdown', buffer: Buffer.from(text),
   });
   await page.getByRole('button', { name: /Base/ }).click();
+  await expect(page.locator('main time')).toHaveCount(0);
   const diff = page.locator('pre');
   await expect(diff).toContainText('5 lines omitted');
   await expect(diff).toContainText('- row-8');

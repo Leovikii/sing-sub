@@ -1,22 +1,20 @@
 import type { MetadataCommand, WorkspaceSnapshot } from '../../../shared';
-import { executeWorkspaceCommand } from './execute-workspace-command';
+import { executeWorkspaceCommand, type WorkspaceCommand } from './execute-workspace-command';
 import type { WorkspaceStore } from '../ports/workspace-store';
 import { profilePath } from '../../lib/workspace-metadata';
 
-export function saveMetadata(store: WorkspaceStore<WorkspaceSnapshot>, command: MetadataCommand & {
-  workspaceId: string; revisionId: string; createdAt: string;
-}) {
-  return executeWorkspaceCommand(store, {
-    workspaceId: command.workspaceId, expectedRevision: command.expectedRevision,
-    unchanged: before => command.paths.every((path, index) => before.metadata.entities[path].order === index),
-    update: snapshot => {
-      const entities = snapshot.metadata!.entities;
-      const paths = Object.keys(entities).filter(path => path.startsWith(`sing-sub/${command.kind}/`));
-      if (new Set(command.paths).size !== command.paths.length || paths.length !== command.paths.length || command.paths.some(path => !paths.includes(path))) throw new RangeError('Order must contain every entity of one kind exactly once');
-      command.paths.forEach((path, index) => { entities[path].order = index; });
-      if (command.kind === 'configs') snapshot.profiles.forEach(profile => { profile.order = entities[profilePath(profile.name)].order!; });
-      return { ...snapshot, revisionId: command.revisionId, previousRevisionId: command.expectedRevision,
-        createdAt: command.createdAt };
-    },
+export function saveMetadata(store: WorkspaceStore<WorkspaceSnapshot>, command: MetadataCommand & WorkspaceCommand) {
+  return executeWorkspaceCommand(store, command, snapshot => {
+    const { entities } = snapshot.metadata;
+    const prefix = 'sing-sub/' + command.kind + '/';
+    const remaining = new Set(Object.keys(entities).filter(path => path.startsWith(prefix)));
+    if (remaining.size !== command.paths.length || !command.paths.every(path => remaining.delete(path))) {
+      throw new RangeError('Order must contain every entity of one kind exactly once');
+    }
+    if (command.paths.every((path, index) => entities[path].order === index)) return 'unchanged';
+    command.paths.forEach((path, order) => { entities[path] = { ...entities[path], order }; });
+    if (command.kind === 'configs') {
+      snapshot.profiles = snapshot.profiles.map(p => ({ ...p, order: entities[profilePath(p.name)].order! }));
+    }
   });
 }

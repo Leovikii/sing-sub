@@ -1,61 +1,35 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { executeWorkspaceCommand } from '../../worker/application/commands/execute-workspace-command';
-import { WorkspaceConflictError } from '../../worker/application/errors/workspace-conflict';
 import { InMemoryWorkspaceStore } from '../fakes/in-memory-workspace-store';
+import { metadataSnapshot } from '../fakes/metadata-fixture';
 
-interface TestWorkspace {
-  profiles: Array<{ name: string }>;
-}
+const command = { workspaceId: 'primary', expectedRevision: 'r1', revisionId: 'r2', createdAt: '2026-11-01T00:00:00.000Z' };
 
 describe('workspace application command', () => {
-  it('publishes an immutable update against the expected revision', async () => {
-    const initial: TestWorkspace = { profiles: [{ name: 'default' }] };
-    const store = new InMemoryWorkspaceStore('workspace-1', initial);
-
-    const result = await executeWorkspaceCommand(store, {
-      workspaceId: 'workspace-1',
-      expectedRevision: 'revision-1',
-      update: snapshot => ({ ...snapshot, profiles: [...snapshot.profiles, { name: 'mobile' }] }),
-    });
-
-    expect(result).toEqual({
-      revision: 'revision-2', previousRevision: 'revision-1',
-      snapshot: { profiles: [{ name: 'default' }, { name: 'mobile' }] },
-    });
-    expect((await store.read('workspace-1')).snapshot.profiles).toEqual([
-      { name: 'default' },
-      { name: 'mobile' },
-    ]);
-    expect(initial.profiles).toEqual([{ name: 'default' }]);
+  it('publishes against the expected revision without copying unedited bodies', async () => {
+    const store = new InMemoryWorkspaceStore('primary', metadataSnapshot());
+    const current = await store.read('primary');
+    const result = await executeWorkspaceCommand(store, command, draft => {
+      draft.profiles = [];
+    }, current);
+    expect(result).toMatchObject({ revision: 'r2', previousRevision: 'r1', snapshot: { profiles: [] } });
+    expect(result.snapshot.assets).toBe(current.snapshot.assets);
+    expect(current.snapshot.profiles).toHaveLength(1);
+    expect((await store.read('primary')).snapshot.profiles).toEqual([]);
   });
 
   it('rejects a stale command before executing its update', async () => {
-    const store = new InMemoryWorkspaceStore<TestWorkspace>('workspace-1', { profiles: [] });
-    let updateCalled = false;
-
-    const error = await executeWorkspaceCommand(store, {
-      workspaceId: 'workspace-1',
-      expectedRevision: 'revision-0',
-      update: snapshot => {
-        updateCalled = true;
-        return snapshot;
-      },
-    }).catch(value => value);
-
-    expect(error).toBeInstanceOf(WorkspaceConflictError);
-    expect(error).toMatchObject({ expectedRevision: 'revision-0', actualRevision: 'revision-1' });
-    expect(updateCalled).toBe(false);
+    const store = new InMemoryWorkspaceStore('primary', metadataSnapshot());
+    const update = vi.fn();
+    await expect(executeWorkspaceCommand(store, { ...command, expectedRevision: 'r0' }, update))
+      .rejects.toMatchObject({ expectedRevision: 'r0', actualRevision: 'r1' });
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('lets the store reject a race after the command read', async () => {
-    const store = new InMemoryWorkspaceStore<TestWorkspace>('workspace-1', { profiles: [] });
-    const first = await store.read('workspace-1');
-    await store.publish({ workspaceId: 'workspace-1', expectedRevision: first.revision, snapshot: first.snapshot });
-
-    await expect(executeWorkspaceCommand(store, {
-      workspaceId: 'workspace-1',
-      expectedRevision: first.revision,
-      update: snapshot => snapshot,
-    })).rejects.toMatchObject({ actualRevision: 'revision-2' });
+    const store = new InMemoryWorkspaceStore('primary', metadataSnapshot());
+    const first = await store.read('primary');
+    await executeWorkspaceCommand(store, command, draft => { draft.profiles = []; });
+    await expect(executeWorkspaceCommand(store, command, () => {}, first)).rejects.toMatchObject({ actualRevision: 'r2' });
   });
 });

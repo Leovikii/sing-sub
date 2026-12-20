@@ -69,10 +69,6 @@ export async function exportBackup(snapshot: WorkspaceSnapshot, vault: RemoteSto
   return { entries, sourceRevision: snapshot.revisionId, modules };
 }
 
-function normalize(entry: BackupEntry) {
-  return JSON.parse(canonicalJson(entry)) as BackupEntry;
-}
-
 function view(entry: BackupEntry, other?: BackupEntry) {
   const redact = (value: unknown, previous: unknown, key: string): unknown => {
     if (value == null) return value;
@@ -118,12 +114,13 @@ export function compareBackup(current: Backup,
   parsedBackup: ReturnType<typeof parseBackup> | { data: Backup; issues: BackupPreview['issues']; locations: null },
   validateURL: (url: string) => unknown, snapshot: Pick<WorkspaceSnapshot, 'profiles' | 'assets'>) {
   const { issues, data, locations } = parsedBackup;
+  const unchanged = new Set<BackupEntry>();
   const modules = data.modules ?? backupModules;
   const preview: BackupPreview = {
     modules, revision: current.sourceRevision, stale: !!locations && data.sourceRevision !== current.sourceRevision, changes: [], unchanged: 0, issues,
   };
-  if (issues.length) return { preview, data };
-  const original = new Map(current.entries.map(entry => [entryKey(entry), normalize(entry)]));
+  if (issues.length) return { preview, data, unchanged };
+  const original = new Map(current.entries.map(entry => [entryKey(entry), entry]));
   const targets = new Set(data.entries.map(e => e.section === 'Configs' ? profilePath(e.name)
     : assetPath(e.section === 'Templates' ? 'templates' : 'nodes', e.name)));
   for (const kind of ['nodes', 'templates'] as const) {
@@ -159,7 +156,7 @@ export function compareBackup(current: Backup,
       }
     } catch { issues.push({ line, code: 'invalid' }); }
   }
-  if (issues.length) return { preview, data };
+  if (issues.length) return { preview, data, unchanged };
   for (const kind of modules) {
     const previous = current.entries.filter(entry => moduleOf(entry.section) === kind).map(entryKey);
     const next = data.entries.filter(entry => moduleOf(entry.section) === kind);
@@ -172,17 +169,21 @@ export function compareBackup(current: Backup,
       original.delete(key);
       if (old) rank++;
       const moved = old && oldRanks.get(key) !== rank - 1;
-      if (!moved && old && canonicalJson(old) === canonicalJson(entry)) { preview.unchanged++; continue; }
+      if (old && canonicalJson(old) === canonicalJson(entry)) {
+        unchanged.add(entry);
+        if (!moved) { preview.unchanged++; continue; }
+      }
       preview.changes.push({ section: entry.section, name: entry.name, action: old ? 'modify' : 'add',
         before: old && (moved ? '#' + (oldRanks.get(key)! + 1) + '\n' : '') + view(old),
         after: (moved ? '#' + rank + '\n' : '') + view(entry, old) });
     }
   }
   for (const old of original.values()) preview.changes.push({ section: old.section, name: old.name, action: 'delete', before: view(old) });
-  return { preview, data };
+  return { preview, data, unchanged };
 }
 
-export async function restoreBackup(services: RemoteServices, current: WorkspaceRead<WorkspaceSnapshot>, original: Backup, data: Backup) {
+export async function restoreBackup(services: RemoteServices, current: WorkspaceRead<WorkspaceSnapshot>,
+  { original, data, unchanged }: Awaited<ReturnType<typeof prepareUndo>>) {
   const { workspaceId, revision, headEtag, snapshot } = current;
   const vault = services.privateMetadataStore;
   const now = new Date().toISOString();
@@ -195,20 +196,24 @@ export async function restoreBackup(services: RemoteServices, current: Workspace
       nodes: modules.includes('nodes') ? {} : snapshot.assets.nodes,
       templates: modules.includes('templates') ? {} : snapshot.assets.templates,
     }, metadata: { schemaVersion: 1, entities } };
-  const prior = new Map(original.entries.map(e => [entryKey(e), e]));
+  const prior = new Map(original.entries.filter(e => e.section === 'Subscriptions').map(e => [entryKey(e), e]));
   const staged: { path: string; id: string; source: RemoteSource }[] = [];
   const counts = { configs: 0, templates: 0, nodes: 0 };
   for (const entry of data.entries) {
     const kind = moduleOf(entry.section);
     const path = assetPath(kind, entry.name);
     const former = snapshot.metadata.entities[path];
-    const before = prior.get(entryKey(entry));
-    const changed = !before || canonicalJson(before) !== canonicalJson(entry);
-    const meta: EntityMetadata = { order: counts[kind]++, note: entry.note, updatedAt: changed ? now : former?.updatedAt };
-    next.metadata.entities[path] = meta;
+    const order = counts[kind]++;
+    const same = unchanged.has(entry);
+    const meta: EntityMetadata = same ? { ...former, order } : { order, note: entry.note, updatedAt: now };
+    entities[path] = meta;
     if (kind === 'configs') {
-      meta.createdAt = former?.createdAt ?? now;
+      if (!same) meta.createdAt = former?.createdAt ?? now;
       next.profiles.push(projectProfile(profile(entry), meta));
+      continue;
+    }
+    if (same) {
+      next.assets[kind][entry.name] = snapshot.assets[kind][entry.name];
       continue;
     }
     let content = entry.content as JsonAsset['content'];
@@ -216,6 +221,7 @@ export async function restoreBackup(services: RemoteServices, current: Workspace
       const input = 'url' in entry.content ? sourceSchema.parse(entry.content) : undefined;
       const { tagPrefix, intervalHours, inbounds, extra } = input ?? retainedSource.parse(entry.content);
       const old = former?.editor?.remoteSubscription;
+      const before = prior.get(entryKey(entry));
       const replace = !old || before?.content.url !== input?.url || before?.content.userAgent !== input?.userAgent;
       const rebuild = replace || (old?.tagPrefix ?? '') !== (tagPrefix ?? '');
       let config: RemoteSubscription;

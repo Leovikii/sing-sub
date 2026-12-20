@@ -43,6 +43,16 @@ describe('R2WorkspaceStore', () => {
     });
   });
 
+  it('rejects invalid head identity before reading backup status', async () => {
+    const bucket = new InMemoryR2Bucket();
+    const store = new R2WorkspaceStore(bucket);
+    await store.create({ workspaceId: 'workspace-1', snapshot: snapshot('r1', null) });
+    const key = r2ObjectKeys.head('workspace-1');
+    const head = JSON.parse(await (await bucket.get(key))!.text());
+    bucket.forcePut(key, JSON.stringify({ ...head, workspaceId: 'other' }));
+    await expect(store.readHead('workspace-1')).rejects.toBeInstanceOf(WorkspaceStorageCorruptError);
+  });
+
   it('persists snapshot asset key order while hashing canonically', async () => {
     const bucket = new InMemoryR2Bucket();
     const store = new R2WorkspaceStore(bucket);
