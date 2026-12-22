@@ -4,7 +4,7 @@
 
 [简体中文](README_zh-CN.md) · [Operations](docs/README.md) · [License](LICENSE)
 
-![Version](https://img.shields.io/badge/version-3.2.0--beta.6-blue)
+![Version](https://img.shields.io/badge/version-3.2.0--beta.7-blue)
 
 Sing Sub is a self-hosted web app for editing and distributing [sing-box](https://sing-box.sagernet.org/) configurations on Cloudflare Workers and R2.
 
@@ -36,6 +36,8 @@ Local deployment requires Node.js 26.x. For setup, Passkeys, and build troublesh
 ## Usage
 
 Add nodes and a template under **Resources**, then combine them under **Profiles** to create a private subscription. Resetting the subscription token invalidates existing profile links.
+
+Under **Backup → WebDAV**, enter an existing public HTTPS parent folder and an app password. Sing-Sub creates or reuses `sing-sub/`, tests conditional writes and removes its test file. If missing on first connection, `sing-sub/sing-sub.md` is uploaded immediately in plain text. Daily checks run at 03:17 UTC. A changed ETag triggers a comparison. Matching data syncs automatically. Review differences before pulling or overwriting. [Backup guide](docs/operations/backup.md)
 
 Manage your subscription token under **Settings → Subscription**. Under **Backup**, select modules and download a timestamped Markdown file. Edit the JSON blocks or move whole entries to reorder them. Review changes before restoring. Missing entries in selected modules will be deleted. Other modules stay unchanged. Keep the file private. It may contain subscription URLs and node credentials.
 

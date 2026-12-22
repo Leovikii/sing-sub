@@ -4,7 +4,7 @@ import { formatResourceTime } from './resource-time';
 import { useResourceClock } from './use-resource-clock';
 
 export function ResourceTime({ value, full = false, compact = false, label = 'assets.lastModified' }: {
-  label?: 'assets.lastModified' | 'backup.exported';
+  label?: 'assets.lastModified' | 'backup.exported' | 'dav.time';
   value?: string;
   full?: boolean;
   compact?: boolean;

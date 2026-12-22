@@ -28,6 +28,11 @@ export class InMemoryR2Bucket implements R2BucketPort {
 
   constructor(private readonly now: () => Date = () => new Date()) {}
 
+  async head(key: string) {
+    const record = this.records.get(key);
+    return record ? { etag: record.etag } : null;
+  }
+
   async get(key: string): Promise<R2BodyObject | null> {
     const occurrence = (this.getCounts.get(key) || 0) + 1;
     this.getCounts.set(key, occurrence);

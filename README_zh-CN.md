@@ -4,7 +4,7 @@
 
 [English](README.md) · [运维](docs/README.md) · [许可证](LICENSE)
 
-![版本](https://img.shields.io/badge/version-3.2.0--beta.6-blue)
+![版本](https://img.shields.io/badge/version-3.2.0--beta.7-blue)
 
 Sing Sub 是基于 Cloudflare Workers 和 R2 的自托管控制台，用于编辑和分发 [sing-box](https://sing-box.sagernet.org/) 配置。
 
@@ -36,6 +36,8 @@ Sing Sub 是基于 Cloudflare Workers 和 R2 的自托管控制台，用于编�
 ## 使用
 
 在「资源」添加节点和模板，再到「配置」组合为私有订阅。重置订阅 Token 会使现有配置链接失效。
+
+在「备份 → WebDAV」填写已有的公网 HTTPS 父目录和应用专用密码。系统会创建或复用 `sing-sub/`，验证条件写并清理测试文件。首次连接时若无备份，立即上传明文 `sing-sub/sing-sub.md`。每天北京时间 11:17 检查，云端标签变化时下载比较。内容相同自动对齐，有差异时暂停，核对后可拉取或覆盖。详见[备份指南](docs/operations/backup.md)。
 
 在「设置 → 订阅」管理订阅 Token。在「备份」选择模块并下载带时间的 Markdown 文件。可编辑 JSON 或移动整段资源调整顺序。恢复前核对变更，所选模块内缺失的条目将删除，其他模块不变。文件可能含订阅链接和节点凭据，请妥善保管。
 

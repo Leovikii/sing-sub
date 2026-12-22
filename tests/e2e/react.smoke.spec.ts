@@ -1,3 +1,4 @@
+import metadata from '../../package.json' with { type: 'json' };
 import type { EntityMetadata } from '../../shared';
 import { expect, test, type Page, type Request } from '@playwright/test';
 
@@ -77,6 +78,7 @@ async function mockReactApi(page: Page): Promise<ReactApiMock> {
       return;
     }
 
+    if (pathname === '/api/backup/webdav') return respond({ state: 'off', version: '', revision: 'revision-1' });
     if (pathname === '/api/backup/status') return respond({});
     if (pathname === '/api/bootstrap') {
       await respond({ settings, state: { profiles: state.profiles }, revision: 'revision-' + state.revision });
@@ -206,7 +208,7 @@ test('React entry bootstraps after Cloudflare Access', async ({ page }) => {
   expect(brandIconBox!.height).toBe(36);
   await page.goto('/#/settings/about');
   await expect(page).toHaveURL(/\/settings\/general$/);
-  await expect(page.getByRole('main').getByText('v3.2.0-beta.6', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText(`v${metadata.version}`, { exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Leovikii/sing-sub');
 });
 
@@ -1256,7 +1258,7 @@ test('React backup downloads, validates, previews changes and confirms deletion'
   const writes: Request[] = [];
   await page.route('**/api/backup/*', async route => {
     const request = route.request();
-    if (request.url().endsWith('/status')) return route.fallback();
+    if (/\/(status|webdav)$/.test(request.url())) return route.fallback();
     if (request.url().endsWith('/download')) {
       expect(request.postDataJSON()).toEqual({ modules: ['nodes'] });
       return route.fulfill({ json: { data: { text } } });
@@ -1902,4 +1904,80 @@ test('React resource orders stay independent and reconcile rename, creation, del
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Reorder', exact: true }).click();
   await page.screenshot({ path: testInfo.outputPath('cards-mobile-dark-en-sorting.png'), fullPage: true });
+});
+
+test('React backup WebDAV connection, review, conflict, offline retry and disconnect', async ({ page, isMobile }) => {
+  await mockReactApi(page);
+  let state = 'off';
+  let version = '';
+  let offline = false;
+  let pulls = 0;
+  await page.route('**/api/backup/webdav', route => {
+    if (offline) return route.abort('internetdisconnected');
+    const request = route.request();
+    const directory = 'https://fixture.example/backup/';
+    if (request.method() === 'GET') return route.fulfill({ json: { data: {
+      version, revision: 'r1', state, directory: state === 'off' ? undefined : directory + 'sing-sub/',
+    } } });
+    const body = request.postDataJSON();
+    expect(body.version).toBe(version);
+    if (body.action === 'connect') {
+      expect(body.directory).toBe(directory);
+      state = 'changed';
+      version = 'v1';
+    } else if (body.action === 'preview') {
+      return route.fulfill({ json: { data: { preview: { revision: 'r1', modules: ['configs', 'nodes', 'templates'],
+        changes: [], issues: [], unchanged: 1 } } } });
+    } else if (body.action === 'pull') {
+      expect(body.expectedRevision).toBe('r1');
+      if (!pulls++) {
+        version = 'v2';
+        return route.fulfill({ status: 409, json: { error: { code: 'REVISION_CONFLICT' } } });
+      }
+      state = 'current';
+    } else if (body.action === 'disconnect') state = 'off';
+    return route.fulfill({ json: { data: {} } });
+  });
+  await page.goto('/#/backup');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  if (isMobile) await button('连接').tap();
+  else await button('连接').press('Enter');
+  const modal = page.getByRole('dialog');
+  const urlInput = modal.getByLabel(/HTTPS/);
+  await urlInput.click();
+  await expect(urlInput).toBeFocused();
+  await urlInput.fill('https://fixture.example/backup/');
+  await expect(modal.getByText('https://fixture.example/backup/sing-sub/sing-sub.md')).toBeVisible();
+  await modal.getByLabel(/用户名/).fill('tester');
+  await modal.getByLabel(/密码/).fill('fixture');
+  await expect(modal.getByText(/明文/)).toBeVisible();
+  await button('测试并连接').click();
+  await expect(button('覆盖云端')).toBeVisible();
+  for (const width of [320, 390, 412, 768, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  }
+  await button('覆盖云端').click();
+  await expect(modal.getByText(/sing-sub.md/)).toBeVisible();
+  await button('取消').click();
+  for (let i = 0; i < 2; i++) {
+    await button('查看变更').click();
+    await button('确认拉取').click();
+    await expect(button('确认拉取')).toHaveCount(0);
+    await expect.poll(() => pulls).toBe(i + 1);
+  }
+  await expect(page.getByText('上次同步后本地未变')).toBeVisible();
+  offline = true;
+  await button('立即同步').click();
+  await expect(button('重试')).toBeVisible();
+  offline = false;
+  await button('重试').click();
+  await page.locator('main').getByRole('button', { name: '设置', exact: true }).click();
+  await expect(modal.getByLabel(/密码/)).toHaveValue('');
+  await button('断开连接').click();
+  await page.getByRole('dialog').filter({ hasText: '云端文件将保留' }).getByRole('button', { name: '断开连接' }).click();
+  await expect(button('连接')).toBeVisible();
+  await button('切换语言').click();
+  await button('Connect').click();
+  await expect(modal.getByText(/plain text/)).toBeVisible();
 });

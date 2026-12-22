@@ -4,6 +4,8 @@ import { notifications } from '@mantine/notifications';
 import { Download, Upload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { DavCommand, DavStatus } from '../../../shared/webdav';
+import { DavCard } from './DavCard';
 import { ResourceTime } from '../resources/ResourceTime';
 import { backupFilename } from './filename';
 import { diffLines } from './diff-lines';
@@ -41,18 +43,23 @@ export function BackupPage() {
   const [status, setStatus] = useState<BackupStatus>();
   const exportState = !status?.exportedAt ? 'noExport' : status.current ? 'current' : 'different';
   const [refresh, setRefresh] = useState(0);
-  const [pending, setPending] = useState<{ text?: string; preview: BackupPreview }>();
+  const [dav, setDav] = useState<DavStatus | null>();
+  const [pending, setPending] = useState<{ cloud?: string; text?: string; preview: BackupPreview }>();
   const [issues, setIssues] = useState<BackupIssue[]>([]);
   const [expanded, setExpanded] = useState<string | null>(null);
   const reset = useRef<() => void>(null);
   const preview = pending?.preview;
-  const undo = pending && pending.text === undefined;
-  const confirm = t(undo ? 'backup.undo' : 'backup.restore');
-  const scope = undo ? t('backup.direction') : preview && t('backup.scope', { modules: preview.modules.map(kind => t(moduleLabels[kind])).join(' / ') });
+  const cloud = pending?.cloud;
+  const undo = pending && !cloud && pending.text === undefined;
+  const confirm = t(cloud ? 'dav.pull' : undo ? 'backup.undo' : 'backup.restore');
+  const scope = cloud ? t('dav.direction') : undo ? t('backup.direction') : preview && t('backup.scope', { modules: preview.modules.map(kind => t(moduleLabels[kind])).join(' / ') });
   const deleted = preview?.changes.filter(item => item.action === 'delete').length ?? 0;
   useSessionDraft(Boolean(pending));
   useEffect(() => {
     let active = true;
+    void api.davStatus().then(value => {
+      if (active) setDav(value);
+    }, () => { if (active) setDav(null); });
     void api.backupStatus().then(value => {
       if (active) setStatus(value);
     }, () => { if (active) setStatus({ unavailable: true }); });
@@ -72,6 +79,22 @@ export function BackupPage() {
       if (!isSessionInterruption(error)) notifications.show({ color: 'red', message:
         error instanceof ApiClientError && error.code.startsWith('REMOTE_') ? t('backup.remote') : t('errors.generic') });
     } finally { setBusy(false); }
+  }
+
+  function send(command: DavCommand) {
+    return run(async () => {
+      setExpanded(null);
+      setPending(undefined);
+      setIssues([]);
+      try {
+        const result = await api.dav(command);
+        if (result.failure) notifications.show({ color: 'red', message: t(`dav.${result.failure}`) });
+        if (result.preview) setPending({ cloud: result.version ?? command.version, preview: result.preview });
+      } catch (error) {
+        if (!(error instanceof ApiClientError) || error.status !== 409) throw error;
+        notifications.show({ color: 'yellow', message: t('backup.stale') });
+      } finally { setRefresh(value => value + 1); }
+    });
   }
 
   function download() {
@@ -126,11 +149,21 @@ export function BackupPage() {
     if (!pending) return;
     const apply = () => void run(async () => {
       try {
-        await api.restoreBackup(pending.text, pending.preview.revision);
+        if (cloud) {
+          const result = await api.dav({ action: 'pull', version: cloud, expectedRevision: pending.preview.revision, confirm: true });
+          if (result.failure) {
+            setPending(undefined);
+            setRefresh(value => value + 1);
+            notifications.show({ color: 'red', message: t(`dav.${result.failure}`) });
+            return;
+          }
+          if (result.recordFailed) notifications.show({ color: 'yellow', message: t('dav.recordFailed') });
+        } else await api.restoreBackup(pending.text, pending.preview.revision);
       } catch (error) {
         if (!(error instanceof ApiClientError) || error.status !== 409) throw error;
         setPending(undefined);
-        await review(pending.text);
+        if (cloud) setRefresh(value => value + 1);
+        else await review(pending.text);
         notifications.show({ color: 'yellow', message: t('backup.stale') });
         return;
       }
@@ -179,7 +212,7 @@ export function BackupPage() {
           </Group>
         </Stack>
       </Modal>
-      <Paper withBorder radius="lg" p="lg">
+      <Paper role="region" aria-label={t('nav.backup')} withBorder radius="lg" p="lg">
         <Stack>
           <Group justify="space-between">
             <Group gap="lg">
@@ -205,6 +238,7 @@ export function BackupPage() {
           </Group>
         </Stack>
       </Paper>
+      <DavCard status={dav} busy={busy} send={send} retry={() => setRefresh(value => value + 1)} />
       {issues.length > 0 && <Alert color="red" style={{ overflowWrap: 'anywhere' }}>
         {issues.map((issue, index) => <Text key={index} size="sm">
           {issue.node ? t('backup.credential', { name: issue.node }) : !issue.line ? issue.profile
@@ -241,7 +275,7 @@ export function BackupPage() {
         </Accordion>
         <Group justify="flex-end">
           <Button h={44} variant="default" disabled={busy} onClick={() => setPending(undefined)}>{t('common.cancel')}</Button>
-          <Button h={44} loading={busy} disabled={!preview.changes.length} onClick={restore}>{confirm}</Button>
+          <Button h={44} loading={busy} disabled={!cloud && !preview.changes.length} onClick={restore}>{confirm}</Button>
         </Group>
       </>}
     </Stack>
