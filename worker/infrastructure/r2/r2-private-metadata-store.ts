@@ -66,6 +66,22 @@ export class R2PrivateMetadataStore implements RemoteStore {
     );
   }
 
+  async sealDav(workspace: string, directory: string, authorization: string) {
+    const key = await this.credentialKey(workspace, 'sing-sub:webdav:v1');
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const additionalData = encoder.encode(directory);
+    const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, encoder.encode(authorization));
+    return { iv: encodeBase64(iv), ciphertext: encodeBase64(new Uint8Array(encrypted)) };
+  }
+
+  async openDav(workspace: string, directory: string, record: { iv: string; ciphertext: string }) {
+    const key = await this.credentialKey(workspace, 'sing-sub:webdav:v1');
+    const additionalData = encoder.encode(directory);
+    const bytes = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decodeBase64(record.iv), additionalData },
+      key, decodeBase64(record.ciphertext));
+    return new TextDecoder().decode(bytes);
+  }
+
   // Preserve unrelated encrypted subscriptions during partial updates.
   private async change<T>(key: string, schema: z.ZodType<T>, initial: () => NoInfer<T>, mutate: (value: T) => void) {
     for (let attempt = 0; attempt < 4; attempt++) {

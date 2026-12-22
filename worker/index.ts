@@ -1,3 +1,4 @@
+import { handleDav, runDav } from './routes/webdav';
 import { handleBackup } from './routes/backup';
 import { handleRemoteNodes } from './routes/remote-nodes';
 import { createPrimaryWorkspaceServices } from './composition/primary-workspace-services';
@@ -23,6 +24,7 @@ export default {
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     if (controller.cron !== '17 3 * * *') return;
     let refreshFailed = false;
+    let refreshed: import('../shared').WorkspaceSnapshot | undefined;
     try {
       const services = createPrimaryWorkspaceServices(env);
       const current = await services.workspaceStore.read(PRIMARY_WORKSPACE_ID);
@@ -32,10 +34,17 @@ export default {
         .catch(() => logEvent('warn', { operation: 'subscription.cleanup', reason: 'list-failed' }));
       await refreshRemote({ ...services, download: scheduledDownloader() },
         PRIMARY_WORKSPACE_ID, new Date(controller.scheduledTime ?? Date.now()).toISOString(), undefined, undefined, current);
+      refreshed = current.snapshot;
     } catch (error) {
       // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
       if (error instanceof MigrationPendingError) return;
       refreshFailed = !(error instanceof WorkspaceNotFoundError);
+    }
+    try {
+      const result = await runDav(env, 'cron', refreshed);
+      if ('failure' in result) logEvent('warn', { operation: 'webdav.sync', reason: result.failure });
+    } catch {
+      logEvent('warn', { operation: 'webdav.sync', reason: 'failed' });
     }
     const retention = new R2RetentionService(env.WORKSPACE_BUCKET);
     const budget = new R2UsageBudgetService(env.WORKSPACE_BUCKET, r2BudgetConfigFromEnvironment(env));
@@ -67,6 +76,8 @@ export default {
         response = await handleBootstrap(request, env);
       } else if (['/api/nodes/remote', '/api/nodes/remote/preview', '/api/nodes/remote/refresh'].includes(path)) {
         response = await handleRemoteNodes(request, env);
+      } else if (path === '/api/backup/webdav' && (method === 'GET' || method === 'POST')) {
+        response = await handleDav(request, env);
       } else if (path === '/api/backup/status' && method === 'GET') {
         response = await handleBackup(request, env, 'status');
       } else if (path === '/api/backup/undo' && method === 'POST') {

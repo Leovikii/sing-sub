@@ -138,7 +138,7 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
     return workspace;
   }
 
-  private async readCurrent(head: LoadedHead): Promise<WorkspaceRead<WorkspaceSnapshot>> {
+  async readCurrent(head: LoadedHead): Promise<WorkspaceRead<WorkspaceSnapshot>> {
     const { workspaceId } = head.document;
     // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
     const raw = await this.loadRevisionDocument(workspaceId, head.document.currentRevision, head.document.contentHash, head.legacy);

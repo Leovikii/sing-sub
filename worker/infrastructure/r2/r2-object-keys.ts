@@ -18,6 +18,7 @@ export const r2ObjectKeys = {
   revision: (workspaceId: string, revisionId: string) =>
     `${workspacePrefix(workspaceId)}/v6/revisions/${segment(revisionId, 'revision ID')}.json`,
   cleanupPrefix: (workspaceId: string) => `${workspacePrefix(workspaceId)}/private/cleanup/`,
+  webdav: (workspaceId: string) => `${workspacePrefix(workspaceId)}/private/webdav.json`,
   lastExport: (workspaceId: string) => `${workspacePrefix(workspaceId)}/private/last-export.json`,
   remoteChecks: (workspaceId: string) => `${workspacePrefix(workspaceId)}/private/remote-checks.json`,
   privateCredentials: (workspaceId: string) => `${workspacePrefix(workspaceId)}/private/credentials.json`,

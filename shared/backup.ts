@@ -70,7 +70,7 @@ export function parseBackup(text: string) {
   const entries: BackupEntry[] = [];
   const locations = new Map<BackupEntry, number>();
   const data: Backup = { entries, sourceRevision: '' };
-  const result = { issues, data, locations };
+  const result = { issues, data, locations, version: 0 };
   if (new TextEncoder().encode(text).length > backupLimit) {
     issues.push({ line: 1, code: 'limit' });
     return result;
@@ -113,6 +113,7 @@ export function parseBackup(text: string) {
     return result;
   }
   data.sourceRevision = header.sourceRevision;
+  result.version = typeof header.version === 'number' ? header.version : 0;
   // TEMP-COMPAT[B4-02][remove-before=3.2.0] Read v1 headers until backup migration is verified.
   const legacy = header.version === 1;
   let ranks: Map<string, number> | undefined;

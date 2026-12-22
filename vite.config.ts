@@ -20,6 +20,11 @@ export default defineConfig({
         codeSplitting: {
           groups: [{ name: 'initial', tags: ['$initial'], priority: 2 }, {
             name: 'mantine', test: /@mantine\//,
+          }, {
+            name: 'ResourceTime', test: /ResourceTime/, priority: 1,
+          }, {
+            // Profiles and resources use the same editors and validation schemas.
+            name: 'workspace', test: /features\/(profiles|resources)\/.+Page/,
           }],
         },
       },

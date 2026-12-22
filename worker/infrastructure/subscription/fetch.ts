@@ -40,7 +40,7 @@ export function publicTarget(input: string, base?: URL) {
   } catch { throw new RemoteError('REMOTE_URL'); }
 }
 
-async function checkDNS(host: string, request: Requester, signal: AbortSignal) {
+export async function checkDNS(host: string, request: Requester, signal: AbortSignal) {
   if (literal(host)) return;
   const [ipv4, ipv6] = await Promise.all(['A', 'AAAA'].map(async type => {
     const response = await request('https://cloudflare-dns.com/dns-query?name=' + encodeURIComponent(host) + '&type=' + type,
@@ -61,13 +61,13 @@ async function checkDNS(host: string, request: Requester, signal: AbortSignal) {
   })) throw new RemoteError('REMOTE_URL');
 }
 
-async function readBody(response: Response, signal: AbortSignal) {
-  if (Number(response.headers.get('content-length')) > limit) throw new RemoteError('REMOTE_SIZE');
+export async function readBody(response: Response, signal: AbortSignal, maxBytes = limit, fatal = false) {
+  if (Number(response.headers.get('content-length')) > maxBytes) throw new RemoteError('REMOTE_SIZE');
   const reader = response.body?.getReader();
   if (!reader) throw new RemoteError('REMOTE_EMPTY');
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener('abort', cancel, { once: true });
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder('utf-8', { fatal });
   let size = 0;
   let result = '';
   try {
@@ -75,7 +75,7 @@ async function readBody(response: Response, signal: AbortSignal) {
       const { value, done } = await reader.read();
       if (done) return result + decoder.decode();
       size += value.byteLength;
-      if (size > limit) throw new RemoteError('REMOTE_SIZE');
+      if (size > maxBytes) throw new RemoteError('REMOTE_SIZE');
       result += decoder.decode(value, { stream: true });
     }
   } finally {
