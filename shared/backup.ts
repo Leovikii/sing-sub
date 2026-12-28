@@ -2,9 +2,9 @@ import { parseStrictJson } from './strict-json.ts';
 
 export const backupModules = ['configs', 'nodes', 'templates'] as const;
 export type BackupModule = typeof backupModules[number];
-export type Section = 'Configs' | 'Nodes' | 'Templates' | 'Subscriptions';
+export type Section = 'Configs' | 'Nodes' | 'Templates' | 'Subscriptions' | 'RemoteTemplates';
 export function moduleOf(section: Section): BackupModule {
-  return section === 'Configs' ? 'configs' : section === 'Templates' ? 'templates' : 'nodes';
+  return section === 'Configs' ? 'configs' : (section === 'Templates' || section === 'RemoteTemplates') ? 'templates' : 'nodes';
 }
 export function validModules(value: unknown): value is BackupModule[] {
   return Array.isArray(value) && value.length > 0 && value.every(item => backupModules.includes(item)) &&
@@ -44,7 +44,7 @@ export function formatBackup({ sourceRevision, modules = backupModules, entries 
   for (const kind of backupModules) {
     if (!modules.includes(kind)) continue;
     output[kind] = entries.filter(entry => moduleOf(entry.section) === kind).map(entry => ({
-      ...(kind === 'nodes' ? { type: entry.section === 'Subscriptions' ? 'remote' : 'local' } : {}),
+      ...(kind !== 'configs' ? { type: entry.section === 'Subscriptions' || entry.section === 'RemoteTemplates' ? 'remote' : 'local' } : {}),
       name: entry.name,
       ...(entry.note ? { note: entry.note } : {}),
       content: entry.content,
@@ -100,7 +100,7 @@ export function parseBackup(text: string) {
   const names = new Set<string>();
   for (const kind of active) {
     const list = raw[kind] as unknown[];
-    const allowedKeys = kind === 'nodes' ? ['type', 'name', 'note', 'content'] : ['name', 'note', 'content'];
+    const allowedKeys = kind === 'configs' ? ['name', 'note', 'content'] : ['type', 'name', 'note', 'content'];
     for (const item of list) {
       if (issues.length >= 100) break;
       if (!isObject(item) || Object.keys(item).some(key => !allowedKeys.includes(key))) {
@@ -116,7 +116,10 @@ export function parseBackup(text: string) {
       if (kind === 'nodes') {
         if (type !== 'local' && type !== 'remote') { issue('structure'); continue; }
         section = type === 'remote' ? 'Subscriptions' : 'Nodes';
-      } else section = kind === 'configs' ? 'Configs' : 'Templates';
+      } else if (kind === 'templates') {
+        if (type !== undefined && type !== 'local' && type !== 'remote') { issue('structure'); continue; }
+        section = type === 'remote' ? 'RemoteTemplates' : 'Templates';
+      } else section = 'Configs';
       const key = kind + '/' + name.toLowerCase();
       if (names.has(key)) issue('duplicate');
       names.add(key);

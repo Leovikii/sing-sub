@@ -69,19 +69,21 @@ export async function handleSubscription(
   }
   if (name.length > 128 || !SAFE_ENTITY_NAME.test(name)) return errorResponse('Invalid subscription link', 400, 'VALIDATION_FAILED');
   if (!SUBSCRIPTION_TOKEN_PATTERN.test(token)) return errorResponse('Invalid subscription link', 404, 'NOT_FOUND');
-  const workspace = await subscriptionWorkspace(token, env);
-  if (!workspace) return errorResponse('Invalid subscription link', 404, 'NOT_FOUND');
-  const profile = workspace.snapshot.profiles.find(candidate => candidate.name === name);
-  if (!profile) return errorResponse('Profile not found', 404, 'NOT_FOUND');
+  const authorized = await subscriptionWorkspace(token, env);
+  if (!authorized) return errorResponse('Invalid subscription link', 404, 'NOT_FOUND');
 
   const identity: RevisionedCacheIdentity = {
     version: 5,
-    workspaceId: workspace.workspaceId,
-    revision: workspace.revision,
+    workspaceId: authorized.workspaceId,
+    revision: authorized.revision,
     entityId: name,
   };
   const cached = await cacheGet(identity);
   if (cached) return subscriptionResponse(cached.body);
+
+  const workspace = await authorized.loadSnapshot();
+  const profile = workspace.snapshot.profiles.find(candidate => candidate.name === name);
+  if (!profile) return errorResponse('Profile not found', 404, 'NOT_FOUND');
 
   let config: string;
   try {

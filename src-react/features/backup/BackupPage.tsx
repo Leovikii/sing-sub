@@ -1,8 +1,9 @@
 import { Alert, Badge, Button, Checkbox, Container, Divider, FileButton, Group, Modal, Paper, Stack, Text, TextInput, Title } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { Clock, Cloud, Download, Undo2, Upload } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { davFolder, type DavCommand, type DavStatus } from '../../../shared/webdav';
 import { ResourceTime } from '../resources/ResourceTime';
@@ -18,16 +19,21 @@ import { useSessionDraft } from '../../app/session';
 const actionWidth = { base: '100%', xs: 'auto' };
 const moduleLabels = { configs: 'nav.profiles', nodes: 'nav.nodes', templates: 'nav.templates' } as const;
 const colors = { add: 'teal', modify: 'yellow', delete: 'red' };
-const labels = { Configs: 'nav.profiles', Nodes: 'nav.nodes', Templates: 'nav.templates', Subscriptions: 'backup.subscriptions' } as const;
+const labels = {
+  Configs: 'nav.profiles', Nodes: 'nav.nodes', Templates: 'nav.templates',
+  Subscriptions: 'backup.subscriptions', RemoteTemplates: 'backup.remoteTemplates',
+} as const;
 const davColors: Record<DavStatus['state'], string> = {
   off: 'gray', current: 'teal', pending: 'yellow',
   changed: 'orange', missing: 'orange', uncertain: 'orange',
   auth: 'red', unsupported: 'red',
 };
 
+type BusyAction = 'sync' | 'preview' | 'overwrite' | 'disconnect' | 'connect' | 'download' | 'choose' | 'undo' | 'restore' | null;
+
 function Diff({ before, after }: BackupChange) {
   const { t } = useTranslation();
-  const lines = diffLines(before, after);
+  const lines = useMemo(() => diffLines(before, after), [before, after]);
   if (!lines.length) return <Text size="sm">{t('backup.hidden')}</Text>;
   return <pre style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '36vh', overflow: 'auto', fontSize: 13 }}>
     {lines.map((line, index) => typeof line === 'number'
@@ -40,16 +46,22 @@ function Diff({ before, after }: BackupChange) {
 
 export function BackupPage() {
   const { t, i18n } = useTranslation();
+  const mobile = useMediaQuery('(max-width: 48em)');
   const profiles = useWorkspaceStore(s => s.state?.profiles.length);
-  const { items, load, loaded } = useAssetsStore();
+  const items = useAssetsStore(s => s.items);
+  const loaded = useAssetsStore(s => s.loaded);
+  const load = useAssetsStore(s => s.load);
   const [selection, setSelection] = useState<BackupModule[] | null>(null);
   const [davModal, setDavModal] = useState(false);
   const [directory, setDirectory] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<BusyAction>(null);
+  const [dragOver, setDragOver] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [dav, setDav] = useState<DavStatus | null>();
   const [pending, setPending] = useState<{ cloud?: string; text?: string; preview: BackupPreview }>();
   const [issues, setIssues] = useState<BackupIssue[]>([]);
+  const busyRef = useRef(false);
+  const busy = busyAction !== null;
   const reset = useRef<() => void>(null);
   const preview = pending?.preview;
   const cloud = pending?.cloud;
@@ -59,6 +71,7 @@ export function BackupPage() {
   const deleted = preview?.changes.filter(item => item.action === 'delete').length ?? 0;
   const state = dav?.state;
   const connected = !!dav && state !== 'off';
+  const showDavActions = connected && state !== 'auth' && state !== 'unsupported';
   const version = dav?.version ?? '';
   let target = '';
   if (davModal && directory) {
@@ -80,23 +93,35 @@ export function BackupPage() {
     });
   }, [load, i18n]);
 
-  async function run(action: () => Promise<void>) {
-    if (busy) return;
-    setBusy(true);
+  async function run(actionName: Exclude<BusyAction, null>, action: () => Promise<void>) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusyAction(actionName);
     try { await action(); }
     catch (error) {
       if (!isSessionInterruption(error)) notifications.show({ color: 'red', message:
         error instanceof ApiClientError && error.code.startsWith('REMOTE_') ? t('backup.remote') : t('errors.generic') });
-    } finally { setBusy(false); }
+    } finally {
+      busyRef.current = false;
+      setBusyAction(null);
+    }
   }
 
-  function send(command: DavCommand) {
-    return run(async () => {
+  function send(command: DavCommand, onSuccess?: () => void) {
+    const name: Exclude<BusyAction, null> = command.action === 'connect' ? 'connect'
+      : command.action === 'disconnect' ? 'disconnect'
+      : command.action === 'preview' ? 'preview'
+      : command.action === 'overwrite' ? 'overwrite' : 'sync';
+    return run(name, async () => {
       setPending(undefined);
       setIssues([]);
       try {
         const result = await api.dav(command);
-        if (result.failure) notifications.show({ color: 'red', message: t(`dav.${result.failure}`) });
+        if (result.failure) {
+          notifications.show({ color: 'red', message: t(`dav.${result.failure}`) });
+        } else {
+          onSuccess?.();
+        }
         if (result.preview) setPending({ cloud: result.version ?? command.version, preview: result.preview });
       } catch (error) {
         if (!(error instanceof ApiClientError) || error.status !== 409) throw error;
@@ -116,20 +141,23 @@ export function BackupPage() {
       confirmProps: { color: 'red', h: 44 }, cancelProps: { h: 44 },
       labels: { confirm: label, cancel: t('common.cancel') },
       onConfirm: () => {
-        setDavModal(false);
-        void send(action === 'disconnect' ? { action, version } :
-          { action, version, expectedRevision: dav.revision, confirm: true });
+        if (action === 'disconnect') {
+          void send({ action, version }, () => setDavModal(false));
+        } else {
+          void send({ action, version, expectedRevision: dav.revision, confirm: true });
+        }
       },
     });
   }
 
   function download() {
     if (!selection?.length) return;
+    const modules = selection;
     setSelection(null);
-    void run(async () => {
-      const { text } = await api.downloadBackup(selection);
+    void run('download', async () => {
+      const { text } = await api.downloadBackup(modules);
       const link = document.createElement('a');
-      link.download = backupFilename(selection);
+      link.download = backupFilename(modules);
       link.href = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
@@ -154,7 +182,7 @@ export function BackupPage() {
   function select(file: File | null) {
     if (!file) return;
     reset.current?.();
-    void run(async () => {
+    void run('choose', async () => {
       setPending(undefined);
       setIssues([]);
       if (file.size > backupLimit) return setIssues([{ line: 1, code: 'limit' }]);
@@ -170,7 +198,7 @@ export function BackupPage() {
 
   function restore() {
     if (!pending) return;
-    const apply = () => void run(async () => {
+    const apply = () => void run('restore', async () => {
       try {
         if (cloud) {
           const result = await api.dav({ action: 'pull', version: cloud, expectedRevision: pending.preview.revision, confirm: true });
@@ -198,14 +226,14 @@ export function BackupPage() {
         useWorkspaceStore.getState().replace(current.state, current.revision);
         await load(true);
         notifications.show({ color: 'green', message: t(undo ? 'backup.undone' : 'backup.done') });
-      } catch {
-        notifications.show({ color: 'yellow', message: t('backup.refresh') });
+      } catch (error) {
+        if (!isSessionInterruption(error)) notifications.show({ color: 'yellow', message: t('backup.refresh') });
       }
     });
     if (deleted) modals.openConfirmModal({
       title: t(undo ? 'backup.remove' : 'backup.deleteConfirm', { count: deleted }),
       children: <Stack><Text>{scope}</Text>
-        {undo && preview?.changes.some(item => item.action === 'delete' && item.section === 'Subscriptions') &&
+        {undo && preview?.changes.some(item => item.action === 'delete' && (item.section === 'Subscriptions' || item.section === 'RemoteTemplates')) &&
           <Text>{t('backup.lost')}</Text>}</Stack>,
       confirmProps: { color: 'red', h: 44 }, cancelProps: { h: 44 },
       labels: { confirm: confirmLabel, cancel: t('common.cancel') }, onConfirm: apply,
@@ -213,10 +241,14 @@ export function BackupPage() {
     else apply();
   }
 
-  return <Container size="lg" onDragOver={event => event.preventDefault()} onDrop={event => {
-    event.preventDefault();
-    if (event.dataTransfer.files.length === 1) select(event.dataTransfer.files[0]);
-  }}>
+  return <Container size="lg"
+    onDragOver={event => { event.preventDefault(); if (!dragOver) setDragOver(true); }}
+    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false); }}
+    onDrop={event => {
+      event.preventDefault();
+      setDragOver(false);
+      if (event.dataTransfer.files.length === 1) select(event.dataTransfer.files[0]);
+    }}>
     <Stack gap="lg">
       <Title order={1}>{t('nav.backup')}</Title>
       <Modal closeButtonProps={{ 'aria-label': t('common.close'), size: 44 }} opened={selection !== null} onClose={() => setSelection(null)} title={t('backup.download')}>
@@ -229,20 +261,20 @@ export function BackupPage() {
           </Checkbox.Group>
           <Text size="sm">{t('backup.private')}</Text>
           {selection?.includes('nodes') && <Text size="sm">{t('backup.nodeSecrets')} {items.nodes.some(node => node.remoteSubscription) && t('backup.remoteInputs')}</Text>}
+          {selection?.includes('templates') && items.templates.some(tpl => tpl.remoteSubscription) && <Text size="sm">{t('backup.templateSecrets')}</Text>}
           <Group justify="flex-end">
             <Button h={44} variant="default" onClick={() => setSelection(null)}>{t('common.cancel')}</Button>
             <Button h={44} disabled={!selection?.length} onClick={download}>{t('backup.download')}</Button>
           </Group>
         </Stack>
       </Modal>
-      <Modal opened={davModal} onClose={() => setDavModal(false)} title="WebDAV"
+      <Modal opened={davModal} onClose={() => { if (!busy) setDavModal(false); }} title="WebDAV"
         closeButtonProps={{ 'aria-label': t('common.close'), size: 44 }}>
         {davModal && <form onSubmit={event => {
           event.preventDefault();
           const data = new FormData(event.currentTarget);
-          setDavModal(false);
           void send({ action: 'connect', version, directory: String(data.get('directory')),
-            username: String(data.get('username')), password: String(data.get('password')) });
+            username: String(data.get('username')), password: String(data.get('password')) }, () => setDavModal(false));
         }}>
           <Stack>
             <TextInput {...field} type="url" name="directory" label={t('dav.directory')} value={directory}
@@ -251,18 +283,25 @@ export function BackupPage() {
             <TextInput {...field} name="username" autoComplete="username" label={t('dav.username')} />
             <TextInput {...field} type="password" name="password" autoComplete="off" label={t('dav.password')} />
             <Text size="sm">{t('dav.warning')}</Text>
-            <Button h={44} w={actionWidth} disabled={busy || !target} type="submit">{t('dav.test')}</Button>
-            {connected && <Button h={44} w={actionWidth} type="button" color="red" variant="light" disabled={busy}
+            <Button h={44} w={actionWidth} loading={busyAction === 'connect'} disabled={busy || !target} type="submit">{t('dav.test')}</Button>
+            {connected && <Button h={44} w={actionWidth} type="button" color="red" variant="light" loading={busyAction === 'disconnect'} disabled={busy}
               onClick={() => confirmDav('disconnect')}>{t('dav.disconnect')}</Button>}
           </Stack>
         </form>}
       </Modal>
-      <Paper role="region" aria-label={t('nav.backup')} withBorder radius="lg" p="lg">
+      <Paper role="region" aria-label={t('nav.backup')} withBorder radius="lg" p="lg"
+        style={{
+          background: 'var(--entity-card-bg, var(--mantine-color-body))',
+          borderStyle: dragOver ? 'dashed' : 'solid',
+          borderColor: dragOver ? 'var(--mantine-primary-color-filled)' : undefined,
+          transition: 'border-color 120ms ease',
+        }}>
         <Stack>
           <Group justify="space-between" gap="sm">
             <Group gap="lg">
-              {([['profiles', profiles], ['nodes', items.nodes.length], ['templates', items.templates.length]] as const)
-                .map(([key, count]) => <Text key={key}>{t(`nav.${key}`)} <strong>{loaded ? count : '—'}</strong></Text>)}
+              <Text>{t('nav.profiles')} <strong>{profiles ?? '—'}</strong></Text>
+              <Text>{t('nav.nodes')} <strong>{loaded ? items.nodes.length : '—'}</strong></Text>
+              <Text>{t('nav.templates')} <strong>{loaded ? items.templates.length : '—'}</strong></Text>
             </Group>
             {state ? <Badge size="lg" variant="dot" tt="none" role="status" color={davColors[state]}>
               {t(`dav.${state}`)}
@@ -275,25 +314,26 @@ export function BackupPage() {
             <Clock size={15} aria-hidden />
             <ResourceTime value={dav.syncedAt} label="dav.time" compact />
           </Group>}
-          {connected && state !== 'auth' && state !== 'unsupported' && <Group gap="sm">
-            <Button h={44} w={actionWidth} disabled={busy} onClick={() => void send({ action: 'sync', version })}>{t('dav.sync')}</Button>
-            {state === 'changed' && <Button h={44} w={actionWidth} variant="light" disabled={busy}
+          {showDavActions && <Group gap="sm">
+            <Button h={44} w={actionWidth} loading={busyAction === 'sync'} disabled={busy} onClick={() => void send({ action: 'sync', version })}>{t('dav.sync')}</Button>
+            {state === 'changed' && <Button h={44} w={actionWidth} variant="light" loading={busyAction === 'preview'} disabled={busy}
               onClick={() => void send({ action: 'preview', version })}>{t('backup.review')}</Button>}
-            {(state === 'changed' || state === 'missing') && <Button h={44} w={actionWidth} variant="light" color="red" disabled={busy}
+            {(state === 'changed' || state === 'missing') && <Button h={44} w={actionWidth} variant="light" color="red" loading={busyAction === 'overwrite'} disabled={busy}
               onClick={() => confirmDav('overwrite')}>{t('dav.overwrite')}</Button>}
           </Group>}
           <Divider />
           <Group gap="sm">
-            <Button h={44} w={actionWidth} variant="subtle" disabled={busy} leftSection={<Download size={17} />} onClick={() => setSelection([...backupModules])}>{t('backup.download')}</Button>
+            <Button h={44} w={actionWidth} variant={showDavActions ? 'subtle' : 'light'} loading={busyAction === 'download'} disabled={busy} leftSection={<Download size={17} />} onClick={() => setSelection([...backupModules])}>{t('backup.download')}</Button>
             <FileButton accept=".json,application/json" resetRef={reset} onChange={select}>
-              {props => <Button h={44} w={actionWidth} variant="subtle" loading={busy} leftSection={<Upload size={17} />} {...props}>{t('backup.choose')}</Button>}
+              {props => <Button h={44} w={actionWidth} variant={showDavActions ? 'subtle' : 'light'} loading={busyAction === 'choose'} disabled={busy} leftSection={<Upload size={17} />} {...props}>{t('backup.choose')}</Button>}
             </FileButton>
-            {dav?.undoAt && <Button h={44} w={actionWidth} variant="subtle" disabled={busy} leftSection={<Undo2 size={17} />}
-              onClick={() => void run(() => review())}>{t('backup.undoAction')}</Button>}
+            {dav?.undoAt && <Button h={44} w={actionWidth} variant="subtle" loading={busyAction === 'undo'} disabled={busy} leftSection={<Undo2 size={17} />}
+              onClick={() => void run('undo', () => review())}>{t('backup.undoAction')}</Button>}
           </Group>
         </Stack>
       </Paper>
-      <Paper role="region" aria-label="WebDAV" withBorder radius="lg" p="lg">
+      <Paper role="region" aria-label="WebDAV" withBorder radius="lg" p="lg"
+        style={{ background: 'var(--entity-card-bg, var(--mantine-color-body))' }}>
         <Group justify="space-between" align="center" gap="sm">
           <Stack gap={4} style={{ minWidth: 0, flex: 1 }}>
             <Title order={2} size="h4">WebDAV</Title>
@@ -317,10 +357,11 @@ export function BackupPage() {
         onClose={() => { if (!busy) setPending(undefined); }}
         title={t('backup.preview')}
         size="lg"
+        fullScreen={mobile}
         centered
         closeButtonProps={{ 'aria-label': t('common.close'), size: 44 }}
         styles={{
-          content: { display: 'flex', flexDirection: 'column', maxHeight: '85dvh' },
+          content: { display: 'flex', flexDirection: 'column', maxHeight: mobile ? undefined : '85dvh' },
           body: { display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1 },
         }}
       >
@@ -354,7 +395,7 @@ export function BackupPage() {
           </div>}
           <Group justify="flex-end">
             <Button h={44} variant="default" disabled={busy} onClick={() => setPending(undefined)}>{t('common.cancel')}</Button>
-            <Button h={44} loading={busy} disabled={!cloud && !preview.changes.length} onClick={restore}>{confirmLabel}</Button>
+            <Button h={44} loading={busyAction === 'restore'} disabled={!cloud && !preview.changes.length} onClick={restore}>{confirmLabel}</Button>
           </Group>
         </Stack>}
       </Modal>

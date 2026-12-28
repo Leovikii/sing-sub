@@ -37,8 +37,15 @@ function validateKinds(document: { entities: Record<string, EntityMetadata> }, c
       context.addIssue({ code: 'custom', path: ['entities', path], message: 'REMOTE_LIMIT' });
     }
     const kind = path.split('/')[1];
+    const invalidTemplateSubscription = kind === 'templates' && subscription && (
+      subscription.tagPrefix !== undefined ||
+      subscription.nodeCount !== undefined ||
+      subscription.skippedCount !== undefined ||
+      subscription.subscriptionInfo !== undefined
+    );
     if (paths.has(path.toLowerCase()) ||
-        (metadata.editor?.remoteSubscription && kind !== 'nodes') ||
+        (subscription && kind !== 'nodes' && kind !== 'templates') ||
+        invalidTemplateSubscription ||
         (metadata.createdAt && kind !== 'configs')) {
       context.addIssue({ code: 'custom', path: ['entities', path], message: 'Invalid metadata kind or duplicate identity' });
     }

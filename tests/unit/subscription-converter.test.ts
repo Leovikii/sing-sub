@@ -172,4 +172,13 @@ describe('subscription conversion', () => {
     expect(parseUserInfo('upload=12; download=20; total=100; expire=1234; private=3')).toEqual({ upload: 12, download: 20, total: 100, expire: 1234 });
     expect(parseUserInfo('total=-1;expire=oops')).toBeUndefined();
   });
+
+  it('handles Clash hysteria2 port-hopping entries without a single port field', () => {
+    const { outbounds } = convertSubscription(JSON.stringify({
+      proxies: [{ name: 'hy-hop', type: 'hysteria2', server: 'hy.example', ports: '20000-40000', password: 'pw' }],
+    }));
+    expect(outbounds).toHaveLength(1);
+    expect(outbounds[0]).toMatchObject({ type: 'hysteria2', tag: 'hy-hop', server: 'hy.example', server_ports: ['20000:40000'] });
+    expect(outbounds[0]).not.toHaveProperty('server_port');
+  });
 });

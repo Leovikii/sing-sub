@@ -98,7 +98,8 @@ function fromProxy(source: Fields): Fields {
   if (source['dialer-proxy'] || source.detour) throw new Error();
   const scheme = text(source.type);
   const type = aliases.get(scheme) ?? scheme;
-  const node: Fields = { type, tag: source.name, server: source.server, server_port: Number(source.port) };
+  const node: Fields = { type, tag: source.name, server: source.server };
+  if (source.port !== undefined && source.port !== '') node.server_port = Number(source.port);
   const tls = tlsOptions(source, type);
   if (tls && !['socks', 'shadowsocks'].includes(type)) node.tls = tls;
   if (['vless', 'vmess', 'trojan'].includes(type)) {
@@ -126,6 +127,10 @@ function fromProxy(source: Fields): Fields {
     }
   }
   if (type === 'hysteria2') {
+    if (typeof source.ports === 'string') {
+      const ranges = source.ports.split(',').map(part => part.trim().replace('-', ':')).filter(Boolean);
+      if (ranges.length) node.server_ports = ranges;
+    }
     if (source.obfs && source.obfs !== 'none') node.obfs = { type: source.obfs, password: source['obfs-password'] };
     for (const key of ['up', 'down']) {
       const rate = rateMbps(source[key + '_mbps'] ?? source[key + 'mbps'] ?? source[key]);

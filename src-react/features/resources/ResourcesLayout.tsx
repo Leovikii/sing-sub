@@ -26,7 +26,7 @@ export function ResourcesLayout() {
           {sections.map(item => <Tabs.Tab className={classes.tab} key={item} value={item}>{t(`nav.${item}`)}</Tabs.Tab>)}
         </Tabs.List>
         {sections.map(item => (
-          <Tabs.Panel className={classes.sortablePanel} key={item} value={item} tabIndex={0}>
+          <Tabs.Panel className={`${classes.sortablePanel} ${classes.panel}`} key={item} value={item} tabIndex={0}>
             {item === section && <Outlet />}
           </Tabs.Panel>
         ))}

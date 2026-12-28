@@ -4,3 +4,16 @@
   flex-wrap: wrap;
   gap: var(--mantine-spacing-xs);
 }
+
+.modePanel {
+  animation: mode-fade 120ms ease-out;
+}
+
+@keyframes mode-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modePanel { animation: none; }
+}

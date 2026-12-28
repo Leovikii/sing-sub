@@ -76,4 +76,32 @@ describe('editable backups', () => {
     expect(result.changes[0].after).not.toBe(result.changes[0].before);
     expect(JSON.stringify(result)).not.toMatch(/private|\/changed|fixture\.example/);
   });
+
+  it('supports remote templates symmetrically and defaults omitted template type to local', () => {
+    const legacyJson = JSON.stringify({
+      version: 3,
+      sourceRevision: 'r1',
+      configs: [],
+      nodes: [],
+      templates: [{ name: 'Base', note: 'plain', content: { route: {}, dns: {} } }],
+    });
+    const parsedLegacy = parseBackup(legacyJson);
+    expect(parsedLegacy.issues).toEqual([]);
+    expect(parsedLegacy.data.entries[0]).toMatchObject({ section: 'Templates', name: 'Base' });
+
+    const withRemoteTemplate: Backup = {
+      sourceRevision: 'r1',
+      entries: [
+        { section: 'RemoteTemplates', name: 'RemoteBase', note: '', content: { url: 'https://fixture.example/tpl.json', intervalHours: 24 } },
+      ],
+    };
+    const formatted = formatBackup(withRemoteTemplate);
+    expect(JSON.parse(formatted).templates).toEqual([
+      { type: 'remote', name: 'RemoteBase', content: { url: 'https://fixture.example/tpl.json', intervalHours: 24 } },
+    ]);
+    const parsedRemote = parseBackup(formatted);
+    expect(parsedRemote.issues).toEqual([]);
+    expect(parsedRemote.data.entries).toEqual(withRemoteTemplate.entries);
+    expect(parseBackup(formatted.replace('"type": "remote"', '"type": "other"')).issues.length).toBeGreaterThan(0);
+  });
 });

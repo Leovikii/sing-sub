@@ -17,7 +17,13 @@ export async function handleGetState(request: Request, env: Env): Promise<Respon
 export async function handlePutState(request: Request, env: Env): Promise<Response> {
   const denied = await requireAccess(request, env);
   if (denied) return denied;
-  const parsed = putStateRequestSchema.safeParse(await request.json().catch(() => null));
+  const raw = await request.text();
+  if (new TextEncoder().encode(raw).byteLength > 8 * 1024 * 1024) {
+    return errorResponse('Profile state too large', 413, 'VALIDATION_FAILED');
+  }
+  let body: unknown = null;
+  try { body = JSON.parse(raw); } catch { /* validated below */ }
+  const parsed = putStateRequestSchema.safeParse(body);
   if (!parsed.success) return errorResponse('Invalid profile state', 400, 'VALIDATION_FAILED');
 
   const result = await saveProfiles(createPrimaryWorkspaceServices(env).workspaceStore, {

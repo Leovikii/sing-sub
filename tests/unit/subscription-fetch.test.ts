@@ -1,6 +1,7 @@
 import { DownloadBudgetExceeded } from '../../worker/application/ports/remote-subscription';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchSubscription, publicTarget, scheduledDownloader, subscriptionRequester } from '../../worker/infrastructure/subscription/fetch';
+import { socketGet } from '../../worker/infrastructure/subscription/socket-http';
 
 function fixture(...messages: string[]) {
   const sent: string[] = [];
@@ -173,5 +174,56 @@ describe('public subscription downloads', () => {
       await vi.advanceTimersByTimeAsync(10000);
       await result;
     } finally { vi.useRealTimers(); }
+  });
+
+  it('evicts failed DNS entries from shared cache and rejects malformed IPv4 literals', async () => {
+    const dns = new Map<string, Promise<void>>();
+    let attempts = 0;
+    const requester = async (input: string) => {
+      const url = new URL(input);
+      if (url.hostname === 'cloudflare-dns.com') {
+        attempts += 1;
+        if (attempts <= 2) return new Response('err', { status: 503 });
+        return Response.json({ Status: 0, Answer: url.searchParams.get('type') === 'A' ? [{ type: 1, data: '1.1.1.1' }] : [] });
+      }
+      return new Response('ok');
+    };
+    await expect(fetchSubscription({ url: 'https://retry.example' }, requester, dns)).rejects.toThrow('REMOTE_FETCH');
+    expect(dns.has('retry.example')).toBe(false);
+    await expect(fetchSubscription({ url: 'https://retry.example' }, requester, dns)).resolves.toMatchObject({ rawText: 'ok' });
+    await expect(fetchSubscription({ url: 'https://bad.example' }, async input => {
+      const url = new URL(input);
+      return Response.json({ Status: 0, Answer: url.searchParams.get('type') === 'A' ? [{ type: 1, data: '1.2..4' }] : [] });
+    })).rejects.toThrow('REMOTE_URL');
+  });
+
+  it('trims chunked hex sizes before extensions and avoids unhandled rejections on socket timeout', async () => {
+    const encoder = new TextEncoder();
+    const socket: Parameters<typeof socketGet>[3] = () => ({
+      opened: Promise.resolve({} as never),
+      closed: Promise.resolve(),
+      close: async () => {},
+      writable: new WritableStream({ write: async () => {} }),
+      readable: new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2 ;ext=1\r\nok\r\n0\r\n\r\n'));
+          controller.close();
+        },
+      }),
+    });
+    const res = await socketGet(new URL('https://1.1.1.1/sub'), { headers: {} }, 1024, socket);
+    expect(await res.text()).toBe('ok');
+
+    const controller = new AbortController();
+    const hanging: Parameters<typeof socketGet>[3] = () => ({
+      opened: new Promise(() => {}),
+      closed: Promise.resolve(),
+      close: async () => {},
+      writable: new WritableStream(),
+      readable: new ReadableStream(),
+    });
+    const timed = socketGet(new URL('https://1.1.1.1/hang'), { signal: controller.signal }, 1024, hanging);
+    controller.abort();
+    await expect(timed).rejects.toThrow('REMOTE_TIMEOUT');
   });
 });

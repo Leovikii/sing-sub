@@ -59,11 +59,16 @@ export async function buildProfile(
   // Step 2: Insert inbound nodes
   if (nodesData.length) {
     const inboundsArray = mergeFilterNodes(nodesData, 'inbounds').nodes;
+    const inboundTags = new Set(templateInbounds.flatMap(item => typeof item.tag === 'string' && item.tag ? [item.tag] : []));
     if (profile.inboundRules && profile.inboundRules.length > 0) {
       const insertionCursors = new Map<string, number>();
       profile.inboundRules.forEach(rule => {
         if (!rule.tag || !rule.filters) return;
-        const matched = applyFilters(inboundsArray, rule.filters);
+        const matched = applyFilters(inboundsArray, rule.filters).filter(node => {
+          if (inboundTags.has(node.tag)) return false;
+          inboundTags.add(node.tag);
+          return true;
+        });
         if (matched.length > 0) {
           const idx = insertionCursors.get(rule.tag) ?? templateInbounds.findIndex(item => item.tag === rule.tag);
           if (idx !== -1) {
@@ -78,7 +83,7 @@ export async function buildProfile(
           }
         }
       });
-      template.inbounds = Array.from(new Set(templateInbounds));
+      template.inbounds = templateInbounds;
     }
   }
 
@@ -88,20 +93,32 @@ export async function buildProfile(
 
     if (outboundsArray.length > 0) {
       template.outbounds = templateOutbounds;
+      const existingOutboundTags = new Set(templateOutbounds.flatMap(item => typeof item.tag === 'string' && item.tag ? [item.tag] : []));
       const matchedOutbounds = new Set<FilterNode>();
 
       templateOutbounds.forEach(outbound => {
-        const rule = profile.rules.find(r => r.group === outbound.tag);
-        if (rule && Array.isArray(outbound.outbounds) && rule.filters) {
-          const matched = applyFilters(outboundsArray, rule.filters);
-          outbound.outbounds.push(...matched.map(n => n.tag));
-          matched.forEach(n => matchedOutbounds.add(n));
+        const rules = profile.rules.filter(r => r.group === outbound.tag && r.filters);
+        if (rules.length && Array.isArray(outbound.outbounds)) {
+          const groupTags = new Set(outbound.outbounds.filter((item): item is string => typeof item === 'string'));
+          for (const rule of rules) {
+            const matched = applyFilters(outboundsArray, rule.filters);
+            for (const node of matched) {
+              if (!groupTags.has(node.tag)) {
+                outbound.outbounds.push(node.tag);
+                groupTags.add(node.tag);
+              }
+              matchedOutbounds.add(node);
+            }
+          }
         }
       });
 
       if (matchedOutbounds.size > 0) {
-        validateResolvers(template, matchedOutbounds);
-        templateOutbounds.push(...Array.from(matchedOutbounds));
+        const appended = Array.from(matchedOutbounds).filter(node => !existingOutboundTags.has(node.tag));
+        if (appended.length > 0) {
+          validateResolvers(template, new Set(appended));
+          templateOutbounds.push(...appended);
+        }
       }
     }
   }

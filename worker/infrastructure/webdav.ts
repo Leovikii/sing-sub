@@ -65,7 +65,12 @@ export function davClient(directory: string, authorization: string) {
     let response: Response | undefined;
     let sent = false;
     try {
-      await (dns ??= checkDNS(new URL(base).hostname, fetch, signal));
+      try {
+        await (dns ??= checkDNS(new URL(base).hostname, fetch, signal));
+      } catch (error) {
+        dns = undefined;
+        throw error;
+      }
       if (signal.aborted) throw new DavError('retry');
       const headers = new Headers({ Authorization: authorization, 'Accept-Encoding': 'identity' });
       if (match === null) headers.set('If-None-Match', '*');

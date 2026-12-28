@@ -12,8 +12,6 @@ function workspacePrefix(workspaceId: string): string {
 export const r2ObjectKeys = {
   workspacePrefix,
   head: (workspaceId: string) => `${workspacePrefix(workspaceId)}/head.json`,
-  // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-  legacyRevision: (workspaceId: string, id: string) => workspacePrefix(workspaceId) + '/revisions/' + segment(id, 'revision ID') + '.json',
   revisionPrefix: (workspaceId: string) => `${workspacePrefix(workspaceId)}/v6/revisions/`,
   revision: (workspaceId: string, revisionId: string) =>
     `${workspacePrefix(workspaceId)}/v6/revisions/${segment(revisionId, 'revision ID')}.json`,

@@ -176,4 +176,37 @@ describe('runtime configuration metadata boundary', () => {
     expect(Object.keys(result)).toEqual(['log', 'inbounds', 'outbounds']);
     expect({ template, nodes }).toEqual(before);
   });
+
+  it('deduplicates merged tags against template tags and applies all outbound rules per group', async () => {
+    const result = JSON.parse(await buildProfile({
+      ...profile,
+      rules: [
+        { group: 'proxy', filters: [{ action: 'include', keyword: 'HK' }] },
+        { group: 'proxy', filters: [{ action: 'include', keyword: 'JP' }] },
+      ],
+      inboundRules: [{ tag: 'tun', filters: [{ action: 'include', keyword: 'in' }] }],
+    }, {
+      loadTemplate: async () => ({
+        inbounds: [{ type: 'tun', tag: 'tun-in' }],
+        outbounds: [
+          { type: 'direct', tag: 'DR' },
+          { type: 'selector', tag: 'proxy', outbounds: ['DR', 'HK-1'] },
+        ],
+      }),
+      loadRepoJson: async () => ({
+        inbounds: [
+          { type: 'mixed', tag: 'tun-in' },
+          { type: 'mixed', tag: 'extra-in' },
+        ],
+        outbounds: [
+          { type: 'direct', tag: 'DR' },
+          { type: 'vless', tag: 'HK-1' },
+          { type: 'vless', tag: 'JP-1' },
+        ],
+      }),
+    }));
+    expect(result.inbounds.map((item: { tag: string }) => item.tag)).toEqual(['tun-in', 'extra-in']);
+    expect(result.outbounds[1].outbounds).toEqual(['DR', 'HK-1', 'JP-1']);
+    expect(result.outbounds.map((item: { tag: string }) => item.tag)).toEqual(['DR', 'proxy', 'HK-1', 'JP-1']);
+  });
 });

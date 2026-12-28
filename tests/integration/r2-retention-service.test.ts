@@ -187,14 +187,14 @@ describe('R2RetentionService', () => {
     expect((await new R2WorkspaceStore(bucket).read('workspace-1')).revision).toBe('revision-3');
   });
 
-  it.each(['missing', 'corrupt', 'metadata', 'migrating'])('stops before deletion on %s protected data', async problem => {
+  it.each(['missing', 'corrupt', 'metadata'])('stops before deletion on %s protected data', async problem => {
     const { bucket, retention } = await fixture();
     const target = r2ObjectKeys.revision('workspace-1', 'revision-2');
     const key = r2ObjectKeys.head('workspace-1');
     if (problem === 'missing') bucket.forceDelete(target);
     else if (problem === 'corrupt') bucket.forcePut(target, await (await bucket.get(target))!.text());
     else await bucket.put(key, await (await bucket.get(key))!.text(), {
-      customMetadata: problem === 'metadata' ? { undoAt: 'invalid' } : { migrating: 'v5' },
+      customMetadata: { undoAt: 'invalid' },
     });
     await expect(retention.pruneWorkspace('workspace-1')).rejects.toThrow();
     expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'revision-1'))).toBe(true);

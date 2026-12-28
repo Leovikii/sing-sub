@@ -13,7 +13,7 @@ import { WorkspaceConflictError } from '../../worker/application/errors/workspac
 const path = 'sing-sub/nodes/test.json';
 const url = 'https://fixture.example/private?token=never-return';
 const userAgent = 'private-agent';
-const base = '/api/nodes/remote';
+const base = '/api/assets/remote';
 const secret = 'test-secret-for-remote-subscription-only';
 async function setup() {
   const bucket = new InMemoryR2Bucket();
@@ -340,7 +340,7 @@ describe('remote subscriptions', () => {
     const { snapshot } = await store.read('primary');
     expect(snapshot.previousRevisionId).toBe(bound.revision);
     expect(snapshot.assets.nodes.test.content).toMatchObject({ outbounds: [{ tag: 'cron' }] });
-    expect(await credentials()).toBe(original);
+    expect(JSON.parse((await credentials())!).remoteSubscriptions).toEqual(JSON.parse(original!).remoteSubscriptions);
     expect((await api('/api/backup/download', 'POST')).text).toContain(url);
   });
 
@@ -551,7 +551,7 @@ describe('remote subscriptions', () => {
     expect(request).toHaveBeenCalledTimes(1);
     vi.spyOn(R2WorkspaceStore.prototype, 'publish').mockRejectedValueOnce(new WorkspaceConflictError('a', 'b'));
     await api(base, 'PUT', { expectedRevision: saved.revision, path, url }, 409);
-    expect(await credentials()).toEqual(old);
+    expect(JSON.parse((await credentials())!).remoteSubscriptions).toEqual(JSON.parse(old!).remoteSubscriptions);
     const data = JSON.parse(old!);
     const moved = 'sing-sub/nodes/moved.json';
     data.remoteSubscriptions[moved] = data.remoteSubscriptions[path];
@@ -691,5 +691,105 @@ describe('remote subscriptions', () => {
     const current = await store.read('primary');
     expect(current.snapshot.previousRevisionId).toBe(second.revision);
     for (const node of Object.values(current.snapshot.assets.nodes)) expect(node.content).toMatchObject({ outbounds: [{ tag: 'updated' }] });
+  });
+
+  it('manages remote sing-box templates, enforces content lock, shares backup v3 metadata, and prunes orphan checks', async () => {
+    const { api, env, source, store, bucket, credentials, revision, cron, request } = await setup();
+    const tplPath = 'sing-sub/templates/home.json';
+    const fullTemplate = {
+      $schema: 'https://sing-box.sagernet.org/schema.json',
+      log: { level: 'warn', timestamp: true },
+      dns: {
+        servers: [{ tag: 'dns-direct', type: 'https', server: '223.5.5.5' }],
+        optimistic: { enabled: true, timeout: '5m' },
+      },
+      outbounds: [
+        { type: 'direct', tag: 'DR' },
+        { type: 'selector', tag: 'MR', outbounds: ['DR'] },
+      ],
+      route: {
+        rule_set: [{ type: 'remote', tag: ['geosite-cn', 'geosite-google'], url: 'https://example.org/{tag}.srs' }],
+        final: 'MR',
+      },
+      http_clients: [{ tag: 'rule-download', detour: 'MR' }],
+    };
+
+    // Preview rejects invalid JSON / non-sing-box object with REMOTE_INVALID
+    source.body = '{}';
+    expect((await api(base + '/preview', 'POST', { kind: 'templates', url }, 422)).code).toBe('REMOTE_INVALID');
+    source.body = '{"outbounds":[{"type":"direct","tag":"DR","note":"bad"}]}';
+    expect((await api(base + '/preview', 'POST', { kind: 'templates', url }, 422)).code).toBe('REMOTE_INVALID');
+
+    // Accepts full sing-box 1.14 JSON verbatim
+    source.body = '\uFEFF' + JSON.stringify(fullTemplate);
+    expect((await api(base + '/preview', 'POST', { kind: 'templates', url })).content).toEqual(fullTemplate);
+    expect((await api(base + '/preview', 'POST', { kind: 'templates', rawText: '{}' }, 400)).code).toBe('VALIDATION_FAILED');
+    expect((await api(base + '/preview', 'POST', { kind: 'templates', url, tagPrefix: 'X-' }, 400)).code).toBe('VALIDATION_FAILED');
+
+    // Bind remote template
+    const bound = await api(base, 'PUT', { path: tplPath, expectedRevision: revision, url, userAgent, intervalHours: 24 });
+    const fileRes = await worker.fetch(new Request(
+      'https://app.example/api/file?path=' + encodeURIComponent(tplPath) + '&includeSource=1',
+      { headers: { 'Cf-Access-Jwt-Assertion': await accessAssertion() } },
+    ), env);
+    expect(fileRes.status).toBe(200);
+    const file = (await fileRes.json() as { data: { remoteUrl: string; content: string } }).data;
+    expect(file.remoteUrl).toBe(url);
+    expect(JSON.parse(file.content)).toEqual(fullTemplate);
+
+    // Direct PUT /api/file locks remote template content and preserves metadata.editor
+    await api('/api/file', 'PUT', {
+      path: tplPath, expectedRevision: bound.revision, content: JSON.stringify({ log: { level: 'debug' } }),
+    }, 400);
+    const noteUpdated = await api('/api/file', 'PUT', {
+      path: tplPath, expectedRevision: bound.revision, content: JSON.stringify(fullTemplate),
+      metadata: { note: 'kept' },
+    });
+    const afterNote = (await store.read('primary')).snapshot;
+    expect(afterNote.metadata.entities[tplPath].editor?.remoteSubscription?.bindingId).toBeDefined();
+    expect(afterNote.metadata.entities[tplPath].note).toBe('kept');
+
+    // Manual refresh: unchanged produces no new revision; changed produces new revision
+    const same = await api(base + '/refresh', 'POST', { path: tplPath, expectedRevision: noteUpdated.revision });
+    expect(same.revision).toBe(noteUpdated.revision);
+    const updatedTemplate = { ...fullTemplate, log: { level: 'info', timestamp: true } };
+    source.body = JSON.stringify(updatedTemplate);
+    const refreshed = await api(base + '/refresh', 'POST', { path: tplPath, expectedRevision: same.revision });
+    expect(refreshed.revision).not.toBe(same.revision);
+    expect((await store.read('primary')).snapshot.assets.templates.home.content).toEqual(updatedTemplate);
+
+    // Backup JSON v3 exports metadata only (no template body)
+    const exported = await api('/api/backup/download', 'POST', { modules: ['templates'] });
+    const exportedJson = JSON.parse(exported.text);
+    expect(exportedJson.templates).toEqual([
+      { type: 'remote', name: 'home', note: 'kept', content: { url, userAgent, intervalHours: 24 } },
+    ]);
+
+    // Cron refreshes remote template and prunes orphan remote-checks entries
+    const orphanId = crypto.randomUUID();
+    await bucket.put(r2ObjectKeys.remoteChecks('primary'), JSON.stringify({
+      [orphanId]: {
+        bindingId: orphanId, intervalHours: 24, host: 'old.example',
+        lastCheckedAt: new Date().toISOString(), lastStatus: 'ok',
+      },
+    }));
+    const cronTemplate = { ...fullTemplate, log: { level: 'error', timestamp: true } };
+    source.body = JSON.stringify(cronTemplate);
+    request.mockClear();
+    await cron(25);
+    expect(request).toHaveBeenCalledOnce();
+    const afterCron = await store.read('primary');
+    expect(afterCron.snapshot.assets.templates.home.content).toEqual(cronTemplate);
+    const checks = JSON.parse((await (await bucket.get(r2ObjectKeys.remoteChecks('primary')))!.text()));
+    expect(checks).not.toHaveProperty(orphanId);
+
+    // Detach back to local template clears binding and credentials
+    const detached = await api(base, 'DELETE', { path: tplPath, expectedRevision: afterCron.revision });
+    expect((await store.read('primary')).snapshot.metadata.entities[tplPath].editor).toBeUndefined();
+    expect(await credentials()).not.toContain(tplPath);
+
+    // Enforce 2 MiB asset body limit on PUT /api/file
+    const oversized = JSON.stringify({ log: { pad: 'x'.repeat(2 * 1024 * 1024) } });
+    await api('/api/file', 'PUT', { path: 'sing-sub/templates/big.json', expectedRevision: detached.revision, content: oversized }, 413);
   });
 });

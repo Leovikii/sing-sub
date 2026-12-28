@@ -2,10 +2,10 @@
 // including equivalent escaped names, before any data can be silently overwritten.
 export function parseStrictJson(source: string): unknown {
   const result: unknown = JSON.parse(source);
-  const tokens = source.match(/"(?:[^"\\]|\\.)*"|[{}[\]:,]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/g) ?? [];
+  const tokenPattern = /"(?:[^"\\]|\\.)*"|[{}[\]:,]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/g;
   const stack: Array<{ keys?: Set<string>; expectingKey: boolean }> = [];
-  for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index];
+  for (let match: RegExpExecArray | null; (match = tokenPattern.exec(source)); ) {
+    const token = match[0];
     if (stack.length > 128) throw new Error('JSON nesting limit');
     if (token === '{' || token === '[') stack.push({ keys: token === '{' ? new Set() : undefined, expectingKey: token === '{' });
     else if (token === '}' || token === ']') stack.pop();

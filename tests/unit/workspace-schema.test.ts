@@ -43,9 +43,17 @@ describe('R2 workspace schemas', () => {
   });
 
   it('rejects retired workspace versions and collections', () => {
-    for (const schemaVersion of [2, 3, 4]) {
+    for (const schemaVersion of [2, 3, 4, 5]) {
       expect(workspaceSnapshotSchema.safeParse({ ...snapshot, schemaVersion }).success).toBe(false);
     }
+    expect(workspaceHeadSchema.safeParse({
+      schemaVersion: 1,
+      workspaceId: 'workspace-1',
+      currentRevision: 'revision-1',
+      previousRevision: null,
+      updatedAt: now,
+      contentHash: hash,
+    }).success).toBe(false);
     expect(workspaceSnapshotSchema.safeParse({ ...snapshot, assets: { ...snapshot.assets, rulesets: {} } }).success).toBe(false);
     expect(workspaceSnapshotSchema.safeParse({ ...snapshot, assets: { ...snapshot.assets, adapters: {} } }).success).toBe(false);
   });

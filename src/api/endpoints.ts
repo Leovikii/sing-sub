@@ -16,11 +16,14 @@ import type {
 } from '../../shared';
 import { apiRequest } from './client';
 
-const remote = '/api/nodes/remote';
+const remote = '/api/assets/remote';
 
 export const api = {
   previewRemote: (input: RemoteInput) => apiRequest<RemoteStats & { outbounds: Array<Record<string, unknown> & { tag: string }> }>(remote + '/preview',
     { method: 'POST', body: JSON.stringify(input) }),
+  previewRemoteTemplate: (input: Omit<RemoteInput, 'rawText' | 'tagPrefix'>) =>
+    apiRequest<{ content: Record<string, unknown> }>(remote + '/preview',
+      { method: 'POST', body: JSON.stringify({ ...input, kind: 'templates' }) }),
   bindRemote: (input: RemoteBinding) =>
     apiRequest<PutFileResult>(remote, { method: 'PUT', body: JSON.stringify(input) }),
   refreshRemote: (path: string, expectedRevision: string) => apiRequest<RemoteStats & { revision: string }>(remote + '/refresh',
@@ -35,7 +38,7 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ state, expectedRevision, profileName, oldProfileName }),
     }),
-  postPreview: (profile: Profile) => apiRequest<PreviewResult>('/api/preview', { method: 'POST', body: JSON.stringify(profile) }),
+  postPreview: (profile: Profile, signal?: AbortSignal) => apiRequest<PreviewResult>('/api/preview', { method: 'POST', body: JSON.stringify(profile), signal }),
   saveMetadata: (data: MetadataCommand) => apiRequest<{ revision: string }>('/api/metadata', { method: 'PUT', body: JSON.stringify(data) }),
   getAssets: () => apiRequest<AssetSnapshot>('/api/assets'),
   getFile: (path: string, includeSource = false) => apiRequest<FileContent>(

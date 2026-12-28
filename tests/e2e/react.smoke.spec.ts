@@ -414,16 +414,16 @@ test('React settings tabs match section layouts and retain keyboard focus', asyn
   await mockReactApi(page);
   await openApplication(page);
   const main = page.getByRole('main');
-  const titles = [await main.getByRole('heading', { name: '配置', exact: true }).boundingBox()];
+  await expect(main.getByRole('heading', { name: '配置', exact: true })).toBeVisible();
+  const baseHeading = (await main.getByRole('heading', { name: '配置', exact: true }).boundingBox())!;
   for (const [path, name] of [['resources/nodes', '资源'], ['backup', '备份'], ['settings/general', '设置']]) {
     await page.goto(`/#/${path}`);
     const heading = main.getByRole('heading', { name, exact: true });
     await expect(heading).toBeVisible();
-    titles.push(await heading.boundingBox());
-  }
-  for (const title of titles) {
-    expect(Math.abs(title!.x - titles[0]!.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(title!.y - titles[0]!.y)).toBeLessThanOrEqual(1);
+    await expect.poll(async () => {
+      const box = await heading.boundingBox();
+      return box ? Math.max(Math.abs(box.x - baseHeading.x), Math.abs(box.y - baseHeading.y)) : Infinity;
+    }).toBeLessThanOrEqual(1);
   }
 
   const tabs = page.getByRole('tablist', { name: '设置' });
@@ -951,7 +951,7 @@ test('React updates remote modal timestamps and errors without losing the curren
   state.remoteUrls[path] = 'https://provider.example/live';
   setup(first, 1);
   let calls = 0;
-  await page.route('**/api/nodes/remote/refresh', async route => {
+  await page.route('**/api/assets/remote/refresh', async route => {
     if (++calls === 1) {
       setup(first, 1, 'REMOTE_EMPTY');
       return route.fulfill({ status: 422, json: { error: { code: 'REMOTE_EMPTY' } } });
@@ -985,7 +985,7 @@ test('React updates remote modal timestamps and errors without losing the curren
   await prefix.fill('test');
   let previews = 0;
   const pending = Promise.withResolvers<void>();
-  await page.route('**/api/nodes/remote/preview', async route => {
+  await page.route('**/api/assets/remote/preview', async route => {
     expect(route.request().postDataJSON()).toEqual({ path, tagPrefix: 'test' });
     await pending.promise;
     if (!previews++) return route.fulfill({ status: 422, json: { error: { code: 'REMOTE_EMPTY' } } });
@@ -1033,7 +1033,7 @@ test('React creates a remote node set from a single entry and validates its sett
   await expect(save).toBeEnabled();
   expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
   let payload;
-  await page.route('**/api/nodes/remote', async route => {
+  await page.route('**/api/assets/remote', async route => {
     const { intervalHours, createOnly, tagPrefix, path } = route.request().postDataJSON();
     payload = { intervalHours, createOnly, tagPrefix, path };
     state.revision++;
@@ -1084,7 +1084,7 @@ test('React previews, binds, refreshes, detaches and imports nodes', async ({ pa
   state.contents[path] = JSON.stringify({ inbounds, outbounds });
   const methods: string[] = [];
   const config = { bindingId: 'a', host: 'provider.example', intervalHours: 24, nodeCount: 1, lastStatus: 'ok' };
-  await page.route('**/api/nodes/remote**', async route => {
+  await page.route('**/api/assets/remote**', async route => {
     const request = route.request();
     const input = request.postDataJSON();
     const respond = (data: unknown) => route.fulfill({ json: { data } });
@@ -1820,11 +1820,12 @@ test('React resource tabs share card text and footer alignment with profiles', a
   const nodeCard = await card.boundingBox();
   await page.getByRole('tab', { name: '模板', exact: true }).click();
   await expect(card.getByText('时间未记录', { exact: true })).toBeVisible();
+  await expect(card.getByText('本地', { exact: true })).toBeVisible();
   await expectSharedLayout('p:last-child');
   expect(profile.textStart).toBe(49);
-  const templateTime = await card.getByText('时间未记录', { exact: true }).boundingBox();
+  const templateIcon = await card.locator('svg.lucide-hard-drive').boundingBox();
   const templateCard = await card.boundingBox();
-  expect(nodeIcon!.x - nodeCard!.x).toBeCloseTo(templateTime!.x - templateCard!.x);
+  expect(nodeIcon!.x - nodeCard!.x).toBeCloseTo(templateIcon!.x - templateCard!.x);
 });
 
 test('React shows template order and clears only the selected group', async ({ page }) => {
@@ -1985,4 +1986,91 @@ test('React backup WebDAV connection, review, conflict, offline retry and discon
   await button('切换语言').click();
   await button('Connect WebDAV').click();
   await expect(modal.getByText(/plain text/)).toBeVisible();
+});
+
+test('React manages remote sing-box templates from creation through refresh error and detach', async ({ page }) => {
+  const state = await mockReactApi(page);
+  const templatePath = 'sing-sub/templates/remote-tpl.json';
+  const templateUrl = 'https://fixture.example/template.json';
+  const templateContent = JSON.stringify({
+    log: { level: 'warn' },
+    outbounds: [{ type: 'direct', tag: 'DR' }, { type: 'selector', tag: 'MR', outbounds: ['DR'] }],
+  }, null, 2);
+  let bound = false;
+  await page.route('**/api/assets/remote**', async route => {
+    const req = route.request();
+    const url = req.url();
+    if (url.endsWith('/preview')) {
+      expect(req.postDataJSON()).toMatchObject({ kind: 'templates', url: templateUrl });
+      return route.fulfill({ json: { data: { content: JSON.parse(templateContent) } } });
+    }
+    if (req.method() === 'PUT') {
+      const body = req.postDataJSON();
+      expect(body.path).toBe(templatePath);
+      expect(body).not.toHaveProperty('tagPrefix');
+      bound = true;
+      state.templates = [{
+        path: templatePath, note: body.note ?? '', updatedAt: new Date().toISOString(),
+        remoteSubscription: {
+          bindingId: '00000000-0000-4000-8000-000000000001',
+          host: 'fixture.example', intervalHours: 24, lastStatus: 'error', lastErrorCode: 'REMOTE_INVALID',
+        },
+      }];
+      state.contents[templatePath] = templateContent;
+      state.revision = 'r2';
+      return route.fulfill({ json: { data: { success: true, revision: 'r2', state: { profiles: state.profiles } } } });
+    }
+    if (req.method() === 'DELETE') {
+      bound = false;
+      state.templates = [{ path: templatePath, note: '', updatedAt: new Date().toISOString() }];
+      state.revision = 'r3';
+      return route.fulfill({ json: { data: { success: true, revision: 'r3', state: { profiles: state.profiles } } } });
+    }
+    return route.abort();
+  });
+  await page.route('**/api/file?*', async route => {
+    if (!bound) return route.fallback();
+    return route.fulfill({ json: { data: {
+      remoteUrl: templateUrl,
+      content: templateContent,
+      sha: state.revision,
+      metadata: {
+        note: '',
+        editor: {
+          remoteSubscription: {
+            bindingId: '00000000-0000-4000-8000-000000000001',
+            host: 'fixture.example', intervalHours: 24, lastStatus: 'error', lastErrorCode: 'REMOTE_INVALID',
+          },
+        },
+      },
+    } } });
+  });
+
+  await openApplication(page);
+  await page.goto('/#/resources/templates');
+  await page.getByRole('button', { name: '新建', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('textbox', { name: '名称', exact: true }).fill('remote-tpl');
+  await dialog.getByRole('combobox', { name: '模板来源' }).click();
+  await page.getByRole('option', { name: '远程模板' }).click();
+  await expect(dialog.getByRole('textbox', { name: '节点名前缀' })).toHaveCount(0);
+  await dialog.getByRole('textbox', { name: '模板链接' }).fill(templateUrl);
+  await dialog.getByText('预览', { exact: true }).click();
+  await expect(dialog.getByLabel('JSON 预览')).toContainText('"MR"');
+  await dialog.getByText('编辑', { exact: true }).click();
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+
+  const card = page.getByRole('article', { name: 'remote-tpl', exact: true });
+  await expect(card.getByText('远程', { exact: true })).toBeVisible();
+  await expect(card.getByText('更新失败', { exact: true })).toBeVisible();
+  await card.getByRole('button', { name: '更多操作', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: '立即更新', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await card.getByRole('button', { name: '编辑', exact: true }).click();
+  await expect(dialog.getByRole('textbox', { name: '模板链接' })).toHaveValue(templateUrl);
+  await dialog.getByRole('combobox', { name: '模板来源' }).click();
+  await page.getByRole('option', { name: '本地模板' }).click();
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(card.getByText('本地', { exact: true })).toBeVisible();
 });

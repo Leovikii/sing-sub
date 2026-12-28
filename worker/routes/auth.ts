@@ -12,11 +12,10 @@ import type { Env } from '../types';
 export async function handleBootstrap(request: Request, env: Env): Promise<Response> {
   const denied = await requireAccess(request, env);
   if (denied) return denied;
-  const { workspaceStore, tokenService, privateMetadataStore } = createPrimaryWorkspaceServices(env);
+  const { workspaceStore, tokenService } = createPrimaryWorkspaceServices(env);
   let workspace;
   try {
-    // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-    workspace = await workspaceStore.bootstrap(PRIMARY_WORKSPACE_ID, () => privateMetadataStore.finishMigration(PRIMARY_WORKSPACE_ID));
+    workspace = await workspaceStore.read(PRIMARY_WORKSPACE_ID);
   } catch (error) {
     if (!(error instanceof WorkspaceNotFoundError)) throw error;
     try {

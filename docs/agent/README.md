@@ -2,7 +2,7 @@
 
 `docs/agent/` 仅保留当前生效文档（旧计划与历史通过 Git 追溯；根目录 README 为用户文档，运维见 [docs/operations](../operations)）：
 - **全局规范**：本页 + [架构决策](./decisions.md)
-- **本版本进行中**：[3.2.0-beta.8 开发方案](./3.2.0-beta.8-plan.md) + [验收与进度](./progress.md)
+- **本版本进行中**：[3.2.0-beta.9 开发方案](./3.2.0-beta.9-plan.md) + [验收与进度](./progress.md)
 
 ---
 

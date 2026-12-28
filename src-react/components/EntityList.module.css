@@ -16,6 +16,8 @@
   min-height: 194px;
   padding: 16px;
   touch-action: manipulation;
+  background: var(--entity-card-bg, var(--mantine-color-body));
+  transition: border-color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
 }
 .alignedCard { padding-inline-start: 48px; }
 .formCard { min-height: 0; }
@@ -28,6 +30,7 @@
   opacity: 0;
   cursor: grab;
   touch-action: none;
+  transition: opacity 120ms ease;
 }
 .handle:active { cursor: grabbing; }
 .card:hover .handle, .card:focus-within .handle, .sorting .handle { opacity: 1; }
@@ -41,10 +44,24 @@
   margin-top: auto;
   padding-top: 12px;
   min-height: 56px;
+  transition: opacity 120ms ease;
 }
 .footer > * { display: flex; }
 .footerAction { margin-inline-start: auto; }
+@media (hover: hover) {
+  .card:not(.sorting):not(.dragging):not(.formCard):hover {
+    border-color: var(--entity-card-hover-border);
+    box-shadow: var(--entity-card-hover-shadow);
+    transform: translateY(-1px);
+  }
+  .card:not(.sorting):not(.dragging):not(.formCard):active {
+    transform: scale(0.995);
+  }
+}
 @media (hover: none) {
   .handle { visibility: hidden; }
   .sorting .handle { visibility: visible; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card, .handle, .footer { transition: none; transform: none; }
 }

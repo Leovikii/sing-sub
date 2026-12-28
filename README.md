@@ -4,7 +4,7 @@
 
 [简体中文](README_zh-CN.md) · [Operations](docs/README.md) · [License](LICENSE)
 
-![Version](https://img.shields.io/badge/version-3.2.0--beta.8-blue)
+![Version](https://img.shields.io/badge/version-3.2.0--beta.9-blue)
 
 Sing Sub is a self-hosted web app for editing and distributing [sing-box](https://sing-box.sagernet.org/) configurations on Cloudflare Workers and R2.
 
@@ -44,5 +44,3 @@ Manage your subscription token under **Settings → Subscription**. Under **Back
 Saving unchanged content keeps the current revision. A restore updates modification times only for added or changed entries. Reordering preserves entry timestamps.
 
 **Undo last edit** previews the effect of undoing the last manual edit. Refreshes and token resets preserve that undo point. Keep an independent backup before upgrading because [older revisions expire](docs/operations/workspace-upgrade.md).
-
-Upgrading from GitHub sync? [Convert the old v4 backup](docs/operations/backup.md) locally before retiring your copy. Once you have verified the restore, revoke the dedicated PAT in GitHub **Developer settings → Personal access tokens**.
