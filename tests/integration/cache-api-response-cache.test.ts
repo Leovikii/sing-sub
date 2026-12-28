@@ -1,10 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { RevisionedCacheIdentity } from '../../worker/application/ports/response-cache';
 import {
   CacheApiResponseCache,
   revisionedCacheRequest,
 } from '../../worker/infrastructure/cache/cache-api-response-cache';
+import { R2WorkspaceStore } from '../../worker/infrastructure/r2/r2-workspace-store';
+import { r2ObjectKeys } from '../../worker/infrastructure/r2/r2-object-keys';
+import { WebCryptoAuthTokenService } from '../../worker/infrastructure/security/web-crypto-auth-token-service';
+import worker from '../../worker/index';
+import type { Env } from '../../worker/types';
 import { InMemoryCacheApi } from '../fakes/in-memory-cache-api';
+import { InMemoryR2Bucket } from '../fakes/in-memory-r2-bucket';
 
 const identity: RevisionedCacheIdentity = {
   workspaceId: 'workspace-1',
@@ -60,5 +66,58 @@ describe('CacheApiResponseCache', () => {
       .rejects.toThrow('Invalid cache entry');
     await expect(cache.put(identity, { body: new Uint8Array(), contentType: 'application/json' }, 86401))
       .rejects.toThrow('Invalid cache entry');
+  });
+
+  it('serves cached subscription responses without reading the full R2 revision snapshot', async () => {
+    const bucket = new InMemoryR2Bucket();
+    const secret = 'test-secret-for-subscription-cache-hit-check';
+    const workspaceId = 'primary';
+    const revisionId = 'rev-cache-hit';
+    const store = new R2WorkspaceStore(bucket);
+    await store.create({
+      workspaceId,
+      snapshot: {
+        schemaVersion: 6,
+        workspaceId,
+        revisionId,
+        previousRevisionId: null,
+        createdAt: '2026-12-28T00:00:00.000Z',
+        settings: { tokenVersion: 1 },
+        profiles: [{
+          name: 'home', templateUrl: 'sing-sub/templates/base.json', nodesPaths: [], rules: [], inboundRules: [], order: 0,
+        }],
+        assets: {
+          nodes: {},
+          templates: {
+            base: { path: 'sing-sub/templates/base.json', content: { outbounds: [{ type: 'direct', tag: 'DR' }] } },
+          },
+        },
+        metadata: {
+          schemaVersion: 1,
+          entities: {
+            'sing-sub/configs/home.json': { order: 0 },
+            'sing-sub/templates/base.json': { order: 0 },
+          },
+        },
+      },
+    });
+    const tokenService = new WebCryptoAuthTokenService(secret);
+    const token = await tokenService.issueSubscription({ workspaceId, tokenVersion: 1, purpose: 'subscription' });
+    const cacheApi = new InMemoryCacheApi();
+    vi.stubGlobal('caches', { default: cacheApi });
+    const env = { WORKSPACE_BUCKET: bucket, SUBSCRIPTION_SIGNING_SECRET: secret } as unknown as Env;
+    const req = () => new Request(`https://app.example/sub/${token}/home.json`, { headers: { 'User-Agent': 'sing-box/1.14.0' } });
+    try {
+      const first = await worker.fetch(req(), env);
+      expect(first.status).toBe(200);
+      const getSpy = vi.spyOn(bucket, 'get');
+      const second = await worker.fetch(req(), env);
+      expect(second.status).toBe(200);
+      expect(await second.text()).toBe(await first.text());
+      expect(getSpy.mock.calls.some(([key]) => key === r2ObjectKeys.revision(workspaceId, revisionId))).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
   });
 });

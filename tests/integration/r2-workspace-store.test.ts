@@ -196,3 +196,15 @@ it('rejects legacy current snapshots without writing or migrating data', async (
   await expect(store.readRevision('workspace-1', 'legacy')).rejects.toBeInstanceOf(WorkspaceStorageCorruptError);
   expect(put).not.toHaveBeenCalled();
 });
+
+it('rejects legacy schemaVersion 1 heads without writing or migrating data', async () => {
+  const bucket = new InMemoryR2Bucket();
+  const store = new R2WorkspaceStore(bucket);
+  await store.create({ workspaceId: 'workspace-1', snapshot: snapshot('rev-v5', null) });
+  const key = r2ObjectKeys.head('workspace-1');
+  const head = JSON.parse(await (await bucket.get(key))!.text());
+  bucket.forcePut(key, JSON.stringify({ ...head, schemaVersion: 1 }));
+  const put = vi.spyOn(bucket, 'put');
+  await expect(store.read('workspace-1')).rejects.toBeInstanceOf(WorkspaceStorageCorruptError);
+  expect(put).not.toHaveBeenCalled();
+});

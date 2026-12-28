@@ -14,7 +14,7 @@ const key = r2ObjectKeys.webdav('primary');
 const credentials = { username: 'fixture', password: 'secret-value', directory };
 const connect = { action: 'connect', version: '', ...credentials };
 const empty = formatBackup({ sourceRevision: 'other', entries: [] });
-const file = 'sing-sub.md';
+const file = 'sing-sub.json';
 
 async function setup() {
   const bucket = new InMemoryR2Bucket();
@@ -155,7 +155,6 @@ it('creates once, checks only PROPFIND when unchanged and pushes the actual expo
   await cron();
   expect(calls).toEqual(['PROPFIND', 'PUT', 'PROPFIND', 'PROPFIND', 'PUT']);
   expect(files.get(file)?.text).toContain(next.revision);
-  expect((await api(undefined, 200, '/api/backup/status')).exportedAt).toBeUndefined();
 });
 
 it('requires review on both sides, rejects stale confirmation, pulls and undoes', async () => {
@@ -193,7 +192,7 @@ it('requires review on both sides, rejects stale confirmation, pulls and undoes'
   expect((await api()).state).toBe('missing');
   expect(files.has(file)).toBe(false);
   await act('overwrite');
-  expect(files.get(file)?.text).toContain('### test');
+  expect(files.get(file)?.text).toContain('"name": "test"');
 });
 
 it('never pulls partial, oversized or invalid files', async () => {

@@ -40,15 +40,21 @@ function updateProfileReferences(snapshot: WorkspaceSnapshot, kind: 'nodes' | 't
 export async function saveManagedAsset(store: WorkspaceStore<WorkspaceSnapshot>, vault: RemoteStore, command: SaveAssetCommand,
   change?: { config: RemoteSubscription; source?: RemoteSource } | null, loaded?: WorkspaceRead<WorkspaceSnapshot>) {
   const from = command.oldPath ?? command.path;
+  const fromTarget = parseManagedAssetPath(from);
+  if (!fromTarget) throw new Error('Invalid asset path');
   const current = loaded ?? await store.read(command.workspaceId);
   if (current.revision !== command.expectedRevision) throw new WorkspaceConflictError(command.expectedRevision, current.revision);
   const metadata = current.snapshot.metadata?.entities[from];
   const old = metadata?.editor?.remoteSubscription;
   if (old && change === undefined) {
-    const existing = Object.values(current.snapshot.assets.nodes).find(asset => asset.path === from);
-    const outbounds = (value: unknown) => value && typeof value === 'object' && 'outbounds' in value ? value.outbounds : [];
-    if (canonicalJson(outbounds(existing?.content)) !== canonicalJson(outbounds(command.asset.content))) {
-      throw new InvalidAssetMetadataError('Detach the subscription before editing generated outbounds');
+    const existing = current.snapshot.assets[fromTarget.kind][fromTarget.entityId];
+    if (fromTarget.kind === 'nodes') {
+      const outbounds = (value: unknown) => value && typeof value === 'object' && 'outbounds' in value ? value.outbounds : [];
+      if (canonicalJson(outbounds(existing?.content)) !== canonicalJson(outbounds(command.asset.content))) {
+        throw new InvalidAssetMetadataError('Detach the subscription before editing generated outbounds');
+      }
+    } else if (canonicalJson(existing?.content) !== canonicalJson(command.asset.content)) {
+      throw new InvalidAssetMetadataError('Detach the remote template before editing content');
     }
   }
   let config = change === undefined ? old : change?.config;
@@ -70,9 +76,13 @@ export async function saveManagedAsset(store: WorkspaceStore<WorkspaceSnapshot>,
   } catch (error) {
     if (source && config) {
       // If the response was lost after head CAS, keep the live credential.
-      const latest = await store.read(command.workspaceId);
-      const active = latest.snapshot.metadata?.entities[command.path]?.editor?.remoteSubscription;
-      if (active?.bindingId !== config.bindingId) await vault.discard(command.workspaceId, command.path, config.bindingId);
+      try {
+        const latest = await store.read(command.workspaceId);
+        const active = latest.snapshot.metadata?.entities[command.path]?.editor?.remoteSubscription;
+        if (active?.bindingId !== config.bindingId) await vault.discard(command.workspaceId, command.path, config.bindingId);
+      } catch {
+        // Keep the original write error; deferred cleanup handles stale credentials.
+      }
     }
     throw error;
   }

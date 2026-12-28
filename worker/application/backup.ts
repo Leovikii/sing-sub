@@ -7,13 +7,14 @@ import { buildProfileFromWorkspace } from '../lib/workspace-builder';
 import { ProfileBuildValidationError } from '../lib/builder';
 import { InvalidAssetMetadataError } from './errors/asset-errors';
 import { profilePath, projectProfile } from '../lib/workspace-metadata';
-import { convertSource, type RemoteServices } from './commands/subscription/refresh';
+import { convertSource, convertTemplateSource, type RemoteServices } from './commands/subscription/refresh';
 import type { WorkspaceRead } from './ports/workspace-store';
 import type { RemoteSource, RemoteStore } from './ports/remote-subscription';
 
 const assetPath = (kind: string, name: string) => 'sing-sub/' + kind + '/' + name + '.json';
 const nameOf = (path: string) => path.split('/').at(-1)!.replace(/\.json$/, '');
 const entryKey = (entry: BackupEntry) => entry.section + '/' + entry.name;
+const isRemoteEntry = (entry: BackupEntry) => entry.section === 'Subscriptions' || entry.section === 'RemoteTemplates';
 const sourceSchema = z.strictObject({
   url: z.string().min(1).max(8192),
   userAgent: z.string().regex(/^[\x20-\x7e]{0,256}$/).optional(),
@@ -23,6 +24,12 @@ const sourceSchema = z.strictObject({
   extra: z.record(z.string(), z.json()).optional(),
 });
 const retainedSource = sourceSchema.omit({ url: true, userAgent: true });
+const templateSourceSchema = z.strictObject({
+  url: z.string().min(1).max(8192),
+  userAgent: z.string().regex(/^[\x20-\x7e]{0,256}$/).optional(),
+  intervalHours: z.literal([0, 24, 72, 168]).default(24),
+});
+const retainedTemplateSource = templateSourceSchema.omit({ url: true, userAgent: true });
 
 function profile(entry: BackupEntry) {
   const { template = '', nodes = [], rules = [], inboundRules = [], ...unknown } = entry.content;
@@ -43,6 +50,11 @@ export async function exportBackup(snapshot: WorkspaceSnapshot, vault: RemoteSto
     } });
   }
   const entities = snapshot.metadata.entities;
+  let cachedLoader: Promise<(path: string, id: string) => Promise<RemoteSource>> | undefined;
+  const loadSource = (path: string, id: string) => {
+    cachedLoader ??= vault!.sourceLoader(snapshot.workspaceId);
+    return cachedLoader.then(loader => loader(path, id));
+  };
   for (const kind of ['nodes', 'templates'] as const) {
     if (!modules.includes(kind)) continue;
     const assets = Object.values(snapshot.assets[kind]).sort((a, b) =>
@@ -56,7 +68,13 @@ export async function exportBackup(snapshot: WorkspaceSnapshot, vault: RemoteSto
         entries.push({ section: kind === 'nodes' ? 'Nodes' : 'Templates', name, note, content });
         continue;
       }
-      const source = await vault?.source(snapshot.workspaceId, asset.path, remote.bindingId);
+      const source = vault ? await loadSource(asset.path, remote.bindingId) : undefined;
+      if (kind === 'templates') {
+        entries.push({ section: 'RemoteTemplates', name, note, content: {
+          ...source, intervalHours: remote.intervalHours,
+        } });
+        continue;
+      }
       const extra = { ...content };
       delete extra.outbounds;
       delete extra.inbounds;
@@ -91,13 +109,14 @@ export async function prepareUndo(current: WorkspaceRead<WorkspaceSnapshot>, tar
   const issues: BackupPreview['issues'] = [];
   const subscriptions = new Map(original.entries.filter(e => e.section === 'Subscriptions').map(e => [e.name, e]));
   for (const entry of data.entries) {
-    if (entry.section !== 'Subscriptions') continue;
-    const path = assetPath('nodes', entry.name);
+    if (!isRemoteEntry(entry)) continue;
+    const kind = moduleOf(entry.section);
+    const path = assetPath(kind, entry.name);
     const previous = target.metadata.entities[path].editor!.remoteSubscription!;
     const active = current.snapshot.metadata.entities[path]?.editor?.remoteSubscription;
     if (active?.bindingId !== previous.bindingId) {
       issues.push({ line: 0, node: entry.name, code: 'credential' });
-    } else if ((previous.tagPrefix ?? '') !== (active.tagPrefix ?? '')) {
+    } else if (entry.section === 'Subscriptions' && (previous.tagPrefix ?? '') !== (active.tagPrefix ?? '')) {
       try {
         const source = await vault.source(current.workspaceId, path, active.bindingId);
         Object.assign(entry.content, source);
@@ -122,7 +141,7 @@ export function compareBackup(current: Backup,
   if (issues.length) return { preview, data, unchanged };
   const original = new Map(current.entries.map(entry => [entryKey(entry), entry]));
   const targets = new Set(data.entries.map(e => e.section === 'Configs' ? profilePath(e.name)
-    : assetPath(e.section === 'Templates' ? 'templates' : 'nodes', e.name)));
+    : assetPath(moduleOf(e.section), e.name)));
   for (const kind of ['nodes', 'templates'] as const) {
     if (!modules.includes(kind)) for (const asset of Object.values(snapshot.assets[kind])) targets.add(asset.path);
   }
@@ -149,6 +168,11 @@ export function compareBackup(current: Backup,
         if (source.intervalHours && ++automatic > MAX_AUTO_SUBSCRIPTIONS) issues.push({ line, code: 'limit' });
         if (source.extra && ('outbounds' in source.extra || 'inbounds' in source.extra)) throw new Error();
         nodeSetSchema.parse({ ...source.extra, inbounds: source.inbounds });
+        entry.content = source;
+      } else if (entry.section === 'RemoteTemplates') {
+        const source = !locations && !('url' in entry.content) ? retainedTemplateSource.parse(entry.content) : templateSourceSchema.parse(entry.content);
+        if ('url' in source && typeof source.url === 'string') validateURL(source.url);
+        if (source.intervalHours && ++automatic > MAX_AUTO_SUBSCRIPTIONS) issues.push({ line, code: 'limit' });
         entry.content = source;
       } else {
         if (entry.section === 'Nodes') nodeSetSchema.parse(entry.content);
@@ -196,9 +220,11 @@ export async function restoreBackup(services: RemoteServices, current: Workspace
       nodes: modules.includes('nodes') ? {} : snapshot.assets.nodes,
       templates: modules.includes('templates') ? {} : snapshot.assets.templates,
     }, metadata: { schemaVersion: 1, entities } };
-  const prior = new Map(original.entries.filter(e => e.section === 'Subscriptions').map(e => [entryKey(e), e]));
+  const prior = new Map(original.entries.filter(isRemoteEntry).map(e => [entryKey(e), e]));
   const staged: { path: string; id: string; source: RemoteSource }[] = [];
   const counts = { configs: 0, templates: 0, nodes: 0 };
+  const pendingDownloads: Array<() => Promise<void>> = [];
+
   for (const entry of data.entries) {
     const kind = moduleOf(entry.section);
     const path = assetPath(kind, entry.name);
@@ -216,7 +242,6 @@ export async function restoreBackup(services: RemoteServices, current: Workspace
       next.assets[kind][entry.name] = snapshot.assets[kind][entry.name];
       continue;
     }
-    let content = entry.content as JsonAsset['content'];
     if (entry.section === 'Subscriptions') {
       const input = 'url' in entry.content ? sourceSchema.parse(entry.content) : undefined;
       const { tagPrefix, intervalHours, inbounds, extra } = input ?? retainedSource.parse(entry.content);
@@ -231,22 +256,75 @@ export async function restoreBackup(services: RemoteServices, current: Workspace
         if (!input) throw new InvalidAssetMetadataError();
         config = { bindingId: crypto.randomUUID(), host: new URL(input.url).host, intervalHours, tagPrefix };
       }
-      let outbounds: unknown;
       if (rebuild) {
         if (!input) throw new InvalidAssetMetadataError();
         const source = { url: input.url, userAgent: input.userAgent };
         if (replace) staged.push({ path, id: config.bindingId, source });
-        const result = await convertSource(services.download, source, tagPrefix);
-        outbounds = result.outbounds;
-        Object.assign(config, result.stats, { lastUpdatedAt: now, lastStatus: 'ok', subscriptionInfo: result.subscriptionInfo });
-        delete config.lastErrorCode;
+        pendingDownloads.push(async () => {
+          const result = await convertSource(services.download, source, tagPrefix);
+          Object.assign(config, result.stats, { lastUpdatedAt: now, lastStatus: 'ok', subscriptionInfo: result.subscriptionInfo });
+          delete config.lastErrorCode;
+          const content = nodeSetSchema.parse({ ...extra, ...(inbounds ? { inbounds } : {}), outbounds: result.outbounds }) as JsonAsset['content'];
+          next.assets.nodes[entry.name] = { path, content };
+        });
       } else {
-        outbounds = (snapshot.assets.nodes[entry.name].content as Record<string, unknown>).outbounds;
+        const outbounds = (snapshot.assets.nodes[entry.name].content as Record<string, unknown>).outbounds;
+        const content = nodeSetSchema.parse({ ...extra, ...(inbounds ? { inbounds } : {}), outbounds }) as JsonAsset['content'];
+        next.assets.nodes[entry.name] = { path, content };
       }
-      content = nodeSetSchema.parse({ ...extra, ...(inbounds ? { inbounds } : {}), outbounds }) as JsonAsset['content'];
       meta.editor = { remoteSubscription: config };
+      continue;
     }
-    next.assets[kind][entry.name] = { path, content };
+    if (entry.section === 'RemoteTemplates') {
+      const input = 'url' in entry.content ? templateSourceSchema.parse(entry.content) : undefined;
+      const { intervalHours } = input ?? retainedTemplateSource.parse(entry.content);
+      const old = former?.editor?.remoteSubscription;
+      const before = prior.get(entryKey(entry));
+      const replace = !old || before?.content.url !== input?.url || before?.content.userAgent !== input?.userAgent;
+      let config: RemoteSubscription;
+      if (old && !replace) {
+        config = {
+          bindingId: old.bindingId,
+          host: old.host,
+          intervalHours,
+          ...(old.lastUpdatedAt ? { lastUpdatedAt: old.lastUpdatedAt } : {}),
+          ...(old.lastStatus ? { lastStatus: old.lastStatus } : {}),
+          ...(old.lastErrorCode ? { lastErrorCode: old.lastErrorCode } : {}),
+        };
+        next.assets.templates[entry.name] = { path, content: snapshot.assets.templates[entry.name].content };
+      } else {
+        if (!input) throw new InvalidAssetMetadataError();
+        config = { bindingId: crypto.randomUUID(), host: new URL(input.url).host, intervalHours };
+        const source = { url: input.url, userAgent: input.userAgent };
+        staged.push({ path, id: config.bindingId, source });
+        pendingDownloads.push(async () => {
+          const result = await convertTemplateSource(services.download, source);
+          config.lastUpdatedAt = now;
+          config.lastStatus = 'ok';
+          next.assets.templates[entry.name] = { path, content: result.content as JsonAsset['content'] };
+        });
+      }
+      meta.editor = { remoteSubscription: config };
+      continue;
+    }
+    next.assets[kind][entry.name] = { path, content: entry.content as JsonAsset['content'] };
+  }
+  if (pendingDownloads.length) {
+    const queue = pendingDownloads.values();
+    let firstError: unknown;
+    let failed = false;
+    await Promise.all(Array.from({ length: Math.min(4, pendingDownloads.length) }, async () => {
+      while (!failed) {
+        const nextTask = queue.next();
+        if (nextTask.done) return;
+        try { await nextTask.value(); }
+        catch (error) {
+          failed = true;
+          firstError = error;
+        }
+      }
+    }));
+    if (failed) throw firstError;
   }
   for (const item of next.profiles) {
     if (!item.templateUrl) continue;
@@ -260,11 +338,15 @@ export async function restoreBackup(services: RemoteServices, current: Workspace
     for (const item of staged) await vault.stage(workspaceId, item.path, item.id, item.source);
     await services.workspaceStore.publish({ workspaceId, expectedRevision: revision, expectedHeadEtag: headEtag, snapshot: next });
   } catch (error) {
-    const latest = await services.workspaceStore.read(workspaceId);
-    for (const item of staged) {
-      if (latest.snapshot.metadata.entities[item.path]?.editor?.remoteSubscription?.bindingId !== item.id) {
-        await vault.discard(workspaceId, item.path, item.id);
+    try {
+      const latest = await services.workspaceStore.read(workspaceId);
+      for (const item of staged) {
+        if (latest.snapshot.metadata.entities[item.path]?.editor?.remoteSubscription?.bindingId !== item.id) {
+          await vault.discard(workspaceId, item.path, item.id);
+        }
       }
+    } catch {
+      // Preserve original publish/stage error.
     }
     throw error;
   }

@@ -86,7 +86,8 @@ export function AppShell() {
     title: t('workspace.logoutTitle'),
     children: <Text size="sm">{t('workspace.logoutMessage')}</Text>,
     labels: { confirm: t('nav.logout'), cancel: t('common.cancel') },
-    confirmProps: { color: 'red' },
+    confirmProps: { color: 'red', h: 44 },
+    cancelProps: { h: 44 },
     centered: true,
     onConfirm: () => {
       clearApplicationSession();

@@ -24,7 +24,9 @@ export class HttpError extends Error {
 }
 
 export function toErrorResponse(error: unknown, requestId?: string): Response {
-  if (error instanceof RemoteError) return errorResponse('Remote subscription failed', 422, error.code, requestId);
+  if (error instanceof RemoteError) {
+    return errorResponse('Remote subscription failed', error.code === 'REMOTE_URL' ? 400 : 422, error.code, requestId);
+  }
   if (error instanceof InvalidAssetMetadataError) {
     return errorResponse('Invalid or ambiguous asset metadata', 400, 'VALIDATION_FAILED', requestId);
   }

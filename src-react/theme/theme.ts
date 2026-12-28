@@ -1,4 +1,13 @@
-import { createTheme, localStorageColorSchemeManager, virtualColor, type CSSVariablesResolver } from '@mantine/core';
+import {
+  createTheme,
+  localStorageColorSchemeManager,
+  Menu,
+  Modal,
+  SegmentedControl,
+  Tooltip,
+  virtualColor,
+  type CSSVariablesResolver,
+} from '@mantine/core';
 
 export const colorSchemeManager = localStorageColorSchemeManager({
   key: 'sing-sub.appearance',
@@ -20,13 +29,44 @@ export const theme = createTheme({
   },
   cursorType: 'pointer',
   respectReducedMotion: true,
+  components: {
+    Modal: Modal.extend({
+      defaultProps: {
+        centered: true,
+        transitionProps: { transition: 'fade', duration: 120 },
+        closeButtonProps: { size: 44 },
+      },
+    }),
+    Menu: Menu.extend({
+      defaultProps: {
+        transitionProps: { transition: 'pop', duration: 120 },
+      },
+    }),
+    Tooltip: Tooltip.extend({
+      defaultProps: {
+        transitionProps: { transition: 'fade', duration: 100 },
+      },
+    }),
+    SegmentedControl: SegmentedControl.extend({
+      defaultProps: {
+        transitionDuration: 120,
+      },
+    }),
+  },
 });
 
 export const cssVariablesResolver: CSSVariablesResolver = () => ({
   variables: {},
-  light: {},
+  light: {
+    '--entity-card-bg': 'var(--mantine-color-body)',
+    '--entity-card-hover-border': 'color-mix(in srgb, var(--mantine-primary-color-filled) 45%, var(--mantine-color-default-border))',
+    '--entity-card-hover-shadow': '0 4px 14px color-mix(in srgb, var(--mantine-color-black) 6%, transparent)',
+  },
   dark: {
     '--app-shell-background': 'var(--mantine-color-dark-8)',
+    '--entity-card-bg': 'color-mix(in srgb, var(--mantine-color-dark-6) 38%, var(--mantine-color-body))',
+    '--entity-card-hover-border': 'color-mix(in srgb, var(--mantine-primary-color-filled) 55%, var(--mantine-color-default-border))',
+    '--entity-card-hover-shadow': '0 6px 18px color-mix(in srgb, var(--mantine-color-black) 28%, transparent)',
     '--mantine-color-brand-light': 'color-mix(in srgb, var(--mantine-color-brand-4) 15%, transparent)',
     '--mantine-color-brand-light-hover': 'color-mix(in srgb, var(--mantine-color-brand-4) 22%, transparent)',
     '--mantine-color-brand-light-color': 'var(--mantine-color-brand-4)',

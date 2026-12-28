@@ -6,25 +6,6 @@ import {
 import { canonicalJson } from '../domain/revisions/canonical-json';
 import { InvalidAssetMetadataError } from '../application/errors/asset-errors';
 
-// TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-// Only mutate freshly decoded storage documents, never business JSON.
-export function stripRetiredMetadata(metadata: unknown) {
-  if (!isRecord(metadata) || !isRecord(metadata.entities)) return metadata;
-  for (const [path, entry] of Object.entries(metadata.entities)) {
-    if (!isRecord(entry)) continue;
-    if (path.startsWith('sing-sub/templates/')) delete entry.display;
-    if (isRecord(entry.editor) && 'annotations' in entry.editor) {
-      delete entry.editor.annotations;
-      if (!Object.keys(entry.editor).length) delete entry.editor;
-    }
-  }
-  return metadata;
-}
-
 export function profilePath(name: string): string { return `sing-sub/configs/${name}.json`; }
 export function pureProfile(profile: Profile | ProfileDefinition): ProfileDefinition {
   // Destructure only known management fields; preserve business field order.

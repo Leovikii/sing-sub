@@ -56,7 +56,7 @@ export function BootstrapBoundary() {
       <Center mih="100dvh" p="md">
         <Alert color="red" title={title} maw={440}>
           {diagnostic && <Text size="xs" style={{ overflowWrap: 'anywhere' }}>{diagnostic}</Text>}
-          <Button mt="md" variant="light" onClick={() => window.location.reload()}>
+          <Button mt="md" mih={44} variant="light" onClick={() => window.location.reload()}>
             {t('auth.retryInitialize')}
           </Button>
         </Alert>

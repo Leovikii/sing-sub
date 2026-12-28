@@ -7,7 +7,6 @@ import { canonicalJson } from '../../domain/revisions/canonical-json';
 import { r2ObjectKeys } from './r2-object-keys';
 import type { R2BucketPort } from './r2-workspace-store';
 
-const exportSchema = z.strictObject({ sourceRevision: z.string().min(1).max(128), exportedAt: z.iso.datetime() });
 const observationsSchema = z.record(z.uuid(), remoteSubscriptionSchema.extend({ lastCheckedAt: z.iso.datetime() }));
 const remoteDomain = 'sing-sub:remote-subscription:v1';
 const encoder = new TextEncoder();
@@ -22,48 +21,29 @@ function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
 }
 
 export class R2PrivateMetadataStore implements RemoteStore {
+  private readonly derivedKeys = new Map<string, Promise<CryptoKey>>();
+
   constructor(private readonly bucket: R2BucketPort, private readonly secret: string) {}
 
-  // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-  async finishMigration(workspaceId: string) {
-    const credentials = r2ObjectKeys.privateCredentials(workspaceId);
-    const checks = r2ObjectKeys.remoteChecks(workspaceId);
-    for (const key of [credentials, checks]) {
-      const object = await this.bucket.get(key);
-      if (!object) continue;
-      const document = JSON.parse(await object.text());
-      let changed = false;
-      if (key === credentials) {
-        if (document.workspaceId !== workspaceId) throw new RemoteError('REMOTE_CREDENTIAL');
-        if (Object.hasOwn(document, 'github')) {
-          delete document.github;
-          changed = true;
-        }
-        storedCredentialsSchema.parse(document);
-      } else {
-        for (const entry of Object.values(document) as Record<string, unknown>[]) {
-          if (!Object.hasOwn(entry, 'enabled')) continue;
-          if (typeof entry.enabled !== 'boolean') throw new RemoteError('REMOTE_CREDENTIAL');
-          if (!entry.enabled) entry.intervalHours = 0;
-          delete entry.enabled;
-          changed = true;
-        }
-        observationsSchema.parse(document);
-      }
-      if (changed && !await this.bucket.put(key, canonicalJson(document), {
-        onlyIf: { etagMatches: object.etag }, httpMetadata: { contentType: 'application/json; charset=utf-8' },
-      })) throw new WorkspaceConflictError('private', 'changed');
-    }
-  }
-
-  private async credentialKey(workspaceId: string, domain: string): Promise<CryptoKey> {
+  private credentialKey(workspaceId: string, domain: string): Promise<CryptoKey> {
+    const cacheKey = workspaceId + '\0' + domain;
+    const cached = this.derivedKeys.get(cacheKey);
+    if (cached) return cached;
     const input = encoder.encode(this.secret);
-    if (input.byteLength < 32) throw new Error('Credential encryption requires a Worker signing secret of at least 32 bytes');
-    const material = await crypto.subtle.importKey('raw', input, 'HKDF', false, ['deriveKey']);
-    return crypto.subtle.deriveKey(
-      { name: 'HKDF', hash: 'SHA-256', salt: encoder.encode(workspaceId), info: encoder.encode(domain) },
-      material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'],
-    );
+    if (input.byteLength < 32) {
+      return Promise.reject(new Error('Credential encryption requires a Worker signing secret of at least 32 bytes'));
+    }
+    const derived = crypto.subtle.importKey('raw', input, 'HKDF', false, ['deriveKey'])
+      .then(material => crypto.subtle.deriveKey(
+        { name: 'HKDF', hash: 'SHA-256', salt: encoder.encode(workspaceId), info: encoder.encode(domain) },
+        material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'],
+      ))
+      .catch(error => {
+        this.derivedKeys.delete(cacheKey);
+        throw error;
+      });
+    this.derivedKeys.set(cacheKey, derived);
+    return derived;
   }
 
   async sealDav(workspace: string, directory: string, authorization: string) {
@@ -83,11 +63,11 @@ export class R2PrivateMetadataStore implements RemoteStore {
   }
 
   // Preserve unrelated encrypted subscriptions during partial updates.
-  private async change<T>(key: string, schema: z.ZodType<T>, initial: () => NoInfer<T>, mutate: (value: T) => void) {
+  private async change<T>(key: string, schema: z.ZodType<T>, initial: () => NoInfer<T>, mutate: (value: T) => boolean | void) {
     for (let attempt = 0; attempt < 4; attempt++) {
       const object = await this.bucket.get(key);
       const document = object ? schema.parse(JSON.parse(await object.text())) : initial();
-      mutate(document);
+      if (mutate(document) === false) return;
       const written = await this.bucket.put(key, canonicalJson(schema.parse(document)), {
         onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: '*' },
         httpMetadata: { contentType: 'application/json; charset=utf-8' },
@@ -97,24 +77,15 @@ export class R2PrivateMetadataStore implements RemoteStore {
     throw new WorkspaceConflictError('private', 'changed');
   }
 
-  async lastExport(workspaceId: string) {
-    const object = await this.bucket.get(r2ObjectKeys.lastExport(workspaceId));
-    return object ? exportSchema.parse(JSON.parse(await object.text())) : null;
-  }
-
-  async recordExport(workspaceId: string, sourceRevision: string, exportedAt: string) {
-    const record = { sourceRevision, exportedAt };
-    await this.change(r2ObjectKeys.lastExport(workspaceId), exportSchema, () => record, current => {
-      if (current.exportedAt <= exportedAt) Object.assign(current, record);
-    });
-  }
-
-  private async changeSources(workspaceId: string, mutate: (sources: NonNullable<PrivateCredentials['remoteSubscriptions']>) => void) {
+  private async changeSources(workspaceId: string, mutate: (sources: NonNullable<PrivateCredentials['remoteSubscriptions']>) => boolean | void) {
     await this.change(r2ObjectKeys.privateCredentials(workspaceId), storedCredentialsSchema,
       () => ({ schemaVersion: 1 as const, workspaceId, updatedAt: new Date().toISOString() }), document => {
         if (document.workspaceId !== workspaceId) throw new RemoteError('REMOTE_CREDENTIAL');
-        mutate(document.remoteSubscriptions ??= {});
-        if (!Object.keys(document.remoteSubscriptions).length) delete document.remoteSubscriptions;
+        const nextSources = document.remoteSubscriptions ?? {};
+        if (mutate(nextSources) === false) return false;
+        if (Object.keys(nextSources).length) document.remoteSubscriptions = nextSources;
+        else delete document.remoteSubscriptions;
+        document.updatedAt = new Date().toISOString();
       });
   }
 
@@ -128,18 +99,33 @@ export class R2PrivateMetadataStore implements RemoteStore {
     });
   }
 
-  async source(workspace: string, path: string, id: string): Promise<RemoteSource> {
+  async sourceLoader(workspace: string): Promise<(path: string, id: string) => Promise<RemoteSource>> {
+    let stored: PrivateCredentials | null = null;
     try {
       const object = await this.bucket.get(r2ObjectKeys.privateCredentials(workspace));
-      const stored = object && storedCredentialsSchema.parse(JSON.parse(await object.text()));
-      const record = stored?.remoteSubscriptions?.[path]?.[id];
-      if (!record || stored?.workspaceId !== workspace) throw new Error();
-      const key = await this.credentialKey(workspace, remoteDomain);
-      const additionalData = encoder.encode(JSON.stringify([remoteDomain, workspace, path, id]));
-      const bytes = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decodeBase64(record.iv), additionalData },
-        key, decodeBase64(record.ciphertext));
-      return JSON.parse(new TextDecoder().decode(bytes)) as RemoteSource;
-    } catch { throw new RemoteError('REMOTE_CREDENTIAL'); }
+      if (object) {
+        const parsed = storedCredentialsSchema.parse(JSON.parse(await object.text()));
+        if (parsed.workspaceId !== workspace) throw new Error();
+        stored = parsed;
+      }
+    } catch {
+      return async () => { throw new RemoteError('REMOTE_CREDENTIAL'); };
+    }
+    return async (path: string, id: string): Promise<RemoteSource> => {
+      try {
+        const record = stored?.remoteSubscriptions?.[path]?.[id];
+        if (!record) throw new Error();
+        const key = await this.credentialKey(workspace, remoteDomain);
+        const additionalData = encoder.encode(JSON.stringify([remoteDomain, workspace, path, id]));
+        const bytes = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decodeBase64(record.iv), additionalData },
+          key, decodeBase64(record.ciphertext));
+        return JSON.parse(new TextDecoder().decode(bytes)) as RemoteSource;
+      } catch { throw new RemoteError('REMOTE_CREDENTIAL'); }
+    };
+  }
+
+  async source(workspace: string, path: string, id: string): Promise<RemoteSource> {
+    return (await this.sourceLoader(workspace))(path, id);
   }
 
   async discard(workspace: string, path: string, id: string) {
@@ -163,23 +149,41 @@ export class R2PrivateMetadataStore implements RemoteStore {
         const object = await this.bucket.get(key);
         if (!object) continue;
         const { path, id } = z.strictObject({ path: z.string(), id: z.uuid() }).parse(JSON.parse(await object.text()));
-        if (key !== prefix + id || active.has(id)) continue;
+        if (key !== prefix + id) continue;
+        if (active.has(id)) {
+          await this.bucket.delete(key);
+          continue;
+        }
         await this.removeBinding(workspace, path, id);
         await this.bucket.delete(key);
       } catch {
         logEvent('warn', { operation: 'subscription.cleanup', reason: 'retry' });
       }
     }
+    await this.change(r2ObjectKeys.remoteChecks(workspace), observationsSchema, () => ({}), states => {
+      let pruned = false;
+      for (const id of Object.keys(states)) {
+        if (!active.has(id)) {
+          delete states[id];
+          pruned = true;
+        }
+      }
+      return pruned;
+    }).catch(() => {
+      logEvent('warn', { operation: 'subscription.cleanup', reason: 'checks-prune' });
+    });
   }
 
   private async removeBinding(workspace: string, path: string, id: string) {
     await this.changeSources(workspace, sources => {
-      if (!sources[path]) return;
+      if (!sources[path] || !Object.hasOwn(sources[path], id)) return false;
       delete sources[path][id];
       if (!Object.keys(sources[path]).length) delete sources[path];
     });
-    await this.change(r2ObjectKeys.remoteChecks(workspace), observationsSchema, () => ({}),
-      states => { delete states[id]; });
+    await this.change(r2ObjectKeys.remoteChecks(workspace), observationsSchema, () => ({}), states => {
+      if (!Object.hasOwn(states, id)) return false;
+      delete states[id];
+    });
   }
 
   async observations(workspace: string) {
@@ -190,9 +194,14 @@ export class R2PrivateMetadataStore implements RemoteStore {
   async observe(workspace: string, updates: Record<string, RemoteSubscription>) {
     await this.change(r2ObjectKeys.remoteChecks(workspace), observationsSchema, () => ({}),
       states => {
+        let changed = false;
         for (const [id, update] of Object.entries(updates)) {
-          if ((states[id]?.lastCheckedAt ?? '') <= (update.lastCheckedAt ?? '')) states[id] = { ...update, lastCheckedAt: update.lastCheckedAt! };
+          if ((states[id]?.lastCheckedAt ?? '') <= (update.lastCheckedAt ?? '')) {
+            states[id] = { ...update, lastCheckedAt: update.lastCheckedAt! };
+            changed = true;
+          }
         }
+        return changed;
       });
   }
 }

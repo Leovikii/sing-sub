@@ -26,7 +26,7 @@ export function SettingsLayout() {
           {sections.map(item => <Tabs.Tab className={classes.tab} key={item} value={item}>{t(`nav.${item}`)}</Tabs.Tab>)}
         </Tabs.List>
         {sections.map(item => (
-          <Tabs.Panel key={item} value={item} tabIndex={0} pt="md">
+          <Tabs.Panel className={classes.panel} key={item} value={item} tabIndex={0} pt="md">
             {item === section && <Outlet />}
           </Tabs.Panel>
         ))}

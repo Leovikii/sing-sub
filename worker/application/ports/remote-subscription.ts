@@ -15,6 +15,7 @@ export type Downloader = (source: RemoteSource) => Promise<Download>;
 
 export interface RemoteStore {
   source(workspace: string, path: string, id: string): Promise<RemoteSource>;
+  sourceLoader(workspace: string): Promise<(path: string, id: string) => Promise<RemoteSource>>;
   stage(workspace: string, path: string, id: string, source: RemoteSource): Promise<void>;
   discard(workspace: string, path: string, id: string): Promise<void>;
   observations(workspace: string): Promise<Record<string, RemoteSubscription>>;

@@ -14,19 +14,21 @@ export function EntityEditorHeader({
   noteInputProps: TextInputProps;
 }) {
   return (
-    <Modal.Header data-testid="entity-editor-header">
-      <Group gap="xs" wrap="nowrap" flex={1} miw={0} mih={36} me="xs">
-        <Badge size="sm" variant="light" flex="0 0 auto">{kind}</Badge>
+    <Modal.Header data-testid="entity-editor-header" style={{ alignItems: mode === 'edit' ? 'flex-start' : 'center' }}>
+      <Group gap="xs" wrap="nowrap" align={mode === 'edit' ? 'flex-start' : 'center'} flex={1} miw={0} mih={44} me="xs">
+        <Badge size="sm" variant="light" flex="0 0 auto" mt={mode === 'edit' ? 10 : undefined}>{kind}</Badge>
         {mode === 'edit' ? (
           <>
             <TextInput
               size="sm" flex="1 1 10rem" miw={0}
               aria-label={nameLabel} placeholder={nameLabel}
+              styles={{ input: { minHeight: 44 } }}
               {...nameInputProps}
             />
             <TextInput
               size="sm" flex="1 1 10rem" miw={0}
               aria-label={noteLabel} placeholder={noteLabel}
+              styles={{ input: { minHeight: 44 } }}
               {...noteInputProps}
             />
           </>
@@ -49,7 +51,7 @@ export function EntityEditorHeader({
           </>
         )}
       </Group>
-      <Modal.CloseButton aria-label={closeLabel} flex="0 0 auto" />
+      <Modal.CloseButton size={44} aria-label={closeLabel} flex="0 0 auto" />
     </Modal.Header>
   );
 }

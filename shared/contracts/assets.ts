@@ -30,10 +30,11 @@ export interface PutFileResult {
   content?: string;
 }
 
-export type RemoteInput = { url?: string; path?: string; rawText?: string; userAgent?: string; tagPrefix?: string };
+export type RemoteInput = { kind?: 'nodes' | 'templates'; url?: string; path?: string; rawText?: string; userAgent?: string; tagPrefix?: string };
+export type RemoteTemplatePreview = { content: Record<string, unknown> };
 export type RemoteWrite = { path: string; oldPath?: string; expectedRevision: string; note?: string };
 export type RemoteStats = { stats: { nodeCount: number; skippedCount: number }; subscriptionInfo?: RemoteSubscription['subscriptionInfo'] };
-export type RemoteBinding = RemoteWrite & Omit<RemoteInput, 'rawText'> & {
+export type RemoteBinding = RemoteWrite & Omit<RemoteInput, 'rawText' | 'kind'> & {
   intervalHours?: RemoteSubscription['intervalHours'];
   createOnly?: boolean;
 };

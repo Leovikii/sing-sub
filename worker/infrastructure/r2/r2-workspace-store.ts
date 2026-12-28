@@ -1,5 +1,3 @@
-// TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-import { upgradeV5 } from './legacy-v5';
 import { persistCurrentWorkspace, projectWorkspace } from '../../lib/workspace-metadata';
 import type { R2PutOptions } from '@cloudflare/workers-types';
 import {
@@ -56,13 +54,7 @@ export interface R2BucketPort {
   }>;
 }
 
-// TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-export class MigrationPendingError extends Error {}
-
 interface LoadedHead {
-  // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-  legacy: boolean;
-  pending: boolean;
   document: WorkspaceHeadDocument;
   etag: string;
   tokenVersion?: number;
@@ -91,59 +83,68 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
     return this.readCurrent(await this.readHead(workspaceId));
   }
 
-  async readHead(workspaceId: string) {
-    const head = await this.loadHead(workspaceId);
-    // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-    if (head.legacy || head.pending) throw new MigrationPendingError();
-    return head;
+  async readHead(workspaceId: string): Promise<LoadedHead> {
+    const object = await this.bucket.get(r2ObjectKeys.head(workspaceId));
+    if (!object) throw new WorkspaceNotFoundError(workspaceId);
+    let source: unknown;
+    try {
+      source = JSON.parse(await object.text());
+    } catch {
+      throw new WorkspaceStorageCorruptError('Head is not valid JSON');
+    }
+    const parsed = workspaceHeadSchema.safeParse(source);
+    if (!parsed.success || parsed.data.workspaceId !== workspaceId) {
+      throw new WorkspaceStorageCorruptError('Head schema or workspace ID is invalid');
+    }
+    const encodedVersion = object.customMetadata?.tokenVersion;
+    const tokenVersion = encodedVersion === undefined ? undefined : Number(encodedVersion);
+    if (encodedVersion !== undefined && (!/^\d+$/.test(encodedVersion) || !Number.isSafeInteger(tokenVersion))) {
+      throw new WorkspaceStorageCorruptError('Head token version is invalid');
+    }
+    const { undoRevision, undoAt } = object.customMetadata ?? {};
+    let undo: UndoTarget | undefined;
+    if (undoRevision !== undefined || undoAt !== undefined) {
+      if (!undoRevision || !workspaceHeadSchema.shape.currentRevision.safeParse(undoRevision).success ||
+          undoRevision === parsed.data.currentRevision || !undoAt || !workspaceHeadSchema.shape.updatedAt.safeParse(undoAt).success) {
+        throw new WorkspaceStorageCorruptError('Invalid undo metadata');
+      }
+      undo = { undoRevision, undoAt };
+    }
+    return { document: parsed.data, etag: object.etag, tokenVersion, undo };
   }
 
-  // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-  async bootstrap(workspaceId: string, finish: () => Promise<void>) {
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const head = await this.loadHead(workspaceId);
-      const current = await this.readCurrent(head);
-      if (!head.legacy && !head.pending) return current;
-      const snapshot = current.snapshot;
-      if (head.legacy) {
-        snapshot.revisionId = crypto.randomUUID();
-        snapshot.previousRevisionId = null;
-        snapshot.createdAt = new Date().toISOString();
-      } else {
-        await finish();
-      }
-      const stored = this.validateSnapshot(workspaceId, snapshot, null);
-      const { body, hash } = await this.serializeSnapshot(stored);
-      if (head.legacy) await this.putImmutableRevision(stored, body, hash);
-      const next = head.legacy ? this.createHead(stored, hash) : head.document;
-      try {
-        await this.bucket.put(r2ObjectKeys.head(workspaceId), canonicalJson(next),
-          this.jsonPutOptions({ etagMatches: head.etag }, {
-            tokenVersion: String(snapshot.settings.tokenVersion),
-            ...(head.legacy ? { migrating: 'v5' } : {}),
-          }));
-      } catch (error) {
-        if ((await this.loadHead(workspaceId)).etag === head.etag) throw error;
-      }
-      // Re-read the winner after success, a lost response, or a competing initializer.
+  async authorizeSubscription(workspaceId: string, authorize: (tokenVersion: number) => Promise<boolean>): Promise<{
+    workspaceId: string;
+    revision: string;
+    loadSnapshot: () => Promise<WorkspaceRead<WorkspaceSnapshot>>;
+  } | null> {
+    const head = await this.readHead(workspaceId);
+    if (head.tokenVersion !== undefined) {
+      if (!(await authorize(head.tokenVersion))) return null;
+      return {
+        workspaceId,
+        revision: head.document.currentRevision,
+        loadSnapshot: () => this.readCurrent(head),
+      };
     }
-    return this.read(workspaceId);
+    const workspace = await this.readCurrent(head);
+    if (!(await authorize(workspace.snapshot.settings.tokenVersion))) return null;
+    return {
+      workspaceId,
+      revision: workspace.revision,
+      loadSnapshot: async () => workspace,
+    };
   }
 
   async readForSubscription(workspaceId: string, authorize: (tokenVersion: number) => Promise<boolean>) {
-    const head = await this.loadHead(workspaceId);
-    if (head.tokenVersion !== undefined && !(await authorize(head.tokenVersion))) return null;
-    const workspace = await this.readCurrent(head);
-    if (head.tokenVersion === undefined && !(await authorize(workspace.snapshot.settings.tokenVersion))) return null;
-    return workspace;
+    const authorized = await this.authorizeSubscription(workspaceId, authorize);
+    return authorized ? authorized.loadSnapshot() : null;
   }
 
   async readCurrent(head: LoadedHead): Promise<WorkspaceRead<WorkspaceSnapshot>> {
     const { workspaceId } = head.document;
-    // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-    const raw = await this.loadRevisionDocument(workspaceId, head.document.currentRevision, head.document.contentHash, head.legacy);
-    // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-    const snapshot = this.parseSnapshot(head.legacy ? upgradeV5(raw) : raw, workspaceId, head.document.currentRevision);
+    const raw = await this.loadRevisionDocument(workspaceId, head.document.currentRevision, head.document.contentHash);
+    const snapshot = this.parseSnapshot(raw, workspaceId, head.document.currentRevision);
     if (snapshot.previousRevisionId !== head.document.previousRevision) throw new WorkspaceStorageCorruptError('Invalid revision chain');
     if (head.tokenVersion !== undefined && snapshot.settings.tokenVersion !== head.tokenVersion) {
       throw new WorkspaceStorageCorruptError('Head token version does not match current revision');
@@ -156,9 +157,8 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
     return projectWorkspace(raw);
   }
 
-  private async loadRevisionDocument(workspaceId: string, revisionId: string, expectedHash?: string, legacy = false): Promise<unknown> {
-    // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-    const object = await this.bucket.get((legacy ? r2ObjectKeys.legacyRevision : r2ObjectKeys.revision)(workspaceId, revisionId));
+  private async loadRevisionDocument(workspaceId: string, revisionId: string, expectedHash?: string): Promise<unknown> {
+    const object = await this.bucket.get(r2ObjectKeys.revision(workspaceId, revisionId));
     if (!object) throw new WorkspaceRevisionNotFoundError(workspaceId, revisionId);
     const source = await object.text();
     let raw: unknown;
@@ -200,49 +200,16 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
       );
     } catch (error) {
       // A lost response can follow a successful conditional write.
-      const committed = await this.read(command.workspaceId);
-      if (committed.revision !== snapshot.revisionId) throw error;
-      return { revision: committed.revision, previousRevision: command.expectedRevision };
+      const committed = await this.readHead(command.workspaceId);
+      if (committed.document.currentRevision !== snapshot.revisionId) throw error;
+      return { revision: committed.document.currentRevision, previousRevision: command.expectedRevision };
     }
     if (!updated) {
-      const latest = await this.loadHead(command.workspaceId);
+      const latest = await this.readHead(command.workspaceId);
       throw new WorkspaceConflictError(command.expectedRevision, latest.document.currentRevision);
     }
 
     return { revision: snapshot.revisionId, previousRevision: command.expectedRevision };
-  }
-
-  private async loadHead(workspaceId: string): Promise<LoadedHead> {
-    const object = await this.bucket.get(r2ObjectKeys.head(workspaceId));
-    if (!object) throw new WorkspaceNotFoundError(workspaceId);
-    let source: unknown;
-    try {
-      source = JSON.parse(await object.text());
-    } catch {
-      throw new WorkspaceStorageCorruptError('Head is not valid JSON');
-    }
-    // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-    const legacy = !!source && typeof source === 'object' && 'schemaVersion' in source && source.schemaVersion === 1;
-    const pending = object.customMetadata?.migrating === 'v5';
-    const parsed = workspaceHeadSchema.safeParse(legacy ? { ...source as object, schemaVersion: 2 } : source);
-    if (!parsed.success || parsed.data.workspaceId !== workspaceId) {
-      throw new WorkspaceStorageCorruptError('Head schema or workspace ID is invalid');
-    }
-    const encodedVersion = object.customMetadata?.tokenVersion;
-    const tokenVersion = encodedVersion === undefined ? undefined : Number(encodedVersion);
-    if (encodedVersion !== undefined && (!/^\d+$/.test(encodedVersion) || !Number.isSafeInteger(tokenVersion))) {
-      throw new WorkspaceStorageCorruptError('Head token version is invalid');
-    }
-    const { undoRevision, undoAt } = object.customMetadata ?? {};
-    let undo: UndoTarget | undefined;
-    if (undoRevision !== undefined || undoAt !== undefined) {
-      if (!undoRevision || !workspaceHeadSchema.shape.currentRevision.safeParse(undoRevision).success ||
-          undoRevision === parsed.data.currentRevision || !undoAt || !workspaceHeadSchema.shape.updatedAt.safeParse(undoAt).success) {
-        throw new WorkspaceStorageCorruptError('Invalid undo metadata');
-      }
-      undo = { undoRevision, undoAt };
-    }
-    return { document: parsed.data, etag: object.etag, tokenVersion, legacy, pending, undo };
   }
 
   private parseSnapshot(document: unknown, workspaceId: string, revisionId: string): StoredSnapshot {

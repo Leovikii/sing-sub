@@ -43,7 +43,6 @@ export const router = createHashRouter([
             { index: true, element: <Navigate replace to="/settings/general" /> },
             { path: 'general', element: deferred(<GeneralSettings />) },
             { path: 'connections', element: deferred(<SubscriptionSettings />) },
-            { path: 'about', element: <Navigate replace to="/settings/general" /> },
             { path: '*', element: <Navigate replace to="/settings/general" /> },
           ],
         },

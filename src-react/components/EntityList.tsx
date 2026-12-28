@@ -1,4 +1,5 @@
-import { ActionIcon, Box, Button, Card, Group, Menu, Modal, Stack, Text, Title, Tooltip, UnstyledButton, VisuallyHidden } from '@mantine/core';
+import { ActionIcon, Box, Button, Card, Group, Menu, Stack, Text, Title, Tooltip, UnstyledButton, VisuallyHidden } from '@mantine/core';
+import { useReducedMotion } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { arrayMove, rectSortingStrategy, SortableContext, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable';
@@ -6,8 +7,8 @@ import { CSS } from '@dnd-kit/utilities';
 import { ArrowDown, ArrowUp, ArrowUpDown, GripVertical, MoreHorizontal, Pencil, Save } from 'lucide-react';
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useBeforeUnload, useBlocker } from 'react-router';
 import { reconcileOrder } from './entity-order';
+import { UnsavedLeaveGuard } from './UnsavedLeaveGuard';
 import { useSessionDraft } from '../app/session';
 import classes from './EntityList.module.css';
 
@@ -86,26 +87,8 @@ export function EntityList({ items, title, actions, onSave, children, empty }: {
         </DndContext>
         <VisuallyHidden aria-live="polite">{announcement}</VisuallyHidden>
       </Stack>
-      {dirty && <OrderLeaveGuard dirty={dirty} />}
+      {dirty && <UnsavedLeaveGuard dirty={dirty} message={t('sorting.leaveMessage')} />}
     </OrderContext.Provider>
-  );
-}
-
-function OrderLeaveGuard({ dirty }: { dirty: boolean }) {
-  const { t } = useTranslation();
-  const blocker = useBlocker(dirty);
-  useBeforeUnload(useCallback((event) => {
-    if (dirty) { event.preventDefault(); event.returnValue = ''; }
-  }, [dirty]));
-  return (
-      <Modal opened={blocker.state === 'blocked'} onClose={() => blocker.state === 'blocked' && blocker.reset()}
-        title={t('common.unsavedTitle')} centered closeButtonProps={{ 'aria-label': t('common.close'), size: 44 }}>
-        <Text size="sm">{t('sorting.leaveMessage')}</Text>
-        <Group justify="flex-end" mt="md">
-          <Button h={44} variant="default" onClick={() => blocker.state === 'blocked' && blocker.reset()}>{t('common.cancel')}</Button>
-          <Button h={44} color="red" onClick={() => blocker.state === 'blocked' && blocker.proceed()}>{t('common.discard')}</Button>
-        </Group>
-      </Modal>
   );
 }
 
@@ -132,7 +115,12 @@ export function EntityCard({ id, name, note, actions, footer, footerAction, onPr
   const canSort = positions.size > 1;
   const hasSortingGutter = positions.has(id);
   const index = positions.get(id) ?? -1;
-  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id, disabled: !canSort || saving });
+  const reducedMotion = useReducedMotion();
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
+    id,
+    disabled: !canSort || saving,
+    transition: reducedMotion ? null : { duration: 140, easing: 'cubic-bezier(0.25, 1, 0.5, 1)' },
+  });
   return <Card ref={setNodeRef} role="article" aria-label={name} withBorder radius="lg" pos="relative"
     className={[classes.card, hasSortingGutter && classes.alignedCard, sorting && classes.sorting, children && classes.formCard, isDragging && classes.dragging].filter(Boolean).join(' ')}
     style={{ transform: CSS.Transform.toString(transform), transition }}>

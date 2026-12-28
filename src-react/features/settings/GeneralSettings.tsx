@@ -9,7 +9,7 @@ export function GeneralSettings() {
 
   return (
     <Stack gap="md">
-      <Paper withBorder radius="lg" p="lg">
+      <Paper withBorder radius="lg" p="lg" style={{ background: 'var(--entity-card-bg, var(--mantine-color-body))' }}>
         <Stack gap="md">
           <Group justify="space-between" align="center">
             <Text fw={600}>{t('general.language')}</Text>
@@ -18,6 +18,7 @@ export function GeneralSettings() {
               value={i18n.language}
               onChange={(value) => value && void i18n.changeLanguage(value)}
               allowDeselect={false}
+              styles={{ input: { minHeight: 44 }, option: { minHeight: 44 } }}
               data={[
                 { value: 'zh-CN', label: '简体中文' },
                 { value: 'en-US', label: 'English' },
@@ -31,6 +32,7 @@ export function GeneralSettings() {
               aria-label={t('general.appearance')}
               value={colorScheme}
               onChange={setColorScheme}
+              styles={{ label: { minHeight: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' } }}
               w={{ base: '100%', sm: 280 }}
               data={[
                 { value: 'auto', label: t('general.themeSystem') },
@@ -42,7 +44,7 @@ export function GeneralSettings() {
         </Stack>
       </Paper>
 
-      <Paper withBorder radius="lg" p="lg">
+      <Paper withBorder radius="lg" p="lg" style={{ background: 'var(--entity-card-bg, var(--mantine-color-body))' }}>
         <Group justify="space-between" gap="md">
           <Group gap="sm" wrap="nowrap">
             <Image src="/favicon.svg" alt="" w={32} h={32} fit="contain" />

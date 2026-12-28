@@ -5,7 +5,9 @@ import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { Check, Copy, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { isSessionInterruption } from '../../../src/api/client';
+import { ApiClientError, isSessionInterruption } from '../../../src/api/client';
+import { api } from '../../../src/api/endpoints';
+import { confirmRevisionReload } from '../../components/revision-conflict';
 import { useSessionStore } from '../../stores/session';
 import { useWorkspaceStore } from '../../stores/workspace';
 
@@ -19,6 +21,16 @@ export function SubscriptionSettings() {
     if (clipboard.error) notifications.show({ color: 'red', message: t('workspace.copyFailed') });
   }, [clipboard.error, t]);
 
+  const reloadWorkspace = async () => {
+    try {
+      const latest = await api.getState();
+      useWorkspaceStore.getState().replace(latest.state, latest.revision);
+      notifications.show({ color: 'yellow', message: t('workspace.reloadNotice') });
+    } catch (error) {
+      if (!isSessionInterruption(error)) notifications.show({ color: 'red', message: t('workspace.saveFailed') });
+    }
+  };
+
   const rotate = async (revision: string | null) => {
     if (!revision) {
       notifications.show({ color: 'red', message: t('workspace.revisionMissing') });
@@ -31,7 +43,11 @@ export function SubscriptionSettings() {
       notifications.show({ color: 'green', message: t('workspace.settingsSaved') });
     } catch (error) {
       if (isSessionInterruption(error)) return;
-      notifications.show({ color: 'red', message: t('workspace.settingsFailed', { message: t('errors.generic') }) });
+      if (error instanceof ApiClientError && error.status === 409) {
+        confirmRevisionReload(t, () => void reloadWorkspace());
+      } else {
+        notifications.show({ color: 'red', message: t('workspace.settingsFailed', { message: t('errors.generic') }) });
+      }
     }
   };
 
@@ -39,18 +55,20 @@ export function SubscriptionSettings() {
     title: t('subscription.reset'),
     children: <Text size="sm">{t('subscription.rotateConfirm')}</Text>,
     labels: { confirm: t('common.confirm'), cancel: t('common.cancel') },
-    confirmProps: { color: 'red' },
+    confirmProps: { color: 'red', h: 44 },
+    cancelProps: { h: 44 },
     centered: true,
     onConfirm: () => void rotate(useWorkspaceStore.getState().revision),
   });
 
   return (
-    <Paper withBorder radius="lg" p="lg">
+    <Paper withBorder radius="lg" p="lg" style={{ background: 'var(--entity-card-bg, var(--mantine-color-body))' }}>
       <Stack gap="xl">
         <Stack gap="xs">
           <Text fw={600}>{t('subscription.token')}</Text>
           <Group align="flex-end" wrap="nowrap">
             <PasswordInput value={token} readOnly aria-label={t('subscription.token')} ff="monospace" flex={1}
+              styles={{ input: { minHeight: 44 }, innerInput: { minHeight: 42 } }}
               visibilityToggleButtonProps={{ 'aria-label': t('subscription.toggleToken'), style: { minWidth: 44, minHeight: 44 } }} />
             <Tooltip label={t(clipboard.copied ? 'common.copied' : 'common.copy')}>
               <ActionIcon size={44} color={clipboard.copied ? 'teal' : 'gray'} variant="light"
@@ -62,7 +80,7 @@ export function SubscriptionSettings() {
         </Stack>
         <Group justify="space-between" align="center" wrap="wrap">
           <Text fw={600}>{t('subscription.reset')}</Text>
-          <Button color="red" variant="light" loading={loading} leftSection={<RefreshCw size={17} />} onClick={confirmRotate}>
+          <Button h={44} color="red" variant="light" loading={loading} leftSection={<RefreshCw size={17} />} onClick={confirmRotate}>
             {t('subscription.rotate')}
           </Button>
         </Group>

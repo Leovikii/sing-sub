@@ -1,6 +1,6 @@
 import { RemoteError } from '../application/ports/remote-subscription';
 import { observed } from '../application/commands/subscription/refresh';
-import { deleteAsset, saveAsset, saveManagedAsset, type SaveAssetCommand } from '../application/commands/assets/mutate-asset';
+import { deleteAsset, saveManagedAsset, type SaveAssetCommand } from '../application/commands/assets/mutate-asset';
 import { createPrimaryWorkspaceServices } from '../composition/primary-workspace-services';
 import { parseStrictJson } from '../../shared/strict-json';
 import { editorSelectionSchema, nodeSetSchema, putFileRequestSchema } from '../../shared';
@@ -27,7 +27,7 @@ export async function handleGetAssets(request: Request, env: Env): Promise<Respo
   const result: AssetSnapshot = {
     updatedAt: auth.snapshot.createdAt,
     nodes: summaries(auth.snapshot.assets.nodes, auth.snapshot.metadata, states),
-    templates: summaries(auth.snapshot.assets.templates, auth.snapshot.metadata),
+    templates: summaries(auth.snapshot.assets.templates, auth.snapshot.metadata, states),
   };
   return jsonResponse(result);
 }
@@ -42,13 +42,16 @@ export async function handleGetFile(request: Request, env: Env): Promise<Respons
   const assets = auth.snapshot.assets[target.kind];
   if (!Object.hasOwn(assets, target.entityId)) return errorResponse('Asset not found', 404, 'ASSET_NOT_FOUND');
   const asset = assets[target.entityId];
-  const metadata = auth.snapshot.metadata?.entities[path] ?? {};
+  const rawMetadata = auth.snapshot.metadata?.entities[path] ?? {};
+  const metadata = rawMetadata.editor?.remoteSubscription
+    ? { ...rawMetadata, editor: { ...rawMetadata.editor } }
+    : rawMetadata;
   let remoteUrl: string | null | undefined;
   if (metadata.editor?.remoteSubscription) {
     const vault = createPrimaryWorkspaceServices(env).privateMetadataStore;
     const remote = metadata.editor.remoteSubscription;
     metadata.editor.remoteSubscription = observed(remote, await vault.observations(auth.workspaceId));
-    if (target.kind === 'nodes' && searchParams.get('includeSource') === '1') {
+    if (searchParams.get('includeSource') === '1') {
       try {
         remoteUrl = (await vault.source(auth.workspaceId, path, remote.bindingId)).url;
       } catch (error) {
@@ -98,6 +101,10 @@ export async function handlePutFile(request: Request, env: Env): Promise<Respons
     return errorResponse('Unsupported asset path', 400, 'VALIDATION_FAILED');
   }
 
+  if (new TextEncoder().encode(parsed.data.content).byteLength > 2 * 1024 * 1024) {
+    return errorResponse('Asset too large', 413, 'VALIDATION_FAILED');
+  }
+
   let content: unknown;
   try {
     content = parseStrictJson(parsed.data.content);
@@ -124,9 +131,7 @@ export async function handlePutFile(request: Request, env: Env): Promise<Respons
       content: content as JsonAsset['content'],
     },
   };
-  const result = target.kind === 'nodes'
-    ? await saveManagedAsset(workspaceStore, privateMetadataStore, command)
-    : await saveAsset(workspaceStore, command);
+  const result = await saveManagedAsset(workspaceStore, privateMetadataStore, command);
   return jsonResponse({
     success: true,
     revision: result.revision,

@@ -16,8 +16,9 @@ function publicAddress(address: string) {
       !(prefix === 0x2001 && (subnet < 0x200 || subnet === 0xdb8)) &&
       !(prefix >= 0x3fff && subnet < 0x1000);
   }
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address)) return false;
   const parts = address.split('.').map(Number);
-  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  if (parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
   const [a,b,c] = parts;
   return a > 0 && a < 224 && a !== 10 && a !== 127 &&
     !(a === 100 && b >= 64 && b <= 127) && !(a === 169 && b === 254) &&
@@ -116,8 +117,14 @@ export async function fetchSubscription(source: RemoteSource, request: Requester
     let url = publicTarget(source.url);
     for (let hop = 0; ; hop++) {
       const host = url.hostname;
-      const checked = dns?.get(host) ?? checkDNS(host, request, signal);
-      dns?.set(host, checked);
+      let checked = dns?.get(host);
+      if (!checked) {
+        checked = checkDNS(host, request, dns ? AbortSignal.timeout(5000) : signal).catch(error => {
+          dns?.delete(host);
+          throw error;
+        });
+        dns?.set(host, checked);
+      }
       await checked;
       if (signal.aborted) throw new RemoteError('REMOTE_TIMEOUT');
       const response = await request(url.href, {

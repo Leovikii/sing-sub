@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { backupModules, backupLimit, formatBackup, parseBackup, validModules, type BackupModule } from '../../shared/backup';
+import { backupLimit, formatBackup, parseBackup, validModules, type BackupModule } from '../../shared/backup';
 import { compareBackup, exportBackup, prepareUndo, restoreBackup } from '../application/backup';
 import { WorkspaceConflictError } from '../application/errors/workspace-conflict';
 import { createPrimaryWorkspaceServices } from '../composition/primary-workspace-services';
@@ -14,31 +14,18 @@ const restore = z.strictObject({ text: z.string(), expectedRevision: z.string().
 const undo = z.union([z.strictObject({}), restore.omit({ text: true })]);
 const preview = z.strictObject({ text: z.string() });
 
-export async function handleBackup(request: Request, env: Env, action: 'status' | 'undo' | 'download' | 'preview' | 'restore') {
-  const startedAt = Date.now();
+export async function handleBackup(request: Request, env: Env, action: 'undo' | 'download' | 'preview' | 'restore') {
   const denied = await requireAccess(request, env);
   if (denied) return denied;
   const services = createPrimaryWorkspaceServices(env);
   const invalid = () => errorResponse('Invalid backup', 400, 'VALIDATION_FAILED');
   const vault = services.privateMetadataStore;
-  if (action === 'status') {
-    const { document, undo } = await services.workspaceStore.readHead(PRIMARY_WORKSPACE_ID);
-    const undoAt = undo?.undoAt;
-    try {
-      const record = await vault.lastExport(document.workspaceId);
-      return jsonResponse({ undoAt, exportedAt: record?.exportedAt, current: record?.sourceRevision === document.currentRevision });
-    } catch { return jsonResponse({ undoAt, unavailable: true }); }
-  }
   const auth = await services.workspaceStore.read(PRIMARY_WORKSPACE_ID);
   if (action === 'download') {
     const selection = download.safeParse(request.body ? await request.json().catch(() => null) : undefined);
     if (!selection.success) return invalid();
     const text = formatBackup(await exportBackup(auth.snapshot, vault, selection.data?.modules));
     if (new TextEncoder().encode(text).length > backupLimit) return errorResponse('Backup too large', 413, 'VALIDATION_FAILED');
-    if ((selection.data?.modules ?? backupModules).length === backupModules.length) {
-      try { await vault.recordExport(auth.workspaceId, auth.revision, new Date(startedAt).toISOString()); }
-      catch { return jsonResponse({ text, recordFailed: true }); }
-    }
     return jsonResponse({ text });
   }
   const input = (action === 'undo' ? undo : action === 'restore' ? restore : preview)

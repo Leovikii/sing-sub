@@ -16,5 +16,5 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["worker/**/*.ts", "shared/**/*.ts", "scripts/prepare-workspace-upgrade.ts"]
+  "include": ["worker/**/*.ts", "shared/**/*.ts"]
 }

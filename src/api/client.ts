@@ -61,11 +61,15 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
     options.signal?.throwIfAborted();
     if (generation !== sessionGeneration) throw new DOMException('Session changed', 'AbortError');
   };
+  const hasBody = options.body !== undefined;
   const response = await fetch(path, {
     ...options,
     redirect: 'manual',
-    headers: { 'Content-Type': 'application/json', ...options.headers,
-      ...(path.startsWith('/api/') ? { 'X-Requested-With': 'XMLHttpRequest' } : {}) },
+    headers: {
+      ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+      ...options.headers,
+      ...(path.startsWith('/api/') ? { 'X-Requested-With': 'XMLHttpRequest' } : {}),
+    },
   });
   assertCurrentSession();
   const contentType = response.headers.get('Content-Type')?.toLowerCase();

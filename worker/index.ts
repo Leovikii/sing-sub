@@ -1,6 +1,6 @@
 import { handleDav, runDav } from './routes/webdav';
 import { handleBackup } from './routes/backup';
-import { handleRemoteNodes } from './routes/remote-nodes';
+import { handleRemoteAssets } from './routes/remote-assets';
 import { createPrimaryWorkspaceServices } from './composition/primary-workspace-services';
 import { refreshRemote } from './application/commands/subscription/refresh';
 import { scheduledDownloader } from './infrastructure/subscription/fetch';
@@ -16,8 +16,6 @@ import { createRequestId, logEvent, withRequestId } from './lib/logging';
 import { PRIMARY_WORKSPACE_ID } from './domain/workspace/primary-workspace';
 import { R2RetentionService, RetentionHeadChangedError } from './infrastructure/r2/r2-retention-service';
 import { r2BudgetConfigFromEnvironment, R2UsageBudgetService } from './infrastructure/r2/r2-usage-budget';
-// TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-import { MigrationPendingError } from './infrastructure/r2/r2-workspace-store';
 import { WorkspaceNotFoundError } from './infrastructure/r2/r2-workspace-errors';
 
 export default {
@@ -32,12 +30,10 @@ export default {
         .flatMap(entry => entry.editor?.remoteSubscription ? [entry.editor.remoteSubscription.bindingId] : []));
       await services.privateMetadataStore.retryCleanup(PRIMARY_WORKSPACE_ID, active)
         .catch(() => logEvent('warn', { operation: 'subscription.cleanup', reason: 'list-failed' }));
-      await refreshRemote({ ...services, download: scheduledDownloader() },
+      const refreshResult = await refreshRemote({ ...services, download: scheduledDownloader() },
         PRIMARY_WORKSPACE_ID, new Date(controller.scheduledTime ?? Date.now()).toISOString(), undefined, undefined, current);
-      refreshed = current.snapshot;
+      refreshed = refreshResult.snapshot;
     } catch (error) {
-      // TEMP-COMPAT[B3-15][remove-before=3.2.0] Beta migration only. Remove after verified v6 cutover.
-      if (error instanceof MigrationPendingError) return;
       refreshFailed = !(error instanceof WorkspaceNotFoundError);
     }
     try {
@@ -74,12 +70,13 @@ export default {
     try {
       if (path === '/api/bootstrap' && method === 'GET') {
         response = await handleBootstrap(request, env);
-      } else if (['/api/nodes/remote', '/api/nodes/remote/preview', '/api/nodes/remote/refresh'].includes(path)) {
-        response = await handleRemoteNodes(request, env);
+      } else if (
+        (path === '/api/assets/remote' && (method === 'PUT' || method === 'DELETE')) ||
+        ((path === '/api/assets/remote/preview' || path === '/api/assets/remote/refresh') && method === 'POST')
+      ) {
+        response = await handleRemoteAssets(request, env);
       } else if (path === '/api/backup/webdav' && (method === 'GET' || method === 'POST')) {
         response = await handleDav(request, env);
-      } else if (path === '/api/backup/status' && method === 'GET') {
-        response = await handleBackup(request, env, 'status');
       } else if (path === '/api/backup/undo' && method === 'POST') {
         response = await handleBackup(request, env, 'undo');
       } else if (path === '/api/backup/download' && method === 'POST') {

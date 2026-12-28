@@ -2,6 +2,7 @@ import type { WorkspaceSnapshot } from '../../shared';
 import { z } from 'zod';
 import { formatBackup, parseBackup } from '../../shared/backup';
 import type { DavCommand, DavResult, DavStatus } from '../../shared/webdav';
+import { RemoteError } from '../application/ports/remote-subscription';
 import { compareBackup, exportBackup, restoreBackup } from '../application/backup';
 import { createPrimaryWorkspaceServices } from '../composition/primary-workspace-services';
 import { PRIMARY_WORKSPACE_ID as workspace } from '../domain/workspace/primary-workspace';
@@ -68,6 +69,7 @@ export async function runDav(env: Env, input: DavCommand | 'cron' | 'status', ca
   const revision = head.document.currentRevision;
   if (input === 'status') return {
     version: saved?.id ?? '', revision, directory: config?.directory, syncedAt: config?.baseline?.syncedAt,
+    undoAt: head.undo?.undoAt,
     state: !config ? 'off' : config.pause ?? (config.baseline?.revision === revision ? 'current' : 'pending'),
   };
   const action = input === 'cron' ? 'sync' : input.action;
@@ -91,7 +93,13 @@ export async function runDav(env: Env, input: DavCommand | 'cron' | 'status', ca
     await save(config);
   } else {
     if (!config) throw conflict();
-    if (davDirectory(config.directory) !== config.directory) {
+    let validated: string;
+    try { validated = davDirectory(config.directory); }
+    catch {
+      await save({ ...config, pause: 'unsupported' });
+      return { failure: 'unsupported' };
+    }
+    if (validated !== config.directory) {
       await save({ ...config, pause: 'unsupported' });
       return { failure: 'unsupported' };
     }
@@ -138,7 +146,7 @@ export async function runDav(env: Env, input: DavCommand | 'cron' | 'status', ca
       const remote = await client.read(tag, action !== 'pull');
       tag = remote.tag;
       const parsed = parseBackup(remote.text);
-      if (parsed.version !== 2 || parsed.data.modules || parsed.issues.length) throw new DavError('invalid');
+      if (parsed.version !== 3 || parsed.data.modules || parsed.issues.length) throw new DavError('invalid');
       const local = await readLocal();
       const original = await exportBackup(local.snapshot, vault);
       const checked = compareBackup(original, parsed, publicTarget, local.snapshot);
@@ -175,6 +183,7 @@ export async function runDav(env: Env, input: DavCommand | 'cron' | 'status', ca
     catch { throw new DavError('uncertain'); }
     return {};
   } catch (error) {
+    if (error instanceof RemoteError) return { failure: 'invalid' };
     if (!(error instanceof DavError)) throw error;
     const reason = error.reason;
     if (reason === 'changed' || reason === 'uncertain') {

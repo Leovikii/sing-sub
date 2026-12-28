@@ -71,7 +71,7 @@ async function responseFrom(reader: ReadableStreamDefaultReader<Uint8Array>, lim
   }
   if (transfer === 'chunked') {
     for (;;) {
-      const hex = (await line()).split(';', 1)[0];
+      const hex = (await line()).split(';', 1)[0].trim();
       if (!/^[a-f0-9]+$/i.test(hex)) throw invalid();
       const count = parseInt(hex, 16);
       if (!count) {
@@ -115,7 +115,9 @@ export async function socketGet(url: URL, init: RequestInit, limit: number, conn
     signal?.addEventListener('abort', abort, { once: true });
   });
   try {
-    return await Promise.race([exchange(), timeout]);
+    const work = exchange();
+    void work.catch(() => {});
+    return await Promise.race([work, timeout]);
   } finally {
     signal?.removeEventListener('abort', abort);
     close();

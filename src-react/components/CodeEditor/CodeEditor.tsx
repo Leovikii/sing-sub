@@ -1,7 +1,7 @@
 import { ActionIcon, Group, Paper, Tooltip, useComputedColorScheme } from '@mantine/core';
 import { defaultKeymap, history, historyKeymap, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { json, jsonParseLinter } from '@codemirror/lang-json';
-import { bracketMatching, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { bracketMatching } from '@codemirror/language';
 import { linter, lintKeymap } from '@codemirror/lint';
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { Annotation, Compartment, EditorState, Transaction } from '@codemirror/state';
@@ -10,15 +10,15 @@ import { Redo2, Search, Undo2, WandSparkles } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import classes from './CodeEditor.module.css';
-import { mocha } from './mocha';
+import { latte, mocha } from './mocha';
 
 const externalValue = Annotation.define<boolean>();
-const light = syntaxHighlighting(defaultHighlightStyle);
 
 interface CodeEditorProps {
   value: string;
   onChange: (value: string) => void;
   ariaLabel: string;
+  fullHeight?: boolean;
 }
 
 function editorPhrases(language: string): Record<string, string> {
@@ -51,7 +51,7 @@ function formatDocument(view: EditorView) {
   }
 }
 
-export default function CodeEditor({ value, onChange, ariaLabel }: CodeEditorProps) {
+export default function CodeEditor({ value, onChange, ariaLabel, fullHeight }: CodeEditorProps) {
   const { t, i18n } = useTranslation();
   const colorScheme = useComputedColorScheme('light');
   const containerRef = useRef<HTMLDivElement>(null);
@@ -109,7 +109,7 @@ export default function CodeEditor({ value, onChange, ariaLabel }: CodeEditorPro
           }),
           EditorState.tabSize.of(2),
           phrasesCompartment.current.of(EditorState.phrases.of(editorPhrases(initialLanguage.current))),
-          themeCompartment.current.of(initialColorScheme.current === 'dark' ? mocha : light),
+          themeCompartment.current.of(initialColorScheme.current === 'dark' ? mocha : latte),
           attributesCompartment.current.of(EditorView.contentAttributes.of({
             'aria-label': initialAriaLabel.current,
             'data-testid': 'code-editor-input',
@@ -147,7 +147,7 @@ export default function CodeEditor({ value, onChange, ariaLabel }: CodeEditorPro
     const view = viewRef.current;
     if (view && initialColorScheme.current !== colorScheme) {
       initialColorScheme.current = colorScheme;
-      view.dispatch({ effects: themeCompartment.current.reconfigure(colorScheme === 'dark' ? mocha : light) });
+      view.dispatch({ effects: themeCompartment.current.reconfigure(colorScheme === 'dark' ? mocha : latte) });
     }
   }, [colorScheme]);
 
@@ -163,7 +163,7 @@ export default function CodeEditor({ value, onChange, ariaLabel }: CodeEditorPro
   }, [ariaLabel]);
 
   return (
-    <div className={classes.root} data-testid="code-editor-shell">
+    <div className={fullHeight ? `${classes.root} ${classes.fullHeight}` : classes.root} data-testid="code-editor-shell">
       <Paper radius={0} px="xs" py={4} className={classes.toolbar} data-testid="code-editor-toolbar">
         <Group gap={4} wrap="wrap" onMouseDown={event => event.preventDefault()}>
           <Tooltip label={t('common.undo')}>

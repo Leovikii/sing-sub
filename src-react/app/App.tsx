@@ -13,7 +13,7 @@ export function App() {
       defaultColorScheme="auto"
       theme={theme}
     >
-      <ModalsProvider>
+      <ModalsProvider modalProps={{ centered: true, transitionProps: { transition: 'fade', duration: 120 }, closeButtonProps: { size: 44 } }}>
         <Notifications position="top-right" />
         <RouterProvider router={router} />
       </ModalsProvider>

@@ -1,5 +1,13 @@
 # 工作区升级与回退
 
+## 从 Beta 8 升级到 Beta 9
+
+工作区继续使用 v6 与 JSON v3 备份，无需数据迁移。模板新增远程拉取能力，JSON v3 的 `templates` 条目支持可选 `type: "local" | "remote"`（缺省视为 `"local"`，可无缝读取 Beta 8 本地与 WebDAV 备份）。本版本已彻底清退 `TEMP-COMPAT[B3-15]`（在线 v5→v6 迁移与 `scripts/convert-v4.mjs`）；更早的 v4/v5 实例须先经 `3.2.0-beta.8` 完成转换后再升级。
+
+## 从 Beta 7 升级到 Beta 8
+
+工作区继续使用 v6、原签名密钥与每日触发器，无需数据迁移。备份格式从 `sing-sub.md`（MD v2）切换为 `sing-sub.json`（JSON v3），不再读取旧 `.md` 文件，同时移除独立的手动导出记录（`private/last-export.json`）。升级后若已连接 WebDAV，点击「立即同步」会在 `sing-sub/` 下创建新的 `sing-sub.json`，旧 `sing-sub.md` 不会被自动删除。
+
 ## 从 Beta 6 升级到 Beta 7
 
 沿用 v6、MD v2、签名密钥、R2 绑定和每日触发器，无需迁移或新增 Secret。WebDAV 默认未连接，已有手动备份仍可使用。启用后会新增 `workspaces/primary/private/webdav.json`。云端只同步 `sing-sub/sing-sub.md`，输入的目录已以 `sing-sub/` 结尾时直接复用。早期开发版若将文件保存在父目录，请重新连接并核对目标路径。程序不会移动或删除父目录中的旧文件。退回 Beta 6 前建议先断开以清除加密凭据，云端文件保留。Beta 6 忽略该对象，若未断开，再次升级后可能恢复每日检查。
@@ -21,7 +29,7 @@
 ## 从 Beta 2 升级到 Beta 3
 
 1. 暂停写入和定时任务，完整复制 R2 的 head、全部 revisions、同步基线、私有对象及对象元数据。另存原代码、密钥和 Access 策略，在隔离副本演练恢复。 `sing-sub.md` 不能代替完整归档。
-2. 在旧版核对远程订阅的出站。如果手动改过并希望保留，请先解绑转为手动节点。备份所需的旧仓库文件，必要时用[转换工具](./backup.md)。
+2. 在旧版核对远程订阅的出站。如果手动改过并希望保留，请先解绑转为手动节点。备份所需的旧仓库文件，如需转换工具请先使用 `3.2.0-beta.8` 内的 `scripts/convert-v4.mjs`。
 3. 更新后由管理员登录。首次初始化验证 v5 摘要，创建独立的 v6 历史起点并清理旧 PAT。中断后重新打开页面可继续。切换前订阅仍可读，Cron 暂停。旧修订不改写。
 4. 核对配置、备注、排序、关闭的周期、原订阅链接和主动刷新，再恢复定时任务。项目不会访问旧仓库或撤销 GitHub 授权。确认无需旧同步后，可在 GitHub 的 Developer settings → Personal access tokens 撤销专用 PAT。
 
