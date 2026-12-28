@@ -1,7 +1,10 @@
-import { DOMParser, type Element } from '@xmldom/xmldom';
+import { DOMParser, onErrorStopParsing, type Element } from '@xmldom/xmldom';
 import { backupLimit } from '../../shared/backup';
 import { davFolder, type DavResult } from '../../shared/webdav';
-import { checkDNS, publicTarget, readBody } from './subscription/fetch';
+import { RemoteError } from '../application/ports/remote-subscription';
+import { logEvent } from '../lib/logging';
+import { checkDNS, publicTarget, readBody, subscriptionRequester } from './subscription/fetch';
+import type { Connector } from './subscription/socket-http';
 
 export class DavError extends Error {
   constructor(readonly reason: NonNullable<DavResult['failure']> | 'changed') { super(reason); }
@@ -13,7 +16,9 @@ export function davDirectory(input: string) {
   } catch { throw new DavError('invalid'); }
 }
 
-const strong = (tag: string | null): tag is string => !!tag && /^"[!#-~]{1,512}"$/.test(tag);
+const warn = (step: string, status?: number) =>
+  logEvent('warn', { operation: 'webdav', step, ...(status === undefined ? {} : { status }) });
+
 const children = (element: Element, name: string) =>
   Array.from(element.children).filter(child => child.namespaceURI === 'DAV:' && child.localName === name);
 
@@ -22,10 +27,14 @@ function single(elements: Element[]) {
   return elements[0];
 }
 
-// Depth 0 must describe exactly the requested resource, never another href's tag.
-function property(xml: string, target: string, name: 'resourcetype' | 'getetag') {
+function decodeSegments(pathname: string) {
+  return pathname.replace(/\/+$/, '').split('/').filter(Boolean).map(decodeURIComponent);
+}
+
+// Depth 0 must describe the requested collection (tolerating proxy scheme/prefix and %XX normalization).
+function collection(xml: string, target: string) {
   if (/<!DOCTYPE/i.test(xml)) throw new DavError('unsupported');
-  const root = new DOMParser({ onError: () => { throw new Error(); } })
+  const root = new DOMParser({ onError: onErrorStopParsing })
     .parseFromString(xml, 'application/xml').documentElement;
   if (root?.namespaceURI !== 'DAV:' || root.localName !== 'multistatus') throw new DavError('unsupported');
   const response = single(children(root, 'response'));
@@ -33,84 +42,127 @@ function property(xml: string, target: string, name: 'resourcetype' | 'getetag')
   if (!href) throw new DavError('unsupported');
   const actual = new URL(href, target);
   const expected = new URL(target);
-  const path = (url: URL) => decodeURI(url.pathname).replace(/\/$/, '');
-  if (actual.origin !== expected.origin || actual.username || actual.password || actual.search || actual.hash ||
-      path(actual) !== path(expected)) throw new DavError('unsupported');
+  if ((actual.protocol !== 'https:' && actual.protocol !== 'http:') ||
+      actual.username || actual.password || actual.search || actual.hash) throw new DavError('unsupported');
+  const actualSegs = decodeSegments(actual.pathname);
+  const expectedSegs = decodeSegments(expected.pathname);
+  if (!actualSegs.length || !expectedSegs.length) throw new DavError('unsupported');
+  const shared = Math.min(actualSegs.length, expectedSegs.length);
+  if (shared < Math.min(expectedSegs.length, 2)) throw new DavError('unsupported');
+  for (let i = 1; i <= shared; i++) {
+    if (actualSegs[actualSegs.length - i] !== expectedSegs[expectedSegs.length - i]) throw new DavError('unsupported');
+  }
   const values = children(response, 'propstat').flatMap(stat => {
     const status = single(children(stat, 'status')).textContent?.trim() ?? '';
     if (!/^HTTP\/\d(?:\.\d)?\s+200(?:\s|$)/.test(status)) return [];
-    return children(single(children(stat, 'prop')), name);
+    return children(single(children(stat, 'prop')), 'resourcetype');
   });
-  const value = single(values);
-  if (name === 'resourcetype') {
-    single(children(value, 'collection'));
-    return 'collection';
-  }
-  const tag = value.textContent?.trim() ?? null;
-  if (value.children.length || !strong(tag)) throw new DavError('unsupported');
-  return tag;
+  single(children(single(values), 'collection'));
+  return 'collection';
+}
+
+async function digest(text: string) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  const hex = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  return 'sha256:' + hex;
 }
 
 type Method = 'PROPFIND' | 'MKCOL' | 'GET' | 'PUT' | 'DELETE';
 
-export function davClient(directory: string, authorization: string) {
+export function davClient(directory: string, authorization: string, connector?: Connector) {
   const base = davDirectory(directory);
   const file = 'sing-sub.json';
-  let dns: Promise<void> | undefined;
+  const dns = new Map<string, Promise<void>>();
+  const transport = subscriptionRequester((input, init) => fetch(input, init), connector, backupLimit);
+  let cached: { tag: string; text?: string } | null | undefined;
 
-  async function request(method: Method, name: string, match?: string | null, body?: string) {
+  async function verifyHost(host: string, signal: AbortSignal) {
+    let checked = dns.get(host);
+    if (!checked) {
+      checked = checkDNS(host, (input, init) => fetch(input, init), signal).catch(error => {
+        dns.delete(host);
+        throw error;
+      });
+      dns.set(host, checked);
+    }
+    await checked;
+  }
+
+  async function request(method: Method, name: string, body?: string): Promise<string | null> {
     const controller = new AbortController();
     const { signal } = controller;
     const timer = setTimeout(() => controller.abort(), 10_000);
     let response: Response | undefined;
     let sent = false;
     try {
-      try {
-        await (dns ??= checkDNS(new URL(base).hostname, fetch, signal));
-      } catch (error) {
-        dns = undefined;
-        throw error;
-      }
-      if (signal.aborted) throw new DavError('retry');
-      const headers = new Headers({ Authorization: authorization, 'Accept-Encoding': 'identity' });
-      if (match === null) headers.set('If-None-Match', '*');
-      else if (match) headers.set('If-Match', match);
-      const prop = name ? 'getetag' : 'resourcetype';
-      if (method === 'PROPFIND') {
-        headers.set('Depth', '0');
-        headers.set('Content-Type', 'application/xml; charset=utf-8');
-        body = '<d:propfind xmlns:d="DAV:"><d:prop><d:' + prop + '/></d:prop></d:propfind>';
-      } else if (body) headers.set('Content-Type', 'application/json; charset=utf-8');
-      sent = true;
-      response = await fetch(base + name, { method, headers, body, signal, redirect: 'manual', cache: 'no-store' });
-      const { status } = response;
-      if (status === 401 || status === 403) throw new DavError('auth');
-      if (status === 404 && method === 'PROPFIND') return null;
-      if (status === 412 || status === 404 && method === 'GET') throw new DavError('changed');
-      if (status === 423 || status === 429) throw new DavError('retry');
-      if (status >= 500 || status === 408) throw new DavError(method === 'PUT' ? 'uncertain' : 'retry');
-      if (method === 'MKCOL' && (status === 201 || status === 405)) return '';
-      if (method === 'DELETE' && [200, 204, 404].includes(status)) return '';
-      if (method === 'PUT' && [200, 201, 204].includes(status)) {
-        const tag = response.headers.get('etag');
-        if (!strong(tag) || tag === match) throw new DavError('uncertain');
-        return tag;
-      }
-      if (method === 'PROPFIND' && status === 207) {
-        const xml = await readBody(response, signal, 64 * 1024, true);
+      let current = new URL(base + name);
+      for (let hop = 0; ; hop++) {
+        await verifyHost(current.hostname, signal);
         if (signal.aborted) throw new DavError('retry');
-        return property(xml, base + name, prop);
+        const headers = new Headers({ 'Accept-Encoding': 'identity' });
+        if (hop === 0) headers.set('Authorization', authorization);
+        let payload = body;
+        if (method === 'PROPFIND') {
+          headers.set('Depth', '0');
+          headers.set('Content-Type', 'application/xml; charset=utf-8');
+          payload = '<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>';
+        } else if (method === 'PUT' && payload !== undefined) {
+          headers.set('Content-Type', 'application/json; charset=utf-8');
+        }
+        sent = true;
+        response = await transport(current.href, {
+          method, headers, body: payload, signal, redirect: 'manual', cache: 'no-store',
+        });
+        const { status } = response;
+        if (method === 'GET' && [301, 302, 303, 307, 308].includes(status)) {
+          const location = response.headers.get('location');
+          void response.body?.cancel().catch(() => {});
+          response = undefined;
+          if (!location || hop >= 3) {
+            warn('redirect-limit', status);
+            throw new DavError('unsupported');
+          }
+          try {
+            current = publicTarget(location, current);
+          } catch {
+            warn('redirect-invalid', status);
+            throw new DavError('unsupported');
+          }
+          continue;
+        }
+        if (status === 401 || status === 403) throw new DavError(hop === 0 ? 'auth' : 'retry');
+        if (status === 404 && (method === 'PROPFIND' || method === 'GET')) return null;
+        if (status === 409 && method === 'MKCOL') {
+          warn('mkcol-parent-missing', status);
+          throw new DavError('invalid');
+        }
+        if (status === 423 || status === 429) throw new DavError('retry');
+        if (status >= 500 || status === 408) throw new DavError(method === 'PUT' ? 'uncertain' : 'retry');
+        if (method === 'MKCOL' && [200, 201, 204, 405].includes(status)) return '';
+        if (method === 'DELETE' && [200, 204, 404].includes(status)) return '';
+        if (method === 'PUT' && [200, 201, 204].includes(status)) return '';
+        if (method === 'PROPFIND' && status === 207) {
+          const xml = await readBody(response, signal, 64 * 1024, true);
+          if (signal.aborted) throw new DavError('retry');
+          return collection(xml, base);
+        }
+        if (method === 'GET' && status === 200) {
+          const text = await readBody(response, signal, backupLimit, true);
+          if (signal.aborted) throw new DavError('retry');
+          return text;
+        }
+        warn(method.toLowerCase() + '-status', status);
+        throw new DavError('unsupported');
       }
-      if (method === 'GET' && status === 200) {
-        const text = await readBody(response, signal, backupLimit, true);
-        if (signal.aborted) throw new DavError('retry');
-        return text;
-      }
-      throw new DavError('unsupported');
     } catch (error) {
       if (error instanceof DavError) throw error;
-      if (method === 'GET' && response && !signal.aborted) throw new DavError('invalid');
-      if (method === 'PROPFIND' && response && !signal.aborted) throw new DavError('unsupported');
+      if (method === 'GET' && !signal.aborted && ((error instanceof RemoteError && error.code === 'REMOTE_SIZE') || response)) {
+        throw new DavError('invalid');
+      }
+      if (method === 'PROPFIND' && !signal.aborted && (response || (error instanceof RemoteError && error.code === 'REMOTE_SIZE'))) {
+        warn('propfind-invalid');
+        throw new DavError('unsupported');
+      }
       throw new DavError(method === 'PUT' && sent && !response ? 'uncertain' : 'retry');
     } finally {
       clearTimeout(timer);
@@ -119,73 +171,99 @@ export function davClient(directory: string, authorization: string) {
     }
   }
 
-  // First access can refresh a provider's metadata. Only accept a body
-  // bracketed by matching tags, never refresh a confirmed pull's version.
-  async function read(name: string, expected: string, allowRefresh: boolean) {
-    let tag = expected;
-    for (let i = 0; i < (allowRefresh ? 2 : 1); i++) {
-      const text = (await request('GET', name, tag))!;
-      const after = await request('PROPFIND', name);
-      if (after === tag) return { tag, text };
-      if (!after) break;
-      tag = after;
+  async function inspect(name: string): Promise<{ tag: string; text?: string } | null> {
+    try {
+      const text = await request('GET', name);
+      if (text === null) return null;
+      return { tag: await digest(text), text };
+    } catch (error) {
+      if (error instanceof DavError && error.reason === 'invalid') return { tag: 'invalid:unreadable' };
+      throw error;
     }
-    throw new DavError('changed');
   }
 
   async function probe() {
     if (!await request('PROPFIND', '')) {
       await request('MKCOL', '');
-      if (!await request('PROPFIND', '')) throw new DavError('unsupported');
+      if (!await request('PROPFIND', '')) {
+        warn('probe-dir');
+        throw new DavError('unsupported');
+      }
     }
     const name = 'sing-sub-test-' + crypto.randomUUID() + '.json';
     const token = crypto.randomUUID();
-    const first = token + 'A';
-    const next = token + 'B';
+    const first = JSON.stringify({ probe: token, step: 1 });
+    const next = JSON.stringify({ probe: token, step: 'two' });
     let failure: DavError | undefined;
-    let original: string | undefined;
     let created = false;
     try {
-      const receipt = (await request('PUT', name, null, first))!;
+      await request('PUT', name, first);
       created = true;
-      const initial = await read(name, receipt, true);
-      if (initial.text !== first) throw new DavError('unsupported');
-      original = initial.tag;
-      await request('PUT', name, original, next);
-      for (const condition of [null, original]) {
-        try {
-          await request('PUT', name, condition, first);
-          throw new DavError('unsupported');
-        } catch (error) {
-          if (!(error instanceof DavError && error.reason === 'changed')) throw error;
-        }
+      if (await request('GET', name) !== first) {
+        warn('probe-read-first');
+        throw new DavError('unsupported');
+      }
+      await request('PUT', name, next);
+      if (await request('GET', name) !== next) {
+        warn('probe-read-next');
+        throw new DavError('unsupported');
       }
     } catch (error) {
-      failure = error instanceof DavError && ['auth', 'retry'].includes(error.reason)
+      failure = error instanceof DavError && ['auth', 'retry', 'invalid'].includes(error.reason)
         ? error : new DavError('unsupported');
       if (!created && !(error instanceof DavError && error.reason === 'uncertain')) throw failure;
     }
 
-    // The random body proves ownership even when a PUT receipt was lost.
+    // The random JSON payload proves ownership before deleting a probe file.
     try {
-      const tag = await request('PROPFIND', name);
-      if (tag) {
-        const result = await read(name, tag, true);
-        if (result.text !== first && result.text !== next) throw new DavError('cleanup');
-        if (result.text !== next || result.tag === original) failure ??= new DavError('unsupported');
-        await request('DELETE', name, result.tag);
-      } else failure ??= new DavError('unsupported');
+      const existing = await request('GET', name);
+      if (existing !== null) {
+        if (existing !== first && existing !== next) throw new DavError('cleanup');
+        await request('DELETE', name);
+        if (await request('GET', name) !== null) throw new DavError('cleanup');
+      } else {
+        failure ??= new DavError('unsupported');
+      }
     } catch { throw new DavError('cleanup'); }
     if (failure) throw failure;
   }
 
   return {
     probe,
-    version: () => request('PROPFIND', file),
-    read: (expected: string, allowRefresh: boolean) => read(file, expected, allowRefresh),
-    async put(tag: string | null, body: string) {
+    async version() {
+      cached = await inspect(file);
+      return cached?.tag ?? null;
+    },
+    async read(expected: string, allowRefresh: boolean) {
+      if (cached === undefined || cached === null || cached.tag !== expected) cached = await inspect(file);
+      if (!cached) throw new DavError('changed');
+      if (cached.text === undefined) throw new DavError('invalid');
+      if (cached.tag !== expected && !allowRefresh) throw new DavError('changed');
+      return { tag: cached.tag, text: cached.text };
+    },
+    async put(expected: string | null, body: string) {
       if (new TextEncoder().encode(body).length > backupLimit) throw new DavError('invalid');
-      return (await request('PUT', file, tag, body))!;
+      const current = await inspect(file);
+      if ((current?.tag ?? null) !== expected) {
+        cached = current;
+        throw new DavError('changed');
+      }
+      cached = undefined;
+      await request('PUT', file, body);
+      const wanted = await digest(body);
+      try {
+        const after = await request('GET', file);
+        if (after === null || await digest(after) !== wanted) {
+          warn('put-readback-mismatch');
+          throw new DavError('uncertain');
+        }
+      } catch (error) {
+        if (error instanceof DavError && error.reason === 'uncertain') throw error;
+        warn('put-readback-failed');
+        throw new DavError('uncertain');
+      }
+      cached = { tag: wanted, text: body };
+      return wanted;
     },
   };
 }

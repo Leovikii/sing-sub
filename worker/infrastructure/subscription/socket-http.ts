@@ -52,7 +52,7 @@ async function responseFrom(reader: ReadableStreamDefaultReader<Uint8Array>, lim
   if (length !== null && !/^\d+$/.test(length)) throw invalid();
   if (Number(length) > limit) throw tooLarge();
 
-  const body = new Uint8Array(length === null ? limit : Number(length));
+  const chunks: Uint8Array[] = [];
   let size = 0;
   async function copy(count?: number) {
     if (count !== undefined && count > limit - size) throw tooLarge();
@@ -63,7 +63,7 @@ async function responseFrom(reader: ReadableStreamDefaultReader<Uint8Array>, lim
       }
       const take = Math.min(bytes.length - offset, count ?? Infinity);
       if (size + take > limit) throw tooLarge();
-      body.set(bytes.subarray(offset, offset + take), size);
+      chunks.push(bytes.slice(offset, offset + take));
       size += take;
       offset += take;
       if (count !== undefined) count -= take;
@@ -85,15 +85,39 @@ async function responseFrom(reader: ReadableStreamDefaultReader<Uint8Array>, lim
   } else {
     await copy(length === null ? undefined : Number(length));
   }
-  return new Response(body.subarray(0, size), { status, headers });
+  const body = new Uint8Array(size);
+  let cursor = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, cursor);
+    cursor += chunk.byteLength;
+  }
+  return new Response(body, { status, headers });
 }
 
-export async function socketGet(url: URL, init: RequestInit, limit: number, connect: Connector) {
-  const agent = new Headers(init.headers).get('user-agent') ?? 'sing-box/1.14.0';
-  const request = [
-    `GET ${url.pathname}${url.search} HTTP/1.1`, `Host: ${url.host}`, `User-Agent: ${agent}`,
-    'Accept-Encoding: identity', 'Connection: close', '', '',
-  ].join('\r\n');
+export async function socketRequest(url: URL, init: RequestInit, limit: number, connect: Connector) {
+  if (url.protocol !== 'https:') throw invalid();
+  const method = (init.method ?? 'GET').toUpperCase();
+  if (/[\r\n]/.test(method)) throw invalid();
+  let payload: Uint8Array | undefined;
+  if (init.body !== undefined && init.body !== null) {
+    if (typeof init.body === 'string') payload = new TextEncoder().encode(init.body);
+    else if (init.body instanceof Uint8Array) payload = init.body;
+    else throw invalid();
+  }
+  let headers: Headers;
+  try { headers = new Headers(init.headers); } catch { throw invalid(); }
+  const lines = [`${method} ${url.pathname}${url.search} HTTP/1.1`, `Host: ${url.host}`];
+  if (!headers.has('user-agent')) lines.push('User-Agent: sing-box/1.14.0');
+  headers.forEach((value, name) => {
+    const lower = name.toLowerCase();
+    if (lower === 'host' || lower === 'connection' || lower === 'transfer-encoding' || lower === 'content-length') return;
+    if (/[\r\n]/.test(name) || /[\r\n]/.test(value)) throw invalid();
+    lines.push(`${name}: ${value}`);
+  });
+  if (!headers.has('accept-encoding')) lines.push('Accept-Encoding: identity');
+  if (payload || method === 'PUT') lines.push(`Content-Length: ${payload?.byteLength ?? 0}`);
+  lines.push('Connection: close', '', '');
+  const head = new TextEncoder().encode(lines.join('\r\n'));
   const signal = init.signal;
   if (signal?.aborted) throw new RemoteError('REMOTE_TIMEOUT');
   const socket = connect({ hostname: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || 443) },
@@ -103,7 +127,10 @@ export async function socketGet(url: URL, init: RequestInit, limit: number, conn
   async function exchange() {
     await socket.opened;
     const writer = socket.writable.getWriter();
-    try { await writer.write(new TextEncoder().encode(request)); }
+    try {
+      await writer.write(head);
+      if (payload?.byteLength) await writer.write(payload);
+    }
     finally { writer.releaseLock(); }
     const reader = socket.readable.getReader();
     try { return await responseFrom(reader, limit); }
@@ -123,3 +150,6 @@ export async function socketGet(url: URL, init: RequestInit, limit: number, conn
     close();
   }
 }
+
+export const socketGet = (url: URL, init: RequestInit, limit: number, connect: Connector) =>
+  socketRequest(url, { ...init, method: 'GET' }, limit, connect);

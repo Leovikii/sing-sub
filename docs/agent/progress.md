@@ -25,6 +25,13 @@
   - CSS：39.56 → **39.94 KiB**（预算 40.00 KiB，+0.38 KiB）
   - 同产物 `npm run worker:check-bundle` 通过，Worker 上传体积 gzip 265.78 → **266.67 KiB**（+0.89 KiB，含远程模板与审计加固，已扣除 B3-15 退场收益）。未操作生产 R2，未部署或发布。
 
+### Beta 9 补充修复 · WebDAV 通用兼容与非标 HTTPS 端口（2026-12-28）
+
+- 统一以正文 SHA-256 指纹（`sha256:<hex>`，超限或无效 UTF-8 返回 `invalid:unreadable`）替代强 ETag 与 `If-Match`/`If-None-Match` 探测（`docs/agent/decisions.md` 已同步）；连接实测改用异长合法 JSON 闭环，`PUT` 前执行新鲜 `GET` 冲突核对、`PUT` 后执行回读校验（异常置 `uncertain` 暂停），旧 ETag 基线在下次同步通过业务比较自动迁移。
+- 泛化 `socketRequest`（动态 chunk 缓冲、任意方法/请求头与体、严格 HTTPS 与 CRLF 拦截），使非标 HTTPS 端口与公网裸 IP WebDAV 复用 `cloudflare:sockets`（`secureTransport: 'on'`）。
+- 仅 `GET` 安全跟随最多 3 跳 `301/302/303/307/308` 重定向（逐跳 `publicTarget` + `checkDNS` 且剥离 `Authorization`）；放宽 `Depth: 0` `href` 反代前缀与 `%XX` 解码校验；`DOMParser` 仅阻断 `error`/`fatalError`；`MKCOL 409` 报 `invalid`；失败分支接入 `logEvent` 脱敏诊断。
+- 验证通过（`3.2.0-beta.9` 保持开放，未部署）：`npm.cmd run verify:build`（`oxlint` 0 警告 0 错误、`check:licenses`、三端 `tsc`、32 个测试文件共 320 项单测/集成测试通过，App JS 285.69/285.81 KiB、CSS 39.94/40.00 KiB），`worker:check-bundle` gzip **267.45 KiB**。已用真实 OpenList WebDAV（Google Drive 后端）通过 `probe()` 读写删全闭环与只读 `version()` 实测（`PROPFIND 404 → MKCOL 201 → PROPFIND 207 → PUT 201 → GET 200 → PUT 204 → GET 200 → GET 200 → DELETE 204 → GET 404`，`probe` 12.4s、`version` 0.18s，未写入真实备份文件、未记录凭据/URL）；非标 HTTPS 端口真机待验。
+
 ## 结转待验 · 外部实测
 
 以下缺少对应隔离实例、归档或真机。分别记录脱敏证据，不以 CI 和模拟结果代替。

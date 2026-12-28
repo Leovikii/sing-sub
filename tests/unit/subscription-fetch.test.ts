@@ -1,7 +1,7 @@
 import { DownloadBudgetExceeded } from '../../worker/application/ports/remote-subscription';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchSubscription, publicTarget, scheduledDownloader, subscriptionRequester } from '../../worker/infrastructure/subscription/fetch';
-import { socketGet } from '../../worker/infrastructure/subscription/socket-http';
+import { socketGet, socketRequest } from '../../worker/infrastructure/subscription/socket-http';
 
 function fixture(...messages: string[]) {
   const sent: string[] = [];
@@ -225,5 +225,67 @@ describe('public subscription downloads', () => {
     const timed = socketGet(new URL('https://1.1.1.1/hang'), { signal: controller.signal }, 1024, hanging);
     controller.abort();
     await expect(timed).rejects.toThrow('REMOTE_TIMEOUT');
+  });
+
+  it('supports WebDAV methods with bodies, custom headers, chunked assembly and rejects CRLF/non-HTTPS', async () => {
+    const encoder = new TextEncoder();
+    const sent: string[] = [];
+    const ports: number[] = [];
+    const makeSocket = (raw: string[]): Parameters<typeof socketRequest>[3] => (addr, options) => {
+      ports.push(addr.port);
+      expect(options.secureTransport).toBe('on');
+      return {
+        opened: Promise.resolve({} as never),
+        closed: Promise.resolve(),
+        close: async () => {},
+        writable: new WritableStream({ write: async chunk => { sent.push(new TextDecoder().decode(chunk)); } }),
+        readable: new ReadableStream({
+          start(controller) {
+            for (const part of raw) controller.enqueue(encoder.encode(part));
+            controller.close();
+          },
+        }),
+      };
+    };
+
+    const prop = await socketRequest(
+      new URL('https://nas.example:5244/dav/'),
+      {
+        method: 'PROPFIND',
+        headers: { Authorization: 'Basic abc', Depth: '0', 'Content-Type': 'application/xml; charset=utf-8' },
+        body: '<d:propfind/>',
+      },
+      1024,
+      makeSocket(['HTTP/1.1 207 Multi-Status\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n', '6\r\n world\r\n0\r\n\r\n']),
+    );
+    expect(prop.status).toBe(207);
+    expect(await prop.text()).toBe('hello world');
+    expect(ports[0]).toBe(5244);
+    expect(sent.join('')).toContain('PROPFIND /dav/ HTTP/1.1\r\nHost: nas.example:5244\r\n');
+    expect(sent.join('')).toContain('authorization: Basic abc\r\n');
+    expect(sent.join('')).toContain('depth: 0\r\n');
+    expect(sent.join('')).toContain('Content-Length: 13\r\n');
+    expect(sent.join('')).toContain('Connection: close\r\n\r\n<d:propfind/>');
+
+    sent.length = 0;
+    const put = await socketRequest(
+      new URL('https://nas.example:5244/dav/a.json'),
+      { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+      1024,
+      makeSocket(['HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n']),
+    );
+    expect(put.status).toBe(201);
+    expect(sent.join('')).toContain('PUT /dav/a.json HTTP/1.1\r\n');
+    expect(sent.join('')).toContain('Content-Length: 2\r\n');
+    expect(sent.join('')).toContain('\r\n\r\n{}');
+
+    await expect(socketRequest(new URL('http://nas.example:5244/dav/'), {}, 1024, makeSocket([])))
+      .rejects.toThrow('REMOTE_FETCH');
+    await expect(socketRequest(
+      new URL('https://nas.example:5244/dav/'),
+      { headers: { 'X-Bad': 'ok\r\nInjected: 1' } },
+      1024,
+      makeSocket([]),
+    )).rejects.toThrow('REMOTE_FETCH');
   });
 });
