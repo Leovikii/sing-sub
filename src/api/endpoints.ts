@@ -1,5 +1,5 @@
 import type { DavCommand, DavResult, DavStatus } from '../../shared/webdav';
-import type { BackupModule, BackupPreview, BackupStatus } from '../../shared/backup';
+import type { BackupModule, BackupPreview } from '../../shared/backup';
 import type {
   RemoteBinding, RemoteInput, RemoteStats, RemoteWrite, AssetSnapshot, EditorSelection, EditorResources, MetadataCommand,
   BootstrapResult,
@@ -52,8 +52,7 @@ export const api = {
   dav: (command: DavCommand) => apiRequest<DavResult>('/api/backup/webdav', {
     method: 'POST', body: JSON.stringify(command),
   }),
-  backupStatus: () => apiRequest<BackupStatus>('/api/backup/status'),
-  downloadBackup: (modules: BackupModule[]) => apiRequest<{ text: string; recordFailed?: boolean }>('/api/backup/download', {
+  downloadBackup: (modules: BackupModule[]) => apiRequest<{ text: string }>('/api/backup/download', {
     method: 'POST', body: JSON.stringify({ modules }),
   }),
   previewBackup: (text?: string) => apiRequest<BackupPreview>(text === undefined ? '/api/backup/undo' : '/api/backup/preview', {

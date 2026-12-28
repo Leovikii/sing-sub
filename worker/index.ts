@@ -78,8 +78,6 @@ export default {
         response = await handleRemoteNodes(request, env);
       } else if (path === '/api/backup/webdav' && (method === 'GET' || method === 'POST')) {
         response = await handleDav(request, env);
-      } else if (path === '/api/backup/status' && method === 'GET') {
-        response = await handleBackup(request, env, 'status');
       } else if (path === '/api/backup/undo' && method === 'POST') {
         response = await handleBackup(request, env, 'undo');
       } else if (path === '/api/backup/download' && method === 'POST') {

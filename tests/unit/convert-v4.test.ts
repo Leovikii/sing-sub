@@ -27,8 +27,8 @@ describe('offline v4 conversion', () => {
       await put('nodes/list.json', { outbounds: [{ type: 'http', tag: 'proxy' }] });
       await expect(convertV4(root)).rejects.toThrow('--as-local');
       const text = await convertV4(root, true);
-      expect(text).toContain('"version": 2');
-      expect(text).toContain('### Local: list');
+      expect(text).toContain('"version": 3');
+      expect(text).toContain('"type": "local"');
       const result = parseBackup(text);
       expect(result.issues).toEqual([]);
       expect(result.data.entries).toMatchObject([

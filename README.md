@@ -4,7 +4,7 @@
 
 [简体中文](README_zh-CN.md) · [Operations](docs/README.md) · [License](LICENSE)
 
-![Version](https://img.shields.io/badge/version-3.2.0--beta.7-blue)
+![Version](https://img.shields.io/badge/version-3.2.0--beta.8-blue)
 
 Sing Sub is a self-hosted web app for editing and distributing [sing-box](https://sing-box.sagernet.org/) configurations on Cloudflare Workers and R2.
 
@@ -37,12 +37,12 @@ Local deployment requires Node.js 26.x. For setup, Passkeys, and build troublesh
 
 Add nodes and a template under **Resources**, then combine them under **Profiles** to create a private subscription. Resetting the subscription token invalidates existing profile links.
 
-Under **Backup → WebDAV**, enter an existing public HTTPS parent folder and an app password. Sing-Sub creates or reuses `sing-sub/`, tests conditional writes and removes its test file. If missing on first connection, `sing-sub/sing-sub.md` is uploaded immediately in plain text. Daily checks run at 03:17 UTC. A changed ETag triggers a comparison. Matching data syncs automatically. Review differences before pulling or overwriting. [Backup guide](docs/operations/backup.md)
+Under **Backup**, connect WebDAV with an existing public HTTPS parent folder and an app password. Sing-Sub creates or reuses `sing-sub/`, tests conditional writes and removes its test file. If missing on first connection, `sing-sub/sing-sub.json` is uploaded immediately in plain text. Daily checks run at 03:17 UTC. A changed ETag triggers a comparison. Matching data syncs automatically. Review differences before pulling or overwriting. [Backup guide](docs/operations/backup.md)
 
-Manage your subscription token under **Settings → Subscription**. Under **Backup**, select modules and download a timestamped Markdown file. Edit the JSON blocks or move whole entries to reorder them. Review changes before restoring. Missing entries in selected modules will be deleted. Other modules stay unchanged. Keep the file private. It may contain subscription URLs and node credentials.
+Manage your subscription token under **Settings → Subscription**. Under **Backup**, you can also export selected modules as a timestamped JSON file, edit or reorder entries in your own editor, and review changes before restoring. Missing entries in selected modules will be deleted. Other modules stay unchanged. Keep the file private. It may contain subscription URLs and node credentials.
 
 Saving unchanged content keeps the current revision. A restore updates modification times only for added or changed entries. Reordering preserves entry timestamps.
 
-**View changes** previews the effect of undoing the last manual edit. Refreshes and token resets preserve that undo point. The last full export time records file generation only. Keep an independent backup before upgrading because [older revisions expire](docs/operations/workspace-upgrade.md).
+**Undo last edit** previews the effect of undoing the last manual edit. Refreshes and token resets preserve that undo point. Keep an independent backup before upgrading because [older revisions expire](docs/operations/workspace-upgrade.md).
 
 Upgrading from GitHub sync? [Convert the old v4 backup](docs/operations/backup.md) locally before retiring your copy. Once you have verified the restore, revoke the dedicated PAT in GitHub **Developer settings → Personal access tokens**.

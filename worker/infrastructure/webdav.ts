@@ -55,7 +55,7 @@ type Method = 'PROPFIND' | 'MKCOL' | 'GET' | 'PUT' | 'DELETE';
 
 export function davClient(directory: string, authorization: string) {
   const base = davDirectory(directory);
-  const file = 'sing-sub.md';
+  const file = 'sing-sub.json';
   let dns: Promise<void> | undefined;
 
   async function request(method: Method, name: string, match?: string | null, body?: string) {
@@ -75,7 +75,7 @@ export function davClient(directory: string, authorization: string) {
         headers.set('Depth', '0');
         headers.set('Content-Type', 'application/xml; charset=utf-8');
         body = '<d:propfind xmlns:d="DAV:"><d:prop><d:' + prop + '/></d:prop></d:propfind>';
-      } else if (body) headers.set('Content-Type', 'text/markdown; charset=utf-8');
+      } else if (body) headers.set('Content-Type', 'application/json; charset=utf-8');
       sent = true;
       response = await fetch(base + name, { method, headers, body, signal, redirect: 'manual', cache: 'no-store' });
       const { status } = response;
@@ -133,7 +133,7 @@ export function davClient(directory: string, authorization: string) {
       await request('MKCOL', '');
       if (!await request('PROPFIND', '')) throw new DavError('unsupported');
     }
-    const name = 'sing-sub-test-' + crypto.randomUUID() + '.md';
+    const name = 'sing-sub-test-' + crypto.randomUUID() + '.json';
     const token = crypto.randomUUID();
     const first = token + 'A';
     const next = token + 'B';

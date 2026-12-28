@@ -1,5 +1,9 @@
 # 工作区升级与回退
 
+## 从 Beta 7 升级到 Beta 8
+
+工作区继续使用 v6、原签名密钥与每日触发器，无需数据迁移。备份格式从 `sing-sub.md`（MD v2）切换为 `sing-sub.json`（JSON v3），不再读取旧 `.md` 文件，同时移除独立的手动导出记录（`private/last-export.json`）。升级后若已连接 WebDAV，点击「立即同步」会在 `sing-sub/` 下创建新的 `sing-sub.json`，旧 `sing-sub.md` 不会被自动删除。
+
 ## 从 Beta 6 升级到 Beta 7
 
 沿用 v6、MD v2、签名密钥、R2 绑定和每日触发器，无需迁移或新增 Secret。WebDAV 默认未连接，已有手动备份仍可使用。启用后会新增 `workspaces/primary/private/webdav.json`。云端只同步 `sing-sub/sing-sub.md`，输入的目录已以 `sing-sub/` 结尾时直接复用。早期开发版若将文件保存在父目录，请重新连接并核对目标路径。程序不会移动或删除父目录中的旧文件。退回 Beta 6 前建议先断开以清除加密凭据，云端文件保留。Beta 6 忽略该对象，若未断开，再次升级后可能恢复每日检查。

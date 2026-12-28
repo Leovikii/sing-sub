@@ -14,6 +14,7 @@ export interface DavStatus {
   revision: string;
   directory?: string;
   syncedAt?: string;
+  undoAt?: string;
   state: 'off' | 'pending' | 'current' | DavPause;
 }
 export type DavCommand =

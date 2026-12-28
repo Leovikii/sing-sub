@@ -1,51 +1,41 @@
 # Sing-Sub 全局开发规范
 
-`docs/agent/` 仅维护两类文档（旧版本计划与历史记录通过 Git 追溯；根目录 README 为用户文档，长期运维见 [docs/operations](../operations)）：
-- **全局开发规范**：本页 + [架构决策](./decisions.md)
-- **本版本进行中**：[3.2.0-beta.7 开发方案](./3.2.0-beta.7-plan.md) + [验收与进度](./progress.md)
+`docs/agent/` 仅保留当前生效文档（旧计划与历史通过 Git 追溯；根目录 README 为用户文档，运维见 [docs/operations](../operations)）：
+- **全局规范**：本页 + [架构决策](./decisions.md)
+- **本版本进行中**：[3.2.0-beta.8 开发方案](./3.2.0-beta.8-plan.md) + [验收与进度](./progress.md)
 
 ---
 
-## 1. 任务与交付流程
+## 1. 交付流程与设计标准（ADR-094）
 
-1. 动工前先读本页、[decisions.md](./decisions.md) 与 [progress.md](./progress.md)；影响长期架构或数据格式的决策先落盘 ADR。
-2. 保持每个提交可构建；机械重构、行为变更与数据迁移分开审查；完成后更新 [progress.md](./progress.md)。
-3. 生产部署、Secret 轮换、生产 R2 操作和发布须用户明确授权。历史 prerelease 不作为稳定发布，`3.0.0` 为代码回滚基线。
+1. 动工前必读本页、[decisions.md](./decisions.md) 与 [progress.md](./progress.md)；影响长期架构或数据格式的变更先落盘 ADR。
+2. 保持每次提交可构建；机械重构、行为变更与数据迁移分开审查；完成后更新 [progress.md](./progress.md)。
+3. 生产部署、Secret 轮换、生产 R2 操作和发版须用户明确授权。`3.0.0` 为回滚基线，预发布版不作为稳定版。
 4. Git 提交信息、PR 标题/正文与合并提交统一使用极简英文。
-
-### 长期设计标准（[ADR-094](./decisions.md)）
-
-1. 所有版本同时追求最简的可维护实现和目标负载下的最优性能。先确定正确性、安全、数据一致性、可恢复性和可访问性边界，再优化代码与执行成本，最后精简方案文字。任务数、文档长度和代码行数都不能替代验收。
-2. 依次检查能否删除无用逻辑、调整数据结构消除转换、复用已有实现、使用平台原生能力。仍有缺口才新增抽象或依赖。核对调用方、契约和迁移退出后的总代价，避免把复杂度转移到别处。
-3. 设计时写清主要负载、瓶颈和可验证目标。按相同条件比较候选实现，优先消除重复 I/O、遍历、复制和序列化。性能相当取更简单者，复杂度相当取性能更优者。确有冲突时记录量化收益与长期代价，选择满足性能预算的最简实现。未解决的关键路径回退须重新设计。
-4. 交付时列出实际删减与新增的长期逻辑，按影响范围提供前后对照和回归证据。区分理论分析、局部实验和端到端实测，标明未验证项。复用现有测试，保留能防止回退的断言。
+5. **最简且高性能**：先保正确性、安全、一致性、可恢复性与可访问性，再按「删除无用逻辑 → 调数据结构消转换 → 复用已有实现 → 平台原生能力 → 最后才新增抽象/依赖」顺序设计。交付时列出删减/新增逻辑与回归证据，区分理论分析、隔离测试与端到端实测，标明未验证项。
 
 ### 临时兼容代码与正式版清退
 
-- 只在预发布阶段引入旧数据、旧接口和旧客户端的过渡逻辑。引入或发现时，在每个临时分支、调用点、专用模块及测试旁标记 `TEMP-COMPAT[任务号][remove-before=目标正式版] 用途；删除条件`。例如 `// TEMP-COMPAT[B3-15][remove-before=3.2.0] 读取 v5，迁移验收后删除`。专用文件可在文件头统一标记。不能写注释的夹具在加载处标记并登记路径。
-- 同一变更在 [progress.md](./progress.md) 登记标记、路径与符号、退出条件和验证状态。跨 Beta / RC 切换计划时结转全部未清项。旧格式处理集中在迁移边界，新写入只用现行格式。
-- **正式版发布前必须清零**。验收迁移后删除过渡实现、调用点、旧依赖、开关、专用测试与夹具。检查标记、旧格式入口和构建产物，逐项核销后重跑全量门禁。禁止只删注释、保留关闭的旧路径或延期到正式版后。条件未满足时继续预发布验证。
-- 此规则针对版本迁移。现行浏览器能力适配、无效输入拒绝和安全防护属于正式功能。
+- 仅在预发布阶段引入过渡兼容，所有分支、调用点、专用模块与测试旁必须标记：`TEMP-COMPAT[任务号][remove-before=目标正式版] 用途；删除条件`（同步登记到 [progress.md](./progress.md) 台账，跨 Beta/RC 全量结转）。
+- 旧格式处理集中在迁移边界，新写入只用现行格式。**正式版发布前必须清零**（删除实现、调用点、开关、旧依赖、专用测试与夹具并扫描确认零残留），禁止只删注释或保留关闭开关。
 
 ## 2. 架构分层与安全
 
-- **前端入口**：`index.html` → `src-react/main.tsx`。React 仅经 `src/api` typed client 访问 Worker，功能模块不得直连 R2、GitHub 或全局 `fetch`。
-- **Worker 分层**：`domain` 独立；`application` 仅依赖 `domain`、`shared` 与 `ports`；HTTP 层负责认证、校验、用例调用与响应；跨层用明确 DTO，不传 R2/GitHub 原始对象或 React 状态。
-- **API 契约**：成功 `{ data, meta? }`，失败 `{ error: { code, details?, requestId? } }`；错误码归 `shared`，文案在前端翻译；401 使当前会话失效，按 ADR-088 区分重新认证与配置异常；409 由用户选择重载、丢弃或显式覆盖。
-- **敏感信息红线**：Toast、日志、错误与测试报告严禁泄露口令、PAT、Cookie、订阅 URL/Token 或私有正文。
+- **前端**：`index.html` → `src-react/main.tsx`。React 仅经 `src/api` 访问 Worker，功能模块禁直连 R2 或全局 `fetch`。
+- **Worker**：`domain` 独立；`application` 仅依赖 `domain`、`shared` 与 `ports`；HTTP 层负责认证、校验、用例调用与响应；跨层用明确 DTO，不传 R2 原始对象或 React 状态。
+- **API 契约**：成功 `{ data, meta? }`，失败 `{ error: { code, details?, requestId? } }`；错误码归 `shared`，文案在前端翻译；401 按 ADR-088 区分重新认证与配置异常；409 由用户决定重载、丢弃或显式覆盖。
+- **敏感信息红线**：Toast、日志、错误与测试报告严禁泄露口令、Cookie、订阅 URL/Token 或私有正文。
 
-## 3. 前端与依赖约束
+## 3. 前端与 UI 规范
 
-- **技术栈**：React 19 + Mantine 9（改 UI 前查 `docs/agent/vendor/mantine-llms-full.txt` 与类型声明）+ Mantine Form/Zod + Zustand（跨页状态）+ CSS Modules（拖拽/编辑器/首帧主题）。禁用 Tailwind、CSS-in-JS、独立动画库与自研控件桥接。
-- **交互与可访问性**：中英文 i18n 对齐；暗色首帧无白闪，尊重 reduced motion，过渡 ≤ 150 ms；触控目标 ≥ 44×44 px；320/390/412/768/1440 px 无横向溢出；按钮不嵌套；排序支持键盘、草稿与离开确认。
-- **界面文案**：各语言内同一概念固定用词，菜单与页标题同名，按钮用「动作 + 对象」，确认按钮写明动作。优先改清标签，省略副标题、注释和重复说明。必要格式、风险或纠错提示按需显示一句，指出问题和下一步。
-- **共享布局契约**：主导航各页共用页宽与标题起点。节点/模板/配置共用卡片与左对齐起点（比对单卡与多卡）。Modal Header 统一类型/名称/备注/关闭按钮，预览与编辑原位切换，正文与操作区独立滚动。
-- **编辑器与依赖**：JSON 编辑复用官方 CodeMirror 6，**仅进入编辑态才懒加载**。新增运行依赖须为 OSI 批准且无密钥/营收/续期限制的开源协议，更新锁文件并通过许可检查。
+- **Mantine 9 强约束（防凭记忆猜测）**：新增或修改任何 Mantine 组件、样式 API、主题或表单前，**必须先查阅在线索引 https://mantine.dev/llms.txt 并打开对应组件文档**；离线或网络受限时改读 `node_modules/@mantine/*` 类型声明。严禁凭旧版记忆猜测 Mantine 9 props。
+- **技术栈**：React 19 + Mantine 9 + Mantine Form/Zod + Zustand（跨页状态）+ CSS Modules（拖拽/编辑器/首帧主题）。禁用 Tailwind、CSS-in-JS、独立动画库与自研控件桥接。
+- **编辑器与依赖**：JSON 编辑复用 CodeMirror 6，**仅进入编辑态才懒加载**。新增运行依赖须为 OSI 批准且无密钥/营收/续期限制的开源协议，更新锁文件并通过 `npm run check:licenses`。
+- **交互与布局**：中英文 i18n 对齐；暗色首帧无白闪，尊重 reduced motion，过渡 ≤ 150 ms；触控目标 ≥ 44×44 px；320/390/412/768/1440 px 无横向溢出；按钮不嵌套；排序支持键盘、草稿与离开确认。主导航各页共用页宽与标题起点；节点/模板/配置共用卡片与左对齐起点；Modal Header 统一类型/名称/备注/关闭按钮，预览与编辑原位切换。
+- **文案**：同语言内概念固定用词，菜单与页标题同名，按钮用「动作 + 对象」，确认按钮写明动作。优先改清标签，省略重复副标题与注释；错误提示一句指出问题和下一步。
 
 ## 4. 验证门禁
 
-- **版本徽章**：升级 `package.json` 版本时，同步更新中英文 README 的 Shields.io 静态徽章。版本写入图片路径，连字符写成 `--`，让各分支和历史提交显示各自版本。单元测试离线核对两份徽章。
-- **工具版本**：仅使用 Node.js 26.x。CI 从 `.node-version` 读取版本，npm 安装时严格检查版本。升级依赖后核对 `npm ci --strict-peer-deps`、生产与全量 `npm audit`，并为 Playwright 安装匹配的浏览器。
-- **全量验证**：`npm run verify`（lint、license、全量 typecheck、unit、integration、生产 build、gzip 预算、生产 E2E）。改 Worker 入口、配置或部署流程须做 dry-run。刚通过验证且源码与产物未变时用 `npm run worker:check-bundle`，独立运行用 `npm run worker:dry-run`。
-- **浏览器测试**：本地最多 4 个并行进程，CI 使用 2 个。单独复查时可用 `npm run test:e2e -- --workers=1`。CI 首次重试时录制 trace，本地保留失败用例的 trace。
-- **隔离原则**：保存、迁移与权限测试使用隔离 Worker/内存 R2 与测试签名/JWKS，禁止触碰生产数据。
+- **版本与运行环境**：仅使用 Node.js 26.x（`.node-version` + `engine-strict`）。升级 `package.json` 版本时同步更新中英文 README 的 Shields.io 静态徽章（连字符写 `--`，由单元测试离线核对）。升级依赖后核对 `npm ci --strict-peer-deps` 与 `npm audit`。
+- **全量验证**：`npm run verify`（lint、license、全量 typecheck、unit、integration、生产 build、gzip 预算、生产 E2E）。改 Worker 入口、配置或部署流程须做预检：源码与产物未变时用 `npm run worker:check-bundle`，独立运行用 `npm run worker:dry-run`。
+- **浏览器测试与隔离**：本地最多 4 个并行进程，CI 使用 2 个；单独复查用 `npm run test:e2e -- --workers=1`。测试仅使用隔离 Worker/内存 R2 与测试签名/JWKS，禁止触碰生产数据。

@@ -50,39 +50,23 @@ async function setup() {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('backup status and undo', () => {
-  const status = '/api/backup/status';
+  const status = '/api/backup/webdav';
   const undo = '/api/backup/undo';
   const download = '/api/backup/download';
   const template = 'sing-sub/templates/home.json';
   const confirm = (expectedRevision: string) => ({ expectedRevision, confirm: true });
 
-  it('records only complete exports without publishing revisions or overwriting newer records', async () => {
+  it('reports undoAt via webdav status without publishing revisions on export', async () => {
     const { api, bucket, revision, store, bind } = await setup();
-    expect(await api(status)).toEqual({ current: false });
+    expect((await api(status)).undoAt).toBeUndefined();
     await api(download, 'POST', { modules: ['nodes'] });
-    expect(await api(status)).toEqual({ current: false });
     await api(download, 'POST', { modules: ['templates', 'nodes', 'configs'] });
-    const exported = await api(status);
-    expect(exported).toMatchObject({ current: true, exportedAt: expect.any(String) });
     expect((await store.read('primary')).revision).toBe(revision);
-    const vault = new R2PrivateMetadataStore(bucket, secret);
-    await vault.recordExport('primary', 'older', '2020-01-01T00:00:00.000Z');
-    expect(await vault.lastExport('primary')).toEqual({ exportedAt: exported.exportedAt, sourceRevision: revision });
     await bind();
     const get = vi.spyOn(bucket, 'get');
-    expect(await api(status)).toMatchObject({ current: false, undoAt: expect.any(String) });
-    expect(get.mock.calls).toEqual([[r2ObjectKeys.head('primary')], [r2ObjectKeys.lastExport('primary')]]);
+    expect(await api(status)).toMatchObject({ state: 'off', undoAt: expect.any(String) });
+    expect(get.mock.calls).toEqual([[r2ObjectKeys.webdav('primary')], [r2ObjectKeys.head('primary')]]);
     get.mockRestore();
-    const key = r2ObjectKeys.lastExport('primary');
-    const newer = { exportedAt: '2099-01-01T00:00:00.000Z', sourceRevision: 'newest' };
-    bucket.raceNextConditionalPut(key, JSON.stringify(newer));
-    await vault.recordExport('primary', 'later', '2098-01-01T00:00:00.000Z');
-    expect(await vault.lastExport('primary')).toEqual(newer);
-    const failed = vi.spyOn(R2PrivateMetadataStore.prototype, 'recordExport').mockRejectedValueOnce(new Error());
-    expect(await api(download, 'POST')).toMatchObject({ recordFailed: true, text: expect.stringContaining('## Nodes') });
-    failed.mockRestore();
-    bucket.forcePut(r2ObjectKeys.lastExport('primary'), 'broken');
-    expect(await api(status)).toMatchObject({ unavailable: true });
   });
 
   it('preserves unchanged template order and times on a mixed restore and undo', async () => {
@@ -121,7 +105,6 @@ describe('backup status and undo', () => {
     large.metadata.entities[path].note = 'x'.repeat(8 * 1024 * 1024);
     vi.spyOn(R2WorkspaceStore.prototype, 'read').mockResolvedValueOnce({ ...current, snapshot: large, revision: large.revisionId });
     await api(download, 'POST', undefined, 413);
-    expect((await api(status)).exportedAt).toBeUndefined();
   });
 
   it('rejects unauthenticated, forged, stale, unconfirmed and corrupt undo requests', async () => {
@@ -157,7 +140,7 @@ describe('backup status and undo', () => {
     await api(download, 'POST');
     const noop = await write(second.revision, 2);
     expect(noop.revision).toBe(second.revision);
-    expect((await api(status)).current).toBe(true);
+    expect((await api(status)).revision).toBe(second.revision);
     source.body = 'http://proxy.example:8080#manual';
     await api(base + '/refresh', 'POST', { path, expectedRevision: noop.revision });
     source.body = 'http://proxy.example:8080#latest';
@@ -359,23 +342,6 @@ describe('remote subscriptions', () => {
     expect(snapshot.assets.nodes.test.content).toMatchObject({ outbounds: [{ tag: 'cron' }] });
     expect(await credentials()).toBe(original);
     expect((await api('/api/backup/download', 'POST')).text).toContain(url);
-  });
-
-  // TEMP-COMPAT[B4-02][remove-before=3.2.0] Remove the v1 restore fixture after migration verification.
-  it('restores mixed v1 nodes on an isolated workspace and re-exports v2', async () => {
-    const { api, revision, request } = await setup();
-    const text = ['# Sing Sub', '```json', JSON.stringify({ version: 1, sourceRevision: revision, nodeOrder: ['local', 'test'] }),
-      '```', '## Configs', '## Subscriptions', '### test', '```json', JSON.stringify({ url, intervalHours: 24 }),
-      '```', '## Nodes', '### local', '```json', '{"outbounds":[]}', '```', '## Templates'].join('\n');
-    const preview = await api('/api/backup/preview', 'POST', { text });
-    expect(preview.changes.map((change: { name: string }) => change.name)).toEqual(['local', 'test']);
-    expect(request).not.toHaveBeenCalled();
-    await api('/api/backup/restore', 'POST', { text, expectedRevision: revision, confirm: true });
-    const exported = (await api('/api/backup/download', 'POST')).text;
-    expect(exported).toContain('"version": 2');
-    expect(exported).not.toMatch(/nodeOrder|## Subscriptions/);
-    expect((await api('/api/backup/preview', 'POST', { text: exported })).changes).toEqual([]);
-    expect(parseBackup(exported).data.entries.map(item => item.name)).toEqual(['local', 'test']);
   });
 
   it('rebuilds a subscription on a fresh instance in a single revision', async () => {

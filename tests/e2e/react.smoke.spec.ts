@@ -79,7 +79,6 @@ async function mockReactApi(page: Page): Promise<ReactApiMock> {
     }
 
     if (pathname === '/api/backup/webdav') return respond({ state: 'off', version: '', revision: 'revision-1' });
-    if (pathname === '/api/backup/status') return respond({});
     if (pathname === '/api/bootstrap') {
       await respond({ settings, state: { profiles: state.profiles }, revision: 'revision-' + state.revision });
       return;
@@ -1253,12 +1252,11 @@ test('React profile filters preserve protocol semantics without overflowing mobi
 
 test('React backup downloads, validates, previews changes and confirms deletion', async ({ page }) => {
   await mockReactApi(page);
-  const text = ['# Sing Sub', '```json', '{"version":2,"sourceRevision":"revision-1","modules":["nodes"]}', '```',
-    '## Nodes'].join('\n');
+  const text = JSON.stringify({ version: 3, sourceRevision: 'revision-1', modules: ['nodes'], nodes: [] });
   const writes: Request[] = [];
   await page.route('**/api/backup/*', async route => {
     const request = route.request();
-    if (/\/(status|webdav)$/.test(request.url())) return route.fallback();
+    if (/\/webdav$/.test(request.url())) return route.fallback();
     if (request.url().endsWith('/download')) {
       expect(request.postDataJSON()).toEqual({ modules: ['nodes'] });
       return route.fulfill({ json: { data: { text } } });
@@ -1272,53 +1270,56 @@ test('React backup downloads, validates, previews changes and confirms deletion'
     return route.fulfill({ json: { data: { revision: 'revision-3' } } });
   });
   await page.goto('/#/backup');
-  await expect(page.getByText('未导出', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status').getByText('未连接', { exact: true })).toBeVisible();
   await expect(page.locator('main time')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '查看变更' })).toHaveCount(0);
-  await page.getByRole('button', { name: '下载备份' }).click();
+  await expect(page.getByRole('button', { name: '撤销上次修改' })).toHaveCount(0);
+  await page.getByRole('button', { name: '导出备份' }).click();
   const modal = page.getByRole('dialog');
   for (const label of ['配置', '模板', '节点']) {
     const box = modal.getByRole('checkbox', { name: label });
     await expect(box).toBeChecked();
     await box.uncheck();
   }
-  await expect(modal.getByRole('button', { name: '下载备份' })).toBeDisabled();
+  await expect(modal.getByRole('button', { name: '导出备份' })).toBeDisabled();
   await expect(modal.getByText(/节点凭据/)).toHaveCount(0);
   await modal.getByRole('checkbox', { name: '节点' }).press('Space');
   await expect(modal.getByText(/节点凭据/)).toBeVisible();
   const download = page.waitForEvent('download');
-  await page.getByRole('dialog').getByRole('button', { name: '下载备份' }).click();
-  expect((await download).suggestedFilename()).toMatch(/^sing-sub_nodes_\d{8}_\d{6}\.md$/);
+  await page.getByRole('dialog').getByRole('button', { name: '导出备份' }).click();
+  expect((await download).suggestedFilename()).toMatch(/^sing-sub_nodes_\d{8}_\d{6}\.json$/);
   const select = (data: string) => page.locator('input[type=file]').setInputFiles({
-    name: 'renamed.md', mimeType: 'text/markdown', buffer: Buffer.from(data),
+    name: 'renamed.json', mimeType: 'application/json', buffer: Buffer.from(data),
   });
   await expect(page.getByRole('button', { name: '选择备份' })).toBeEnabled();
   await select('invalid');
-  await expect(page.getByText(/文档结构错误/).first()).toBeVisible();
+  await expect(page.getByText(/JSON 无效/).first()).toBeVisible();
   await select(text);
-  await expect(page.getByText('恢复范围：节点')).toBeVisible();
-  await page.getByRole('button', { name: /Legacy/ }).click();
-  await expect(page.getByText(/example/)).toBeVisible();
-  await page.getByRole('button', { name: '确认恢复' }).click();
+  const previewDialog = page.getByRole('dialog', { name: '变更预览' });
+  await expect(previewDialog.getByText('恢复范围：节点')).toBeVisible();
+  await expect(previewDialog.getByText('Legacy')).toBeVisible();
+  await expect(previewDialog.getByText(/example/)).toBeVisible();
+  await previewDialog.getByRole('button', { name: '确认恢复' }).click();
   expect(writes).toHaveLength(0);
-  await expect(modal.getByText('恢复范围：节点')).toBeVisible();
-  await page.getByRole('dialog').getByRole('button', { name: '确认恢复' }).click();
+  const confirmDialog = page.getByRole('dialog', { name: /将删除/ });
+  await expect(confirmDialog.getByText('恢复范围：节点')).toBeVisible();
+  await confirmDialog.getByRole('button', { name: '确认恢复' }).click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0].postDataJSON()).toEqual({ text, expectedRevision: 'revision-1', confirm: true });
-  await expect(page.getByRole('button', { name: /Changed/ })).toBeVisible();
+  await expect(previewDialog.getByText('Changed')).toBeVisible();
   expect(writes).toHaveLength(1);
-  await page.getByRole('button', { name: '确认恢复', exact: true }).first().click();
-  await page.getByRole('dialog').getByRole('button', { name: '确认恢复' }).click();
+  await previewDialog.getByRole('button', { name: '确认恢复', exact: true }).click();
+  await confirmDialog.getByRole('button', { name: '确认恢复' }).click();
   await expect.poll(() => writes.length).toBe(2);
   expect(writes[1].postDataJSON().expectedRevision).toBe('revision-2');
 });
 
-test('React accepts an unchanged save and retains the full export status', async ({ page }) => {
+test('React accepts an unchanged save and retains the synced status', async ({ page }) => {
   const state = await mockReactApi(page);
   state.profiles = [{ name: 'home', note: '', templateUrl: '', nodesPaths: [], rules: [], inboundRules: [], order: 0 }];
   let savedRevision: string | undefined;
-  await page.route('**/api/backup/status', route => route.fulfill({ json: { data: {
-    current: savedRevision === 'revision-1', exportedAt: '2026-12-20T10:00:00.000Z',
+  await page.route('**/api/backup/webdav', route => route.fulfill({ json: { data: {
+    version: 'v1', revision: savedRevision ?? 'revision-1', state: savedRevision === 'revision-1' ? 'current' : 'pending',
+    directory: 'https://fixture.example/backup/sing-sub/', syncedAt: '2026-12-20T10:00:00.000Z',
   } } }));
   await page.route('**/api/state', route => {
     if (route.request().method() !== 'PUT') return route.fallback();
@@ -1333,17 +1334,21 @@ test('React accepts an unchanged save and retains the full export status', async
   await dialog.getByRole('button', { name: '保存', exact: true }).click();
   await expect(dialog).toBeHidden();
   await page.goto('/#/backup');
-  await expect(page.getByText('已导出', { exact: true })).toBeVisible();
+  await expect(page.getByText('上次同步后本地未变', { exact: true })).toBeVisible();
 });
 
-test('React backup reports exports and previews undo again after a conflict', async ({ page }, testInfo) => {
+test('React backup reports sync time and previews undo again after a conflict', async ({ page }, testInfo) => {
   await mockReactApi(page);
   const time = new Date(Date.now() - 305_000).toISOString();
   const edits = [10, 7].map(minutes => new Date(Date.now() - minutes * 60_000).toISOString());
   let checks = 0, writes = 0;
-  await page.route('**/api/backup/status', route => route.fulfill({ json: { data: {
-    exportedAt: time, current: writes > 1, undoAt: edits[0], unavailable: ++checks === 1,
-  } } }));
+  await page.route('**/api/backup/webdav', route => {
+    if (++checks === 1) return route.abort('internetdisconnected');
+    return route.fulfill({ json: { data: {
+      version: 'v1', revision: 'r' + writes, directory: 'https://fixture.example/backup/sing-sub/',
+      syncedAt: time, state: writes > 1 ? 'current' : 'pending', undoAt: edits[0],
+    } } });
+  });
   await page.route('**/api/backup/undo', route => {
     const payload = route.request().postDataJSON();
     if (payload.confirm) {
@@ -1358,39 +1363,40 @@ test('React backup reports exports and previews undo again after a conflict', as
       ] } } });
   });
   await page.goto('/#/backup');
-  await expect(page.getByText('导出记录暂不可用')).toBeVisible();
+  await expect(page.getByText('暂时无法同步，请重试。').first()).toBeVisible();
   await page.getByRole('button', { name: '重试', exact: true }).click();
-  await expect(page.getByText('有更新', { exact: true })).toBeVisible();
+  await expect(page.getByText('等待同步', { exact: true })).toBeVisible();
   const times = page.locator('main time');
   await expect(times).toHaveCount(1);
-  await expect(times).toHaveText('最近导出 · 5分钟前');
-  await expect(times).toHaveAccessibleDescription(/最近导出.*(GMT|UTC)/);
+  await expect(times).toHaveText('5分钟前');
+  await expect(times).toHaveAccessibleDescription(/最近同步.*(GMT|UTC)/);
   if (testInfo.project.name === 'mobile-chromium') await times.tap();
-  else await page.getByRole('button', { name: '下载备份' }).press('Shift+Tab');
-  await expect(page.getByRole('tooltip')).toContainText(/最近导出.*(GMT|UTC)/);
-  await page.getByRole('button', { name: '查看变更' }).press('Enter');
-  await expect(page.getByText('当前 → 回滚后')).toBeVisible();
-  const submit = page.getByRole('button', { name: '确认回滚', exact: true });
-  const dialog = page.getByRole('dialog');
+  else await page.getByRole('button', { name: '立即同步' }).press('Shift+Tab');
+  await expect(page.getByRole('tooltip')).toContainText(/最近同步.*(GMT|UTC)/);
+  await page.getByRole('button', { name: '撤销上次修改' }).press('Enter');
+  const previewDialog = page.getByRole('dialog', { name: '变更预览' });
+  await expect(previewDialog.getByText('当前 → 回滚后')).toBeVisible();
+  const submit = previewDialog.getByRole('button', { name: '确认回滚', exact: true });
+  const dialog = page.getByRole('dialog', { name: /回滚将删除/ });
   await submit.click();
   await expect(dialog.getByText(/清理凭据/)).toBeVisible();
   await dialog.getByRole('button', { name: '取消' }).click();
   await expect(dialog).toBeHidden();
   expect(writes).toBe(0);
   for (const index of [0, 1]) {
-    await expect(page.getByRole('button', { name: new RegExp('sub-' + index) })).toBeVisible();
-    await expect(times).toHaveCount(2);
-    await expect(times.last()).toHaveAttribute('datetime', edits[index]);
-    await expect(times.last()).toContainText('上次修改');
+    await expect(previewDialog.getByText('sub-' + index)).toBeVisible();
+    const editTime = previewDialog.locator('time');
+    await expect(editTime).toHaveAttribute('datetime', edits[index]);
+    await expect(editTime).toContainText('上次修改');
     await submit.click();
     await dialog.getByRole('button', { name: '确认回滚' }).click();
     await expect(dialog).toBeHidden();
   }
-  await expect(page.getByText('已导出', { exact: true })).toBeVisible();
+  await expect(page.getByText('上次同步后本地未变', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '切换语言', exact: true }).click();
-  await expect(page.getByText('Exported', { exact: true })).toBeVisible();
+  await expect(page.getByText('No local changes since last sync', { exact: true })).toBeVisible();
   await expect(times).toHaveCount(1);
-  await expect(times).toHaveText('Last export · 5 minutes ago');
+  await expect(times).toHaveText('5 minutes ago');
   for (const width of [320, 390, 412, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
@@ -1399,8 +1405,7 @@ test('React backup reports exports and previews undo again after a conflict', as
 
 test('React backup shows only nearby changes without loading the editor', async ({ page }) => {
   await mockReactApi(page);
-  const text = ['# Sing Sub', '```json', '{"version":2,"sourceRevision":"r1","modules":["templates"]}', '```',
-    '## Templates', '### Base', '```json', '{}', '```'].join('\n');
+  const text = JSON.stringify({ version: 3, sourceRevision: 'r1', modules: ['templates'], templates: [{ name: 'Base', content: {} }] });
   const lines = Array.from({ length: 17 }, (_, index) => 'row-' + index);
   await page.route('**/api/backup/preview', route => route.fulfill({ json: { data: {
     revision: 'r1', modules: ['templates'], stale: false, unchanged: 0, issues: [],
@@ -1411,9 +1416,9 @@ test('React backup shows only nearby changes without loading the editor', async 
   await page.getByRole('button', { name: '切换语言', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Backup', exact: true })).toBeVisible();
   await page.locator('input[type=file]').setInputFiles({
-    name: 'sing-sub.md', mimeType: 'text/markdown', buffer: Buffer.from(text),
+    name: 'sing-sub.json', mimeType: 'application/json', buffer: Buffer.from(text),
   });
-  await page.getByRole('button', { name: /Base/ }).click();
+  await expect(page.getByRole('dialog').getByText('Base')).toBeVisible();
   await expect(page.locator('main time')).toHaveCount(0);
   const diff = page.locator('pre');
   await expect(diff).toContainText('5 lines omitted');
@@ -1940,14 +1945,14 @@ test('React backup WebDAV connection, review, conflict, offline retry and discon
   });
   await page.goto('/#/backup');
   const button = (name: string) => page.getByRole('button', { name, exact: true });
-  if (isMobile) await button('连接').tap();
-  else await button('连接').press('Enter');
+  if (isMobile) await button('连接 WebDAV').tap();
+  else await button('连接 WebDAV').press('Enter');
   const modal = page.getByRole('dialog');
   const urlInput = modal.getByLabel(/HTTPS/);
   await urlInput.click();
   await expect(urlInput).toBeFocused();
   await urlInput.fill('https://fixture.example/backup/');
-  await expect(modal.getByText('https://fixture.example/backup/sing-sub/sing-sub.md')).toBeVisible();
+  await expect(modal.getByText('https://fixture.example/backup/sing-sub/sing-sub.json')).toBeVisible();
   await modal.getByLabel(/用户名/).fill('tester');
   await modal.getByLabel(/密码/).fill('fixture');
   await expect(modal.getByText(/明文/)).toBeVisible();
@@ -1958,7 +1963,7 @@ test('React backup WebDAV connection, review, conflict, offline retry and discon
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
   }
   await button('覆盖云端').click();
-  await expect(modal.getByText(/sing-sub.md/)).toBeVisible();
+  await expect(modal.getByText(/sing-sub.json/)).toBeVisible();
   await button('取消').click();
   for (let i = 0; i < 2; i++) {
     await button('查看变更').click();
@@ -1972,12 +1977,12 @@ test('React backup WebDAV connection, review, conflict, offline retry and discon
   await expect(button('重试')).toBeVisible();
   offline = false;
   await button('重试').click();
-  await page.locator('main').getByRole('button', { name: '设置', exact: true }).click();
+  await page.locator('main').getByRole('button', { name: 'WebDAV 设置', exact: true }).click();
   await expect(modal.getByLabel(/密码/)).toHaveValue('');
   await button('断开连接').click();
   await page.getByRole('dialog').filter({ hasText: '云端文件将保留' }).getByRole('button', { name: '断开连接' }).click();
-  await expect(button('连接')).toBeVisible();
+  await expect(button('连接 WebDAV')).toBeVisible();
   await button('切换语言').click();
-  await button('Connect').click();
+  await button('Connect WebDAV').click();
   await expect(modal.getByText(/plain text/)).toBeVisible();
 });

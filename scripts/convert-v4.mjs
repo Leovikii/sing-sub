@@ -58,7 +58,7 @@ export async function convertV4(directory, asLocal = false) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const text = await convertV4(process.argv[2], process.argv.includes('--as-local'));
-    await writeFile('sing-sub.md', text, { flag: 'wx', mode: 0o600 });
+    await writeFile('sing-sub.json', text, { flag: 'wx', mode: 0o600 });
   } catch (error) {
     console.error(error instanceof Error && error.message.startsWith('Missing subscription URLs')
       ? error.message : 'Cannot convert. Check the v4 directory, manifest, metadata and output path.');
