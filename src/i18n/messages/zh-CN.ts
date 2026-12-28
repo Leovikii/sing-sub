@@ -221,7 +221,7 @@ export default {
     changed: '云端文件待核对，每日同步已暂停。',
     missing: '云端文件已删除，每日同步已暂停。',
     auth: '请检查权限并重新连接。',
-    unsupported: '无法验证强 ETag 或条件写保护，请更换服务。',
+    unsupported: '无法验证 WebDAV 读写，请检查服务配置或更换服务。',
     uncertain: '同步结果未确认，请立即同步以复查。',
     invalid: '请检查目录和文件。仅支持不超过 8 MiB 的完整 JSON 备份。',
     retry: '暂时无法同步，请重试。',

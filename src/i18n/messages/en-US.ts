@@ -221,7 +221,7 @@ export default {
     changed: 'Daily sync paused. Review the remote file.',
     missing: 'Daily sync paused. Remote file missing.',
     auth: 'Check permissions and reconnect.',
-    unsupported: 'Cannot verify strong ETags or conditional writes. Try another service.',
+    unsupported: 'Cannot verify WebDAV read/write. Check configuration or try another service.',
     uncertain: 'Sync unconfirmed. Use Sync now to recheck.',
     invalid: 'Check the directory and file. Use a full JSON backup up to 8 MiB.',
     retry: 'Sync unavailable. Try again.',

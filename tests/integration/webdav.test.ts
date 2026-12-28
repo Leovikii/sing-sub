@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { backupLimit, formatBackup } from '../../shared/backup';
 import worker from '../../worker';
 import type { Env } from '../../worker/types';
+import { davClient } from '../../worker/infrastructure/webdav';
+import type { Connector } from '../../worker/infrastructure/subscription/socket-http';
 import { runDav } from '../../worker/routes/webdav';
 import { accessAssertion, accessBindings, stubAccessKeys } from '../fakes/cloudflare-access';
 import { InMemoryR2Bucket } from '../fakes/in-memory-r2-bucket';
@@ -16,24 +18,43 @@ const connect = { action: 'connect', version: '', ...credentials };
 const empty = formatBackup({ sourceRevision: 'other', entries: [] });
 const file = 'sing-sub.json';
 
-async function setup() {
+async function setup(baseDir = directory) {
+  const targetFolder = baseDir.endsWith('/sing-sub/') ? baseDir : baseDir.replace(/\/+$/, '') + '/sing-sub/';
   const bucket = new InMemoryR2Bucket();
   const env = { WORKSPACE_BUCKET: bucket, SUBSCRIPTION_SIGNING_SECRET: 'x'.repeat(32), ...accessBindings } as unknown as Env;
-  const files = new Map<string, { text: string; tag: string }>();
-  const change = (text: string, name = file) => files.set(name, { text, tag: '"' + crypto.randomUUID() + '"' });
+  const files = new Map<string, string>();
+  const change = (text: string, name = file) => files.set(name, text);
   const calls: string[] = [];
   let dns = 0;
   const requests: string[] = [];
-  const remote = { exists: true, fail: 0, locked: false, cleanupFailed: false, replaceProbe: false, refresh: 0,
-    get: () => {}, xml: (text: string) => text, ignore: '', weak: false, omit: false, noReceipt: false, lost: false, after: async () => {} };
+  const remote = {
+    exists: true, fail: 0, mkcolStatus: 201, locked: false, cleanupFailed: false,
+    replaceProbe: false, alterAfterPut: undefined as (() => void) | undefined,
+    afterFirstGet: undefined as (() => void) | undefined,
+    getRedirect: undefined as ((name: string) => { status?: number; location: string } | undefined) | undefined,
+    putStatus: undefined as number | undefined,
+    xml: (text: string) => text, lost: false, after: async () => {},
+  };
+  const signedHeaders: Array<string | null> = [];
   stubAccessKeys(async (input, init) => {
     const url = String(input);
     if (url.startsWith('https://cloudflare-dns.com/')) {
       dns++;
       return Response.json({ Status: 0, Answer: [{ type: 1, data: '1.1.1.1' }] });
     }
-    expect(url.startsWith(folder)).toBe(true);
-    const name = url.slice(folder.length);
+    if (url.startsWith('https://storage.example/')) {
+      const headers = new Headers(init?.headers);
+      signedHeaders.push(headers.get('Authorization'));
+      const signedName = new URL(url).pathname.slice(1);
+      const body = files.get(signedName);
+      if (body === undefined) return new Response(null, { status: 404 });
+      return new Response(body, { status: 200 });
+    }
+    if (url.startsWith('https://loop.example/')) {
+      return new Response(null, { status: 302, headers: { Location: 'https://loop.example/next' } });
+    }
+    expect(url.startsWith(targetFolder)).toBe(true);
+    const name = url.slice(targetFolder.length);
     const method = init!.method!;
     const headers = new Headers(init!.headers);
     expect(init!.redirect).toBe('manual');
@@ -43,48 +64,54 @@ async function setup() {
     if (remote.fail) return new Response(null, { status: remote.fail });
     const before = files.get(name);
     if (method === 'MKCOL') {
+      if (remote.mkcolStatus !== 201 && remote.mkcolStatus !== 200 && remote.mkcolStatus !== 204 && remote.mkcolStatus !== 405) {
+        return new Response(null, { status: remote.mkcolStatus });
+      }
       remote.exists = true;
-      return new Response(null, { status: 201 });
+      return new Response(null, { status: remote.mkcolStatus });
     }
     if (method === 'PROPFIND') {
       expect(headers.get('Depth')).toBe('0');
-      expect(init?.body).toContain(name ? 'getetag' : 'resourcetype');
-      if (!remote.exists || (name && !before)) return new Response(null, { status: 404 });
-      const prop = !name ? '<D:resourcetype><D:collection/></D:resourcetype>' :
-        remote.omit ? '' : '<D:getetag>' + (remote.weak ? 'W/' : '') + before?.tag.replaceAll('"', '&quot;') + '</D:getetag>';
+      expect(init?.body).toContain('resourcetype');
+      if (!remote.exists) return new Response(null, { status: 404 });
       const xml = '<D:multistatus xmlns:D="DAV:"><D:response><D:href>' + new URL(url).pathname +
-        '</D:href><D:propstat><D:prop>' + prop + '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>';
+        '</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>';
       return new Response(remote.xml(xml), { status: 207 });
     }
     if (method === 'GET') {
-      if (!before) return new Response(null, { status: 404 });
-      if (name === file) {
-        if (remote.refresh > 0) { remote.refresh--; change(before.text); }
-        remote.get();
-      } else if (remote.replaceProbe) return new Response('not our file');
-      return new Response(before.text);
+      const redir = remote.getRedirect?.(name);
+      if (redir) return new Response(null, { status: redir.status ?? 302, headers: { Location: redir.location } });
+      if (before === undefined) return new Response(null, { status: 404 });
+      if (name === file && remote.afterFirstGet) {
+        const fn = remote.afterFirstGet;
+        remote.afterFirstGet = undefined;
+        fn();
+      }
+      if (name !== file && remote.replaceProbe) return new Response('not our file');
+      return new Response(before);
     }
-    if (remote.ignore !== 'match' && headers.has('If-Match') && headers.get('If-Match') !== before?.tag ||
-        remote.ignore !== 'create' && headers.has('If-None-Match') && before) return new Response(null, { status: 412 });
     if (method === 'DELETE') {
       expect(name).toMatch(/^sing-sub-test-/);
-      expect(headers.get('If-Match')).toBe(before?.tag);
       if (remote.cleanupFailed) return new Response(null, { status: 403 });
       files.delete(name);
       return new Response(null, { status: 204 });
     }
     if (method === 'PUT') {
+      if (remote.putStatus) return new Response(null, { status: remote.putStatus, headers: { Location: 'https://storage.example/target' } });
       if (name === file && remote.locked) return new Response(null, { status: 423 });
-      expect(before ? headers.get('If-Match') : headers.get('If-None-Match')).toBe(before?.tag ?? '*');
       change(String(init!.body), name);
+      if (name === file && remote.alterAfterPut) {
+        const fn = remote.alterAfterPut;
+        remote.alterAfterPut = undefined;
+        fn();
+      }
       if (name === file) {
         await remote.after();
         if (remote.lost) throw new Error('secret-value');
       }
+      return new Response(null, { status: before === undefined ? 201 : 204 });
     }
-    const data = files.get(name);
-    if (!data) return new Response(null, { status: 404 });
-    return new Response(null, { status: before ? 204 : 201, headers: remote.noReceipt ? {} : { ETag: data.tag } });
+    return new Response(null, { status: 405 });
   });
   const headers = { 'Cf-Access-Jwt-Assertion': await accessAssertion() };
   async function api(body?: object, status = 200, path = endpoint, method = body ? 'POST' : 'GET') {
@@ -103,7 +130,7 @@ async function setup() {
     return api({ action, version: status.version, ...(['pull', 'overwrite'].includes(action) ?
       { expectedRevision: status.revision, confirm: true } : {}) });
   };
-  return { api, edit, requests, revision, act, cron, change, files, calls, remote, bucket, env, dns: () => dns };
+  return { api, edit, requests, revision, act, cron, change, files, calls, remote, bucket, env, signedHeaders, dns: () => dns };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -115,22 +142,50 @@ it('rejects unauthorized and cross-origin writes and invalid targets without con
     }), env);
     expect(res.status).toBe(origin ? 403 : 401);
   }
-  for (const directory of ['http://dav.example', 'https://user@dav.example', 'https://127.0.0.1', 'https://dav.example/?token=x']) {
-    expect(await api({ ...connect, directory })).toEqual({ failure: 'invalid' });
+  for (const dir of ['http://dav.example', 'https://user@dav.example', 'https://127.0.0.1', 'https://dav.example/?token=x']) {
+    expect(await api({ ...connect, directory: dir })).toEqual({ failure: 'invalid' });
   }
   expect(dns()).toBe(0);
 });
 
-it.each([{ weak: true }, { omit: true }, { ignore: 'match' }, { ignore: 'create' }, { fail: 302 }])(
-  'rejects unsafe servers before touching the backup %o', async options => {
-    const { api, remote, calls } = await setup();
-    Object.assign(remote, options);
-    expect(await api(connect)).toEqual({ failure: remote.weak || remote.omit ? 'cleanup' : 'unsupported' });
-    expect((await api()).state).toBe('off');
-    expect(calls).toEqual([]);
-  });
+it('rejects redirected PUT and missing parent MKCOL 409', async () => {
+  const first = await setup();
+  first.remote.putStatus = 302;
+  expect(await first.api(connect)).toEqual({ failure: 'unsupported' });
+  expect((await first.api()).state).toBe('off');
+  expect(first.calls).toEqual([]);
 
-it('creates once, checks only PROPFIND when unchanged and pushes the actual exported revision', async () => {
+  const second = await setup();
+  second.remote.exists = false;
+  second.remote.mkcolStatus = 409;
+  expect(await second.api(connect)).toEqual({ failure: 'invalid' });
+  expect((await second.api()).state).toBe('off');
+});
+
+it('supports OpenList-style servers without ETags, with GET 302 stripping auth and proxied/encoded href', async () => {
+  const baseDir = 'https://dav.example/gd/dav/user%40example.com/Backup/';
+  const { api, remote, files, signedHeaders, calls } = await setup(baseDir);
+  remote.xml = xml => xml
+    .replace('<D:href>/gd/dav/user%40example.com/Backup/sing-sub/</D:href>',
+      '<D:href>http://internal:5244/dav/user@example.com/Backup/sing-sub/</D:href>');
+  remote.getRedirect = name => files.has(name) ? { status: 302, location: 'https://storage.example/' + name } : undefined;
+  await api({ ...connect, directory: baseDir });
+  expect((await api()).state).toBe('current');
+  expect(calls).toEqual(['GET', 'GET', 'PUT', 'GET']);
+  expect(signedHeaders.length).toBeGreaterThan(0);
+  expect(signedHeaders.every(value => value === null)).toBe(true);
+});
+
+it('rejects unsafe GET redirects to HTTP, private IP or redirect loops', async () => {
+  for (const location of ['http://storage.example/a', 'https://127.0.0.1/a', 'https://loop.example/start']) {
+    const { api, remote } = await setup();
+    remote.getRedirect = name => name.startsWith('sing-sub-test-') ? { location } : undefined;
+    expect(await api(connect)).toEqual({ failure: 'cleanup' });
+    expect((await api()).state).toBe('off');
+  }
+});
+
+it('creates once, checks only GET when unchanged and pushes the actual exported revision', async () => {
   const { api, edit, cron, calls, files, bucket, env, dns } = await setup();
   const read = vi.spyOn(bucket, 'get');
   const write = vi.spyOn(bucket, 'put');
@@ -141,8 +196,8 @@ it('creates once, checks only PROPFIND when unchanged and pushes the actual expo
   const state = await api();
   expect(state.state).toBe('current');
   expect(await (await bucket.get(key))!.text()).not.toMatch(/secret-value|fixture|Basic/);
-  expect(files.get(file)?.text).not.toContain('secret-value');
-  expect(calls).toEqual(['PROPFIND', 'PUT']);
+  expect(files.get(file)).not.toContain('secret-value');
+  expect(calls).toEqual(['GET', 'GET', 'PUT', 'GET']);
   read.mockClear();
   write.mockClear();
   await runDav(env, 'cron');
@@ -153,8 +208,8 @@ it('creates once, checks only PROPFIND when unchanged and pushes the actual expo
   const next = await edit();
   expect((await api()).state).toBe('pending');
   await cron();
-  expect(calls).toEqual(['PROPFIND', 'PUT', 'PROPFIND', 'PROPFIND', 'PUT']);
-  expect(files.get(file)?.text).toContain(next.revision);
+  expect(calls).toEqual(['GET', 'GET', 'PUT', 'GET', 'GET', 'GET', 'GET', 'PUT', 'GET']);
+  expect(files.get(file)).toContain(next.revision);
 });
 
 it('requires review on both sides, rejects stale confirmation, pulls and undoes', async () => {
@@ -164,18 +219,18 @@ it('requires review on both sides, rejects stale confirmation, pulls and undoes'
   const first = await api();
   expect(first.state).toBe('changed');
   await cron();
-  expect(calls).toEqual(['PROPFIND']);
+  expect(calls).toEqual(['GET']);
   expect((await act('preview')).preview.changes).toEqual([]);
   await act('pull');
   expect((await api()).revision).toBe(first.revision);
-  change(empty);
+  change(formatBackup({ sourceRevision: 'other-1', entries: [] }));
   await edit();
   await act('sync');
   const review = await api();
   expect((await act('preview')).preview.changes[0].action).toBe('delete');
   const confirm = { version: review.version, action: 'pull', confirm: true, expectedRevision: review.revision };
   await api({ ...confirm, expectedRevision: first.revision }, 409);
-  change(empty);
+  change(formatBackup({ sourceRevision: 'other-2', entries: [] }));
   await api(confirm, 409);
   await act('preview');
   await act('pull');
@@ -192,11 +247,11 @@ it('requires review on both sides, rejects stale confirmation, pulls and undoes'
   expect((await api()).state).toBe('missing');
   expect(files.has(file)).toBe(false);
   await act('overwrite');
-  expect(files.get(file)?.text).toContain('"name": "test"');
+  expect(files.get(file)).toContain('"name": "test"');
 });
 
-it('never pulls partial, oversized or invalid files', async () => {
-  const { api, act, change, calls } = await setup();
+it('never pulls partial, oversized or invalid files and allows overwrite recovery', async () => {
+  const { api, act, change, calls, files } = await setup();
   await api(connect);
   for (const body of [formatBackup({ entries: [], modules: ['nodes'], sourceRevision: 'x' }), 'x'.repeat(backupLimit + 1), 'bad']) {
     change(body);
@@ -204,6 +259,8 @@ it('never pulls partial, oversized or invalid files', async () => {
     expect(await act('preview')).toEqual({ failure: 'invalid' });
   }
   expect(calls.filter(x => x === 'PUT')).toHaveLength(1);
+  await act('overwrite');
+  expect(files.get(file)).toContain('"version": 3');
 });
 
 it('retains baseline on transient failures and pauses after uncertain writes or auth failures', async () => {
@@ -223,6 +280,44 @@ it('retains baseline on transient failures and pauses after uncertain writes or 
   calls.length = 0;
   await cron();
   expect(calls).toEqual([]);
+});
+
+it('pauses on post-write readback mismatch without adopting the foreign file', async () => {
+  const { api, act, remote, edit, change, files, cron, calls } = await setup();
+  await api(connect);
+  const initial = await api();
+  await edit();
+  remote.alterAfterPut = () => { change(empty); };
+  expect(await act('sync')).toEqual({ failure: 'uncertain' });
+  expect(await api()).toMatchObject({ state: 'changed', syncedAt: initial.syncedAt });
+  calls.length = 0;
+  await cron();
+  expect(calls).toEqual([]);
+  expect(files.get(file)).toBe(empty);
+});
+
+it('pauses on pre-write conflict without overwriting remote changes', async () => {
+  const { api, act, remote, edit, change, files } = await setup();
+  await api(connect);
+  await edit();
+  remote.afterFirstGet = () => { change(empty); };
+  await act('sync');
+  expect((await api()).state).toBe('changed');
+  expect(files.get(file)).toBe(empty);
+});
+
+it('migrates legacy quoted ETag baselines to sha256 when business content matches', async () => {
+  const { api, cron, bucket, calls } = await setup();
+  await api(connect);
+  const saved = JSON.parse(await (await bucket.get(key))!.text());
+  saved.connection.baseline.tag = '"old-etag"';
+  await bucket.put(key, JSON.stringify(saved));
+  calls.length = 0;
+  await cron();
+  expect(calls).toEqual(['GET']);
+  const updated = JSON.parse(await (await bucket.get(key))!.text());
+  expect(updated.connection.baseline.tag).toMatch(/^sha256:[a-f0-9]{64}$/);
+  expect((await api()).state).toBe('current');
 });
 
 it('does not revive a disconnected connection when a scheduled upload finishes late', async () => {
@@ -248,8 +343,8 @@ it('serializes manual and scheduled uploads, leaving edits made during PUT pendi
     await api({ expectedRevision: revision, path: 'sing-sub/templates/second.json', content: '{}' }, 200, '/api/file', 'PUT');
   };
   await act('sync');
-  expect(calls).toEqual(['PROPFIND', 'PUT', 'PROPFIND', 'PUT']);
-  expect(files.get(file)?.text).toContain(revision);
+  expect(calls).toEqual(['GET', 'GET', 'PUT', 'GET', 'GET', 'GET', 'PUT', 'GET']);
+  expect(files.get(file)).toContain(revision);
   expect((await api()).state).toBe('pending');
 });
 
@@ -299,22 +394,7 @@ it('times out a stalled DAV request without clearing the baseline', async () => 
   expect(await api()).toEqual(before);
 });
 
-it('does not adopt an unrelated PROPFIND after an upload without a receipt', async () => {
-  const { api, act, remote, edit, change, files, cron, calls } = await setup();
-  await api(connect);
-  const initial = await api();
-  await edit();
-  remote.noReceipt = true;
-  remote.after = async () => { change(empty); };
-  expect(await act('sync')).toEqual({ failure: 'uncertain' });
-  expect(await api()).toMatchObject({ state: 'changed', syncedAt: initial.syncedAt });
-  calls.length = 0;
-  await cron();
-  expect(calls).toEqual([]);
-  expect(files.get(file)?.text).toBe(empty);
-});
-
-it('redacts remote node secrets and confirms the observed tag before overwrite', async () => {
+it('redacts remote node secrets and confirms the observed fingerprint before overwrite', async () => {
   const { api, act, change, files } = await setup();
   const backup = formatBackup({ sourceRevision: 'other', entries: [{
     section: 'Nodes', name: 'Private', note: '', content: { outbounds: [{ type: 'http', tag: 'example', password: 'secret-value' }] },
@@ -325,16 +405,16 @@ it('redacts remote node secrets and confirms the observed tag before overwrite',
   const state = await api();
   change(empty);
   await api({ action: 'overwrite', version: state.version, confirm: true, expectedRevision: state.revision }, 409);
-  expect(files.get(file)?.text).toBe(empty);
+  expect(files.get(file)).toBe(empty);
   await act('overwrite');
-  expect(files.get(file)?.text).toContain(state.revision);
+  expect(files.get(file)).toContain(state.revision);
 });
 
 it.each([directory.slice(0, -1), directory, folder.slice(0, -1), folder])(
-  'creates only the dedicated folder and cleans only its probe for %s', async directory => {
+  'creates only the dedicated folder and cleans only its probe for %s', async dir => {
     const { api, remote, files, requests } = await setup();
     remote.exists = false;
-    await api({ ...connect, directory });
+    await api({ ...connect, directory: dir });
     expect((await api()).directory).toBe(folder);
     expect(requests.slice(0, 3)).toEqual(['PROPFIND', 'MKCOL', 'PROPFIND']);
     expect(requests.filter(x => x === 'DELETE')).toHaveLength(1);
@@ -366,73 +446,37 @@ it.each([
   expect(requests).toEqual(['PROPFIND']);
 });
 
-it('aligns a new tag after formatting-only changes without a PUT or workspace write', async () => {
+it('aligns a new fingerprint after formatting-only changes without a PUT or workspace write', async () => {
   const { api, act, edit, calls, files, change, bucket, cron } = await setup();
   const { revision } = await edit();
   await api(connect);
   const before = await api();
   const write = vi.spyOn(bucket, 'put');
-  change(files.get(file)!.text.replace(revision, 'another').replaceAll('\n', '\r\n'));
+  change(files.get(file)!.replace(revision, 'another').replaceAll('\n', '\r\n'));
   calls.length = 0;
   await act('sync');
-  expect(calls).toEqual(['PROPFIND', 'GET', 'PROPFIND']);
+  expect(calls).toEqual(['GET']);
   expect(write.mock.calls.map(([path]) => path)).toEqual([key]);
   const next = await api();
   expect(next).toMatchObject({ state: 'current', revision });
   expect(next.version).not.toBe(before.version);
   calls.length = 0;
   await cron();
-  expect(calls).toEqual(['PROPFIND']);
+  expect(calls).toEqual(['GET']);
   expect((await api()).version).toBe(next.version);
 });
 
 it('aligns simultaneous changes if the remote already has the current local data', async () => {
-  const { api, cron, edit, change, remote, calls } = await setup();
+  const { api, cron, edit, change, calls } = await setup();
   await api(connect);
   const { revision } = await edit();
   change(formatBackup({ sourceRevision: 'elsewhere', entries: [
     { section: 'Templates', name: 'test', content: {}, note: '' },
   ] }));
-  remote.refresh = 1;
   calls.length = 0;
   await cron();
-  expect(calls).toEqual(['PROPFIND', 'GET', 'PROPFIND', 'GET', 'PROPFIND']);
+  expect(calls).toEqual(['GET']);
   expect(await api()).toMatchObject({ state: 'current', revision });
-});
-
-it('pauses on a different body fetched during the version check', async () => {
-  const { api, act, change, remote, calls } = await setup();
-  await api(connect);
-  change(empty);
-  remote.get = () => {
-    remote.get = () => {};
-    change(formatBackup({ sourceRevision: 'other', entries: [
-      { section: 'Templates', name: 'changed', content: {}, note: '' },
-    ] }));
-  };
-  calls.length = 0;
-  await act('sync');
-  expect(calls).toEqual(['PROPFIND', 'GET', 'PROPFIND', 'GET', 'PROPFIND']);
-  expect((await api()).state).toBe('changed');
-});
-
-it('bounds reads on unstable tags and never refreshes an approved pull in place', async () => {
-  const { api, act, change, remote, calls, revision } = await setup();
-  await api(connect);
-  change(empty);
-  remote.refresh = 2;
-  calls.length = 0;
-  await act('sync');
-  expect(calls.filter(method => method === 'GET')).toHaveLength(2);
-  expect((await api()).state).toBe('changed');
-  remote.refresh = 1;
-  const review = await act('preview');
-  expect(review.version).toBe((await api()).version);
-  remote.refresh = 1;
-  calls.length = 0;
-  await api({ action: 'pull', expectedRevision: revision, confirm: true, version: review.version }, 409);
-  expect(calls.filter(method => method === 'GET')).toHaveLength(1);
-  expect((await api()).revision).toBe(revision);
 });
 
 it('rechecks the version after a locked upload, never replays a PUT directly', async () => {
@@ -445,5 +489,83 @@ it('rechecks the version after a locked upload, never replays a PUT directly', a
   expect((await api()).state).toBe('pending');
   remote.locked = false;
   await act('sync');
-  expect(calls).toEqual(['PROPFIND', 'PUT', 'PROPFIND', 'PUT']);
+  expect(calls).toEqual(['GET', 'GET', 'PUT', 'GET', 'GET', 'PUT', 'GET']);
+});
+
+it('runs full probe and backup round-trip over TLS sockets on non-standard HTTPS ports', async () => {
+  const encoder = new TextEncoder();
+  const files = new Map<string, string>();
+  const methods: string[] = [];
+  let exists = false;
+  vi.stubGlobal('fetch', async (input: string) => {
+    expect(String(input).startsWith('https://cloudflare-dns.com/')).toBe(true);
+    return Response.json({ Status: 0, Answer: [{ type: 1, data: '1.1.1.1' }] });
+  });
+  const connector: Connector = (address, options) => {
+    expect(address).toEqual({ hostname: 'nas.example', port: 5244 });
+    expect(options.secureTransport).toBe('on');
+    let raw = '';
+    const reply = () => {
+      const sep = raw.indexOf('\r\n\r\n');
+      const [requestLine] = raw.slice(0, sep).split('\r\n');
+      const [method, path] = requestLine.split(' ');
+      const body = raw.slice(sep + 4);
+      const name = path.slice('/dav/Backup/sing-sub/'.length);
+      methods.push(method);
+      if (method === 'PROPFIND') {
+        if (!exists) return 'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n';
+        const xml = `<D:multistatus xmlns:D="DAV:"><D:response><D:href>${path}</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`;
+        return `HTTP/1.1 207 Multi-Status\r\nContent-Length: ${encoder.encode(xml).byteLength}\r\n\r\n${xml}`;
+      }
+      if (method === 'MKCOL') {
+        exists = true;
+        return 'HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n';
+      }
+      if (method === 'PUT') {
+        files.set(name, body);
+        return 'HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n';
+      }
+      if (method === 'GET') {
+        const stored = files.get(name);
+        if (stored === undefined) return 'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n';
+        return `HTTP/1.1 200 OK\r\nContent-Length: ${encoder.encode(stored).byteLength}\r\n\r\n${stored}`;
+      }
+      if (method === 'DELETE') {
+        files.delete(name);
+        return 'HTTP/1.1 204 No Content\r\n\r\n';
+      }
+      return 'HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n';
+    };
+    let resolveResponse!: (value: string) => void;
+    const responseReady = new Promise<string>(resolve => { resolveResponse = resolve; });
+    return {
+      opened: Promise.resolve({} as never),
+      closed: Promise.resolve(),
+      close: async () => {},
+      writable: new WritableStream({
+        write(chunk) {
+          raw += new TextDecoder().decode(chunk);
+          const sep = raw.indexOf('\r\n\r\n');
+          if (sep === -1) return;
+          const lengthMatch = /content-length:\s*(\d+)/i.exec(raw.slice(0, sep));
+          const expected = lengthMatch ? Number(lengthMatch[1]) : 0;
+          if (raw.length - (sep + 4) >= expected) resolveResponse(reply());
+        },
+      }),
+      readable: new ReadableStream({
+        async start(controller) {
+          controller.enqueue(encoder.encode(await responseReady));
+          controller.close();
+        },
+      }),
+    };
+  };
+
+  const client = davClient('https://nas.example:5244/dav/Backup', 'Basic ' + btoa('fixture:secret'), connector);
+  await client.probe();
+  expect(methods).toEqual(['PROPFIND', 'MKCOL', 'PROPFIND', 'PUT', 'GET', 'PUT', 'GET', 'GET', 'DELETE', 'GET']);
+  const tag = await client.put(null, empty);
+  expect(tag).toMatch(/^sha256:[a-f0-9]{64}$/);
+  expect(await client.version()).toBe(tag);
+  expect((await client.read(tag, false)).text).toBe(empty);
 });

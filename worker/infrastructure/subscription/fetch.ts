@@ -1,5 +1,5 @@
 import { DownloadBudgetExceeded, RemoteError, type RemoteSource } from '../../application/ports/remote-subscription';
-import { socketGet, type Connector } from './socket-http';
+import { socketRequest, type Connector } from './socket-http';
 import { parseUserInfo } from '../../domain/subscription/converter';
 
 type Requester = (url: string, init: RequestInit) => Promise<Response>;
@@ -88,12 +88,12 @@ export async function readBody(response: Response, signal: AbortSignal, maxBytes
 const httpsPorts = new Set(['', '443', '2053', '2083', '2087', '2096', '8443']);
 
 // Both transports run inside the same validated redirect loop and Cron budget.
-export function subscriptionRequester(native: Requester, connector?: Connector): Requester {
+export function subscriptionRequester(native: Requester, connector?: Connector, maxBytes = limit): Requester {
   return async (input, init) => {
     const url = new URL(input);
     if (!literal(url.hostname) && httpsPorts.has(url.port)) return native(input, init);
     const connect = connector ?? (await import('cloudflare:sockets')).connect;
-    return socketGet(url, init, limit, connect);
+    return socketRequest(url, init, maxBytes, connect);
   };
 }
 
