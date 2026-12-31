@@ -15,12 +15,12 @@ export function UnsavedLeaveGuard({ dirty, message }: { dirty: boolean; message:
       onClose={() => blocker.state === 'blocked' && blocker.reset()}
       title={t('common.unsavedTitle')}
       centered
-      closeButtonProps={{ 'aria-label': t('common.close'), size: 44 }}
+      closeButtonProps={{ 'aria-label': t('common.close'), size: 'var(--icon)' }}
     >
       <Text size="sm">{message}</Text>
       <Group justify="flex-end" mt="md">
-        <Button h={44} variant="default" onClick={() => blocker.state === 'blocked' && blocker.reset()}>{t('common.cancel')}</Button>
-        <Button h={44} color="red" onClick={() => blocker.state === 'blocked' && blocker.proceed()}>{t('common.discard')}</Button>
+        <Button data-autofocus variant="default" onClick={() => blocker.state === 'blocked' && blocker.reset()}>{t('common.cancel')}</Button>
+        <Button color="red" onClick={() => blocker.state === 'blocked' && blocker.proceed()}>{t('common.discard')}</Button>
       </Group>
     </Modal>
   );

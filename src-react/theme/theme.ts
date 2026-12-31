@@ -1,9 +1,15 @@
+import i18n from 'i18next';
 import {
+  ActionIcon,
+  Button,
   createTheme,
   localStorageColorSchemeManager,
   Menu,
   Modal,
+  Notification,
   SegmentedControl,
+  Select,
+  MultiSelect,
   Tooltip,
   virtualColor,
   type CSSVariablesResolver,
@@ -15,7 +21,7 @@ export const colorSchemeManager = localStorageColorSchemeManager({
 
 export const theme = createTheme({
   primaryColor: 'brand',
-  primaryShade: { light: 6, dark: 4 },
+  primaryShade: { light: 7, dark: 4 },
   autoContrast: true,
   colors: {
     brand: virtualColor({ name: 'brand', light: 'pink', dark: 'mochaPink' }),
@@ -30,11 +36,18 @@ export const theme = createTheme({
   cursorType: 'pointer',
   respectReducedMotion: true,
   components: {
+    Button: Button.extend({ defaultProps: { h: 'var(--field)' } }),
+    ActionIcon: ActionIcon.extend({ defaultProps: { size: 'var(--icon)' } }),
+    Notification: Notification.extend({
+      defaultProps: { closeButtonProps: { size: 'var(--icon)', get 'aria-label'() { return i18n.t('common.close'); } } },
+    }),
+    Select: Select.extend({ defaultProps: { checkIconPosition: 'right' } }),
+    MultiSelect: MultiSelect.extend({ defaultProps: { checkIconPosition: 'right' } }),
     Modal: Modal.extend({
       defaultProps: {
         centered: true,
         transitionProps: { transition: 'fade', duration: 120 },
-        closeButtonProps: { size: 44 },
+        closeButtonProps: { size: 'var(--icon)' },
       },
     }),
     Menu: Menu.extend({
@@ -44,12 +57,18 @@ export const theme = createTheme({
     }),
     Tooltip: Tooltip.extend({
       defaultProps: {
+        events: { hover: true, focus: true, touch: false },
         transitionProps: { transition: 'fade', duration: 100 },
       },
     }),
     SegmentedControl: SegmentedControl.extend({
       defaultProps: {
         transitionDuration: 120,
+        styles: {
+          root: { paddingBlock: 0 },
+          label: { minHeight: 'var(--field)', display: 'flex', alignItems: 'center', justifyContent: 'center' },
+          indicator: { maxHeight: 'calc(100% - 8px)', marginTop: 4 },
+        },
       },
     }),
   },
@@ -58,6 +77,11 @@ export const theme = createTheme({
 export const cssVariablesResolver: CSSVariablesResolver = () => ({
   variables: {},
   light: {
+    '--mantine-color-dimmed': 'var(--mantine-color-gray-7)',
+    '--mantine-color-red-filled': 'var(--mantine-color-red-8)',
+    '--mantine-color-red-filled-hover': 'var(--mantine-color-red-9)',
+    '--mantine-color-red-light-color': 'var(--mantine-color-red-9)',
+    '--mantine-color-error': 'var(--mantine-color-red-8)',
     '--entity-card-bg': 'var(--mantine-color-body)',
     '--entity-card-hover-border': 'color-mix(in srgb, var(--mantine-primary-color-filled) 45%, var(--mantine-color-default-border))',
     '--entity-card-hover-shadow': '0 4px 14px color-mix(in srgb, var(--mantine-color-black) 6%, transparent)',

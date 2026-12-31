@@ -28,7 +28,7 @@ export default defineConfig({
     },
     {
       name: 'desktop-firefox',
-      grep: /React previews, binds|React backup|React Access diagnostics|React Access renewal|React entry persists language and color scheme|React resource tabs|React settings tabs|React filter modes|React shared card sorting|React navigation collapses|React cards support/,
+      grep: /React profile editor aligns|React previews, binds|React backup|React Access diagnostics|React Access renewal|React entry persists language and color scheme|React resource tabs|React settings tabs|React filter modes|React shared card sorting|React navigation collapses|React cards support/,
       use: { ...devices['Desktop Firefox'], viewport: { width: 1440, height: 900 } },
     },
   ],

@@ -1,0 +1,15 @@
+:root {
+  --field: 44px;
+  --icon: 44px;
+  --nav: 48px;
+}
+
+@media (pointer: fine) and (hover: hover) and (not (any-pointer: coarse)) {
+  :root {
+    --field: 36px;
+    --icon: 32px;
+    --nav: 40px;
+    --fine-width: auto;
+    --fine-order: 0;
+  }
+}

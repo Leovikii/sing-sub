@@ -1,7 +1,7 @@
 import type { DavCommand, DavResult, DavStatus } from '../../shared/webdav';
 import type { BackupModule, BackupPreview } from '../../shared/backup';
 import type {
-  RemoteBinding, RemoteInput, RemoteStats, RemoteWrite, AssetSnapshot, EditorSelection, EditorResources, MetadataCommand,
+  RefreshSummary, RemoteBinding, RemoteInput, RemoteStats, RemoteWrite, AssetSnapshot, EditorSelection, EditorResources, MetadataCommand,
   BootstrapResult,
   FileContent,
   WorkspaceSettingsResult,
@@ -26,8 +26,10 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ ...input, kind: 'templates' }) }),
   bindRemote: (input: RemoteBinding) =>
     apiRequest<PutFileResult>(remote, { method: 'PUT', body: JSON.stringify(input) }),
-  refreshRemote: (path: string, expectedRevision: string) => apiRequest<RemoteStats & { revision: string }>(remote + '/refresh',
+  refreshRemote: (path: string, expectedRevision: string) => apiRequest<Partial<RemoteStats> & { revision: string }>(remote + '/refresh',
     { method: 'POST', body: JSON.stringify({ path, expectedRevision }) }),
+  refreshAll: (kind: 'nodes' | 'templates', expectedRevision: string) => apiRequest<{ revision: string; summary: RefreshSummary }>(remote + '/refresh',
+    { method: 'POST', body: JSON.stringify({ kind, expectedRevision }) }),
   detachRemote: (input: RemoteWrite & { content?: string }) =>
     apiRequest<PutFileResult>(remote, { method: 'DELETE', body: JSON.stringify(input) }),
   bootstrap: (signal?: AbortSignal) => apiRequest<BootstrapResult>('/api/bootstrap', { signal }),

@@ -30,11 +30,17 @@
 - **安装器隔离（ADR-085）**：优先适配 Deploy to Cloudflare 按钮并保留手动路径。首次安装仅用短期 `Account → Zero Trust → Write` Token（构建 Secret 传入，不进 Worker 运行时），普通升级复用既有 Access 与密钥。
 - **订阅鉴权与凭据加密（ADR-087/091）**：`/sub/*/*.json` 读快照/缓存前校验确定性短 Token（`head.json` 元数据记录 `tokenVersion`），响应 `Cache-Control: private, no-store`。远程订阅 URL/UA 用 `SUBSCRIPTION_SIGNING_SECRET` 经 HKDF 派生 AES-GCM 密钥加密（每次新 IV，AAD 绑定工作区与坐标）；仅单项编辑按需解密回显 URL，密钥轮换失效时允许重绑或解绑。头写入成功后旧凭据清理失败不回滚已提交结果，按绑定 ID 幂等重试。
 
-## 订阅构建与远程资源（ADR-079/080/084/098）
+## 订阅构建与远程资源（ADR-079/080/084/098/099）
 
 - **构建与多节点集**：预览与订阅共用 `builder.ts`，管理字段不进入产物，业务映射同名键原样保留。已移除自建规则集与 SRS（`/rules/*` 与 `/internal/srs-jobs/*` 显式 404），保留 sing-box 原生 `route.rule_set`。Profile 使用有序去重 `nodesPaths`，按顺序合并并按 `tag` 先到先得去重；出站分组严格按模板原序；改名/删除原子更新引用。
 - **远程订阅与远程模板（ADR-098）**：模板与节点复用 `editor.remoteSubscription`（模板禁止携带 `tagPrefix`、`nodeCount`、`skippedCount`、`subscriptionInfo`），统一通过 `/api/assets/remote*`（`/preview`、`/refresh`、`PUT`、`DELETE`）管理。节点侧自动嗅探 sing-box JSON / Clash YAML（Worker 侧 `yaml` 禁入前端）/ Base64 URI 并按协议白名单重建符合 **sing-box 1.14** 的最小可连接 `{ inbounds, outbounds }`（跳过依赖本地文件或前置代理的节点，保留原 `inbounds`，无有效节点报错保留原文件）；模板侧采用标准 JSON（`parseStrictJson` 去可选 BOM）+ `isPureAssetContent` + 轻量 sing-box 结构校验（至少包含一个核心顶层段、已存在已知段基础类型正确、允许 `$schema` 等未知顶层键透传，不合格返回 `REMOTE_INVALID` 并保留原内容），**原样保留模板内容而不自动剥离节点**；绑定期间锁定模板正文。组合逻辑保持既有 `builder.ts` 增量插入不变（仅补充 `tag` 去重与同分组多规则处理）。构建时校验选中节点的解析器标签。
-- **拉取与调度**：仅允许公网 `https://` + SSRF/DoH 校验 + 10s/3 跳/2 MiB 限制；公网裸 IP 或非标 HTTPS 端口改走 `cloudflare:sockets`（`secureTransport: 'on'`）。更新周期为 `0 | 24 | 72 | 168`，远程节点与模板共享自动订阅硬上限 `10` 个（超限返 `REMOTE_LIMIT`）。每日 Cron 含 1h 到期宽限、有限并发、同域名 DoH 去重与 40 子请求上限；内容不变不写新修订。
+- **拉取、调度与批量手动更新（ADR-099）**：仅允许公网 `https://` + SSRF/DoH 校验 + 10s/3 跳/2 MiB 限制；公网裸 IP 或非标 HTTPS 端口改走 `cloudflare:sockets`（`secureTransport: 'on'`）。更新周期为 `0 | 24 | 72 | 168`，远程节点与模板共享自动订阅硬上限 `10` 个（超限返 `REMOTE_LIMIT`）。每日 Cron 含 1h 到期宽限、有限并发、同域名 DoH 去重与 40 子请求上限；内容不变不写新修订。`POST /api/assets/remote/refresh` 除单资产 `{ path, expectedRevision }` 外，支持按类型批量手动更新 `{ kind: 'nodes' | 'templates', expectedRevision }`（覆盖该类型全部远程绑定项，含手动周期项）：复用 4 并发拉取与单次 CAS 提交，单项失败不回滚已成功项并写入 `lastErrorCode`，返回 `{ revision, summary: { total, updated, unchanged, failed, deferred } }`。
+
+## RC1 前端交互（ADR-100）
+
+- 密度随输入能力切换。默认及任一粗指针使用触控尺寸，只有精细指针、支持悬停且无粗指针时启用紧凑尺寸。宽度独立控制布局。分段控件的视觉选中块内缩，整段保留点击区域。备份提示按实际勾选合并，导出协议不变。
+
+- 配置、节点、模板共用容器自适应的一列或两列。卡片操作常显，空间不足时换行。桌面表单按内容收缩，正文超限滚动，编辑与预览切换保持窗口稳定。每次只激活一个对话框，未保存退出仅替换底部操作栏，保留编辑内容与窗口尺寸。配置和资源的编辑、预览共用取消与保存。其余确认、冲突与会话恢复以步骤切换，保留草稿和焦点。无窗口时可独立确认。保存冻结提交范围，重试读取不重放写入。错误仅展示本地化映射，敏感输入不写浏览器存储。
 
 ## 前端工程与交付（ADR-047–073）
 

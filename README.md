@@ -4,7 +4,7 @@
 
 [简体中文](README_zh-CN.md) · [Operations](docs/README.md) · [License](LICENSE)
 
-![Version](https://img.shields.io/badge/version-3.2.0--beta.9-blue)
+![Version](https://img.shields.io/badge/version-3.2.0--rc.1-blue)
 
 Sing Sub is a self-hosted web app for editing and distributing [sing-box](https://sing-box.sagernet.org/) configurations on Cloudflare Workers and R2.
 

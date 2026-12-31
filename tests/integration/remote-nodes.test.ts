@@ -8,6 +8,8 @@ import { R2RetentionService } from '../../worker/infrastructure/r2/r2-retention-
 import { R2WorkspaceStore } from '../../worker/infrastructure/r2/r2-workspace-store';
 import { R2PrivateMetadataStore } from '../../worker/infrastructure/r2/r2-private-metadata-store';
 import { r2ObjectKeys } from '../../worker/infrastructure/r2/r2-object-keys';
+import { refreshRemote } from '../../worker/application/commands/subscription/refresh';
+import { DownloadBudgetExceeded } from '../../worker/application/ports/remote-subscription';
 import { WorkspaceConflictError } from '../../worker/application/errors/workspace-conflict';
 
 const path = 'sing-sub/nodes/test.json';
@@ -48,6 +50,63 @@ async function setup() {
   return { api, source, env, bucket, store, credentials, revision, bind, cron, request };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe('manual batch refresh', () => {
+  const endpoint = base + '/refresh';
+
+  it('validates the target and revision before downloading, including empty kinds', async () => {
+    const { api, revision, request } = await setup();
+    const batch = { kind: 'nodes', expectedRevision: revision };
+    await api(endpoint, 'POST', { ...batch, path }, 400);
+    await api(endpoint, 'POST', { ...batch, kind: 'all' }, 400);
+    await api(endpoint, 'POST', { ...batch, expectedRevision: 'stale' }, 409);
+    expect(await api(endpoint, 'POST', batch)).toEqual({
+      revision, summary: { total: 0, updated: 0, unchanged: 0, failed: 0, deferred: 0 },
+    });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('includes manual sources, isolates kinds and keeps successful changes on partial failure', async () => {
+    const { api, bind, request, source } = await setup();
+    const first = await bind();
+    const second = await api(base, 'PUT', { path: 'sing-sub/nodes/manual.json', url, intervalHours: 0, expectedRevision: first.revision });
+    source.body = '{"route":{}}';
+    const template = await bind(second.revision, 'sing-sub/templates/manual.json');
+    const refresh = (expectedRevision: string, kind = 'nodes') => api(endpoint, 'POST', { kind, expectedRevision });
+    const publish = vi.spyOn(R2WorkspaceStore.prototype, 'publish');
+    const observe = vi.spyOn(R2PrivateMetadataStore.prototype, 'observe');
+    const unchanged = await refresh(template.revision, 'templates');
+    expect(unchanged).toEqual({ revision: template.revision, summary: { total: 1, updated: 0, unchanged: 1, failed: 0, deferred: 0 } });
+    expect(publish).not.toHaveBeenCalled();
+    expect(observe).toHaveBeenCalledTimes(1);
+    source.body = 'http://proxy.example:8080#changed';
+    request.mockResolvedValueOnce(new Response('invalid'));
+    const partial = await refresh(unchanged.revision);
+    expect(partial.summary).toEqual({ total: 2, updated: 1, unchanged: 0, failed: 1, deferred: 0 });
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(observe).toHaveBeenCalledTimes(2);
+    expect((await api('/api/assets')).nodes).toContainEqual(expect.objectContaining({
+      remoteSubscription: expect.objectContaining({ lastStatus: 'error', lastErrorCode: 'REMOTE_EMPTY' }),
+    }));
+    const fixed = await refresh(partial.revision);
+    expect(fixed.summary).toEqual({ total: 2, updated: 1, unchanged: 1, failed: 0, deferred: 0 });
+    expect((await refresh(fixed.revision)).revision).toBe(fixed.revision);
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts both interrupted and unstarted jobs as deferred without marking failures', async () => {
+    const { bind, revision, store, bucket } = await setup();
+    let expectedRevision = revision;
+    for (let i = 0; i < 5; i++) expectedRevision = (await bind(expectedRevision, 'sing-sub/nodes/n' + i + '.json')).revision;
+    const download = vi.fn(async () => { throw new DownloadBudgetExceeded(); });
+    const result = await refreshRemote({
+      workspaceStore: store, privateMetadataStore: new R2PrivateMetadataStore(bucket, secret), download,
+    }, 'primary', new Date().toISOString(), { expectedRevision, kind: 'nodes' });
+    expect(download).toHaveBeenCalledTimes(4);
+    expect(result.revision).toBe(expectedRevision);
+    expect(result.summary).toEqual({ total: 5, updated: 0, unchanged: 0, failed: 0, deferred: 5 });
+  });
+});
 
 describe('backup status and undo', () => {
   const status = '/api/backup/webdav';

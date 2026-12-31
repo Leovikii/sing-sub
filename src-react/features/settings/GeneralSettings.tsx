@@ -18,7 +18,7 @@ export function GeneralSettings() {
               value={i18n.language}
               onChange={(value) => value && void i18n.changeLanguage(value)}
               allowDeselect={false}
-              styles={{ input: { minHeight: 44 }, option: { minHeight: 44 } }}
+              styles={{ input: { minHeight: 'var(--field)' }, option: { minHeight: 'var(--field)' } }}
               data={[
                 { value: 'zh-CN', label: '简体中文' },
                 { value: 'en-US', label: 'English' },
@@ -32,7 +32,6 @@ export function GeneralSettings() {
               aria-label={t('general.appearance')}
               value={colorScheme}
               onChange={setColorScheme}
-              styles={{ label: { minHeight: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' } }}
               w={{ base: '100%', sm: 280 }}
               data={[
                 { value: 'auto', label: t('general.themeSystem') },
@@ -57,7 +56,7 @@ export function GeneralSettings() {
             </div>
           </Group>
           <Button component="a" href="https://github.com/Leovikii/sing-sub" target="_blank" rel="noopener noreferrer"
-            variant="light" h={44} rightSection={<ExternalLink size={15} />}>
+            variant="light" rightSection={<ExternalLink size={15} />}>
             GitHub
           </Button>
         </Group>

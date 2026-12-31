@@ -1,4 +1,5 @@
 .toolbar {
+  container-type: inline-size;
   position: sticky;
   top: var(--entity-toolbar-top, var(--app-shell-header-height, 64px));
   z-index: 5;
@@ -6,20 +7,41 @@
   background: var(--mantine-color-body);
   border-bottom: 1px solid var(--mantine-color-default-border);
 }
+@container (width < 22rem) {
+  .compact [data-compact] { width: var(--field); padding-inline: 0; }
+  .compact [data-compact] :global(.mantine-Button-label) { display: none; }
+  .compact [data-compact] :global(.mantine-Button-section) { margin: 0; }
+}
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(20rem, (100% - var(--mantine-spacing-md)) / 2)), 1fr));
+  align-items: start;
   gap: var(--mantine-spacing-md);
 }
 .card {
+  container-type: inline-size;
   min-width: 0;
-  min-height: 194px;
   padding: 16px;
   touch-action: manipulation;
   background: var(--entity-card-bg, var(--mantine-color-body));
   transition: border-color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
 }
-.alignedCard { padding-inline-start: 48px; }
+.heading > :first-child { flex: 1 1 112px; }
+.heading > :last-child { flex-shrink: 0; width: var(--row-width); }
+.heading > :last-child > button:last-child { order: var(--remove-order); margin-inline-end: auto; }
+@container (width < 248px) {
+  .heading:has(button:nth-child(3)) { --row-width: var(--fine-width, 100%); --remove-order: var(--fine-order, -1); }
+}
+@container (width < 204px) {
+  .heading { --row-width: var(--fine-width, 100%); --remove-order: var(--fine-order, -1); }
+}
+@container (width < 212px) {
+  .heading:has(button:nth-child(3)) { --row-width: 100%; --remove-order: -1; }
+}
+@container (width < 180px) {
+  .heading { --row-width: 100%; --remove-order: -1; }
+}
+.alignedCard { padding-inline-start: calc(var(--icon) + 4px); }
 .formCard { min-height: 0; }
 .dragging { opacity: 0.65; z-index: 6; }
 .handle {
@@ -36,14 +58,13 @@
 .card:hover .handle, .card:focus-within .handle, .sorting .handle { opacity: 1; }
 .preview { position: absolute; inset: 0; z-index: 1; border-radius: inherit; }
 .action { position: relative; z-index: 2; }
-.note { min-height: 2.9em; overflow-wrap: anywhere; }
+.note { overflow-wrap: anywhere; }
 .footer {
   display: flex;
   align-items: center;
   gap: var(--mantine-spacing-xs);
-  margin-top: auto;
   padding-top: 12px;
-  min-height: 56px;
+  min-height: calc(var(--field) + 12px);
   transition: opacity 120ms ease;
 }
 .footer > * { display: flex; }

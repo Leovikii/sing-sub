@@ -16,6 +16,17 @@ afterEach(() => {
 });
 
 describe('React application stores', () => {
+  it('shows stale assets after a failed refresh and clears the error on retry', async () => {
+    const assets = useAssetsStore.getState();
+    const cached: AssetSnapshot = { nodes: [{ path: 'sing-sub/nodes/a.json', note: '' }], templates: [] };
+    assets.replace(cached);
+    vi.spyOn(api, 'getAssets').mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ nodes: [], templates: [] });
+    await expect(assets.load(true)).rejects.toThrow('offline');
+    expect(useAssetsStore.getState()).toMatchObject({ items: cached, failed: true, loading: false, loaded: true });
+    await assets.load(true);
+    expect(useAssetsStore.getState()).toMatchObject({ failed: false, items: { nodes: [] } });
+  });
+
   it('hydrates session and workspace from one bootstrap response', async () => {
     vi.spyOn(api, 'bootstrap').mockResolvedValue({
       settings: {

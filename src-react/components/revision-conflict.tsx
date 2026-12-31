@@ -7,8 +7,7 @@ export function confirmRevisionReload(t: TFunction, reload: () => void) {
     title: t('common.conflictTitle'),
     children: <Text size="sm">{t('common.conflictMessage')}</Text>,
     labels: { confirm: t('common.reload'), cancel: t('common.cancel') },
-    confirmProps: { h: 44 },
-    cancelProps: { h: 44 },
+    cancelProps: { 'data-autofocus': true },
     centered: true,
     onConfirm: reload,
   });

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { StateData } from '../../shared';
 
 interface WorkspaceStore {
+  offline: boolean;
   revision: string | null;
   state: StateData | null;
   replace: (state: StateData | null, revision?: string | null) => void;
@@ -10,6 +11,7 @@ interface WorkspaceStore {
 }
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
+  offline: navigator.onLine === false,
   revision: null,
   state: null,
   replace: (state, revision) => set((current) => ({

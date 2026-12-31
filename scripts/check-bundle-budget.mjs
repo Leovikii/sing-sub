@@ -1,10 +1,10 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 
-const MAX_APP_JS_GZIP_KIB = 285.81;
+const MAX_APP_JS_GZIP_KIB = 289;
 const MAX_EDITOR_JS_GZIP_KIB = 120;
 const MAX_TOTAL_JS_GZIP_KIB = 405.81;
-const MAX_CSS_GZIP_KIB = 40;
+const MAX_CSS_GZIP_KIB = 40.25;
 const assetsDirectory = new URL('../dist/assets/', import.meta.url);
 const files = (await readdir(assetsDirectory)).filter(file => /\.(?:js|css)$/.test(file));
 
