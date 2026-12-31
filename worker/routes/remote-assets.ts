@@ -9,12 +9,13 @@ import { AssetNotFoundError } from '../application/errors/asset-errors';
 import { createPrimaryWorkspaceServices } from '../composition/primary-workspace-services';
 import { parseManagedAssetPath } from '../domain/assets/managed-asset-path';
 import { requireAccess, requirePrimaryWorkspaceAuth } from '../http/authenticate';
-import { fetchSubscription, publicTarget } from '../infrastructure/subscription/fetch';
+import { fetchSubscription, publicTarget, scheduledDownloader } from '../infrastructure/subscription/fetch';
 import { errorResponse, jsonResponse } from '../lib/security';
 import type { Env } from '../types';
 
 const managedPath = z.string().regex(/^sing-sub\/(nodes|templates)\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.json$/);
 const write = z.strictObject({ path: managedPath, expectedRevision: z.string().min(1) });
+const refresh = z.union([write, z.strictObject({ kind: z.enum(['nodes', 'templates']), expectedRevision: write.shape.expectedRevision })]);
 const source = {
   url: z.string().min(1).max(8192).optional(),
   userAgent: z.string().regex(/^[\x20-\x7e]{0,256}$/).optional(),
@@ -76,10 +77,11 @@ export async function handleRemoteAssets(request: Request, env: Env) {
   const vault = services.privateMetadataStore;
 
   if (route === '/api/assets/remote/refresh' && request.method === 'POST') {
-    const parsed = write.safeParse(input);
+    const parsed = refresh.safeParse(input);
     if (!parsed.success) return invalid();
-    const result = await refreshRemote({ ...services, download: fetchSubscription }, workspaceId, now, parsed.data, undefined, auth);
-    return jsonResponse({ revision: result.revision, ...(result.stats ? { stats: result.stats, subscriptionInfo: result.subscriptionInfo } : {}) });
+    const download = 'kind' in parsed.data ? scheduledDownloader() : fetchSubscription;
+    const result = await refreshRemote({ ...services, download }, workspaceId, now, parsed.data, undefined, auth);
+    return jsonResponse({ revision: result.revision, summary: result.summary, ...(result.stats ? { stats: result.stats, subscriptionInfo: result.subscriptionInfo } : {}) });
   }
   if (route !== '/api/assets/remote' || !['PUT', 'DELETE'].includes(request.method)) return invalid();
   const removing = request.method === 'DELETE';

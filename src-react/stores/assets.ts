@@ -6,6 +6,8 @@ const emptyAssets = (): AssetSnapshot => ({ nodes: [], templates: [] });
 
 interface AssetsStore {
   items: AssetSnapshot;
+  batch?: 'nodes' | 'templates';
+  failed: boolean;
   loaded: boolean;
   loading: boolean;
   load: (force?: boolean) => Promise<void>;
@@ -17,6 +19,7 @@ let pending: Promise<void> | undefined;
 
 export const useAssetsStore = create<AssetsStore>((set, get) => ({
   items: emptyAssets(),
+  failed: false,
   loaded: false,
   loading: false,
   async load(force = false) {
@@ -24,10 +27,13 @@ export const useAssetsStore = create<AssetsStore>((set, get) => ({
     if (!force && get().loaded) return;
     const request = api.getAssets()
       .then((items) => {
-        if (pending === request) set({ items, loaded: true });
+        if (pending === request) set({ items, failed: false, loaded: true });
       })
       .catch((error: unknown) => {
-        if (pending === request) throw error;
+        if (pending === request) {
+          set({ failed: true });
+          throw error;
+        }
       })
       .finally(() => {
         if (pending === request) {
@@ -41,10 +47,10 @@ export const useAssetsStore = create<AssetsStore>((set, get) => ({
   },
   replace(items) {
     pending = undefined;
-    set({ items, loaded: true, loading: false });
+    set({ items, failed: false, loaded: true, loading: false });
   },
   reset() {
     pending = undefined;
-    set({ items: emptyAssets(), loaded: false, loading: false });
+    set({ items: emptyAssets(), failed: false, loaded: false, loading: false });
   },
 }));

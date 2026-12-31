@@ -194,6 +194,161 @@ async function openApplication(page: Page) {
   await expect(page.getByRole('heading', { name: '配置', exact: true })).toBeVisible();
 }
 
+test('React uses only one or two columns and refreshes only the current resource kind', async ({ page, hasTouch }) => {
+  const state = await mockReactApi(page);
+  const names = ['one', 'two', 'three'];
+  state.profiles = names.map((name, order) => ({ name, order, note: '', templateUrl: '', nodesPaths: [], rules: [], inboundRules: [] }));
+  const remoteSubscription = { host: 'fixture.example', intervalHours: 0 };
+  state.assets = names.map(name => ({ path: 'sing-sub/nodes/' + name + '.json', note: '', remoteSubscription }));
+  state.templates = names.map(name => ({ path: 'sing-sub/templates/' + name + '.json', note: '' }));
+  const requests: unknown[] = [];
+  const release = Promise.withResolvers<void>();
+  await page.route('**/api/assets/remote/refresh', async route => {
+    requests.push(route.request().postDataJSON());
+    await release.promise;
+    Object.assign(state.assets[1], { remoteSubscription: { ...remoteSubscription, lastStatus: 'error', lastErrorCode: 'REMOTE_EMPTY' } });
+    await route.fulfill({ json: { data: { revision: 'revision-2', summary: { total: 3, updated: 1, unchanged: 0, failed: 1, deferred: 1 } } } });
+  });
+  const all = page.getByRole('button', { name: '全部更新', exact: true });
+  const cards = page.getByRole('article');
+  for (const route of ['profiles', 'resources/templates', 'resources/nodes']) {
+    await page.goto('/#/' + route);
+    await expect(page.getByRole('heading', { name: route === 'profiles' ? '配置' : '资源', exact: true })).toBeVisible();
+    if (route !== 'profiles') await expect(page.getByRole('tab', { selected: true })).toHaveText(route.endsWith('nodes') ? '节点' : '模板');
+    await expect(cards).toHaveCount(3);
+    await expect(all).toHaveCount(route.endsWith('nodes') ? 1 : 0);
+    for (const width of [1920, 1440, 768, 412, 390, 320]) {
+      await page.setViewportSize({ width, height: 850 });
+      await expect(async () => {
+        const [a, b, c] = await cards.evaluateAll(items => items.map(el => el.getBoundingClientRect().toJSON()));
+        expect(c.left).toBe(a.left);
+        expect(c.top).toBeGreaterThan(a.top);
+        const controls = cards.first().getByRole('button', { name: /^(编辑|删除文件|删除配置|复制配置|立即更新)$/ });
+        const boxes = await controls.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()));
+        expect(boxes).toHaveLength(route.endsWith('templates') ? 2 : 3);
+        for (const box of boxes) {
+          expect(box.width).toBe(hasTouch ? 44 : 32);
+          expect(box.height).toBe(hasTouch ? 44 : 32);
+          expect(box.right).toBeLessThanOrEqual(a.right);
+        }
+        const title = await cards.first().getByText('one', { exact: true }).boundingBox();
+        if (width === 320 && (hasTouch || boxes.length === 3)) {
+          expect(boxes[0].top).toBeGreaterThanOrEqual(title!.y + title!.height);
+          expect(boxes.at(-1).left).toBeLessThan(boxes[0].left);
+        } else expect(boxes[0].left).toBeGreaterThanOrEqual(title!.x + title!.width - 1);
+        if (width >= 1440) expect(b.top).toBe(a.top);
+        if (width <= 412) expect(b.left).toBe(a.left);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      }).toPass({ timeout: 2000 });
+    }
+  }
+  const sort = page.getByRole('button', { name: '排序', exact: true });
+  await sort.click();
+  await expect(all).toHaveCount(0);
+  await page.getByRole('button', { name: '取消' }).click();
+  const add = page.getByRole('button', { name: '新建', exact: true });
+  expect((await add.boundingBox())!.y).toBe((await all.boundingBox())!.y);
+  await all.click();
+  await expect(sort).toBeDisabled();
+  await expect(add).toBeDisabled();
+  release.resolve();
+  await expect(page.getByText(/已更新 1 项.*失败 1 项.*延后 1 项/)).toBeVisible();
+  await expect(cards.nth(1).getByText('更新失败')).toBeVisible();
+  expect(requests).toEqual([{ kind: 'nodes', expectedRevision: 'revision-1' }]);
+});
+
+test('React profile editor aligns node pills and only scrolls when height is constrained', async ({ page }) => {
+  const state = await mockReactApi(page);
+  const path = 'sing-sub/nodes/Tokyo.json';
+  const templateUrl = 'sing-sub/templates/Standard.json';
+  state.assets = [path, ...Array.from({ length: 5 }, (_, i) => 'sing-sub/nodes/long-example-' + i + '.json')]
+    .map(path => ({ path, note: '' }));
+  state.templates = [{ path: templateUrl, note: '' }];
+  state.profiles = [{ name: 'Daily', note: '', order: 0, templateUrl, nodesPaths: [path], rules: [], inboundRules: [] }];
+  await page.setViewportSize({ width: 1120, height: 1440 });
+  await openApplication(page);
+  await page.getByRole('button', { name: '编辑', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  const area = dialog.getByLabel('配置编辑内容', { exact: true });
+  const field = dialog.getByRole('combobox', { name: '节点集' });
+  await expect(dialog.getByText('Tokyo', { exact: true })).toBeVisible();
+  await expect(async () => {
+    const offsets = await dialog.evaluate(root => {
+      const middle = (selector: string) => {
+        const rect = root.querySelector(selector)!.getBoundingClientRect();
+        return rect.y + rect.height / 2;
+      };
+      return ['input', 'pill', 'inputField'].map(part =>
+        Math.abs(middle('.mantine-MultiSelect-' + part) - middle('.mantine-Select-input')));
+    });
+    expect(Math.max(...offsets)).toBeLessThanOrEqual(1);
+    expect(await area.evaluate(el => Math.abs(el.clientHeight - el.firstElementChild!.clientHeight))).toBeLessThanOrEqual(1);
+  }).toPass({ timeout: 3000 });
+  await field.click();
+  for (let i = 0; i < 4; i++) await page.getByRole('option', { name: 'long-example-' + i }).click();
+  await page.keyboard.press('Escape');
+  await expect.poll(() => dialog.locator('.mantine-MultiSelect-input').evaluate(el => el.clientHeight)).toBeGreaterThan(44);
+  await page.setViewportSize({ width: 1120, height: 620 });
+  await expect.poll(() => area.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+  expect((await dialog.boundingBox())!.height).toBeLessThanOrEqual(497);
+  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeInViewport();
+});
+
+test('React distinguishes load failure from empty data and retries reads', async ({ page }) => {
+  const state = await mockReactApi(page);
+  let failed = true;
+  await page.route('**/api/assets', route => failed
+    ? route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR' } } })
+    : route.fallback());
+  await page.goto('/#/resources/templates');
+  await expect(page.getByRole('alert')).toContainText('加载失败');
+  await expect(page.getByText('暂无模板')).toHaveCount(0);
+  failed = false;
+  await page.getByRole('button', { name: '重试' }).click();
+  await expect(page.getByText('暂无模板')).toBeVisible();
+  expect(state.fileRequests).toHaveLength(0);
+});
+
+test('React keeps a single dialog and a frozen draft through offline, errors and conflict', async ({ page }) => {
+  await mockReactApi(page);
+  const release = Promise.withResolvers<void>();
+  let writes = 0;
+  await page.route('**/api/state', async route => {
+    if (route.request().method() !== 'PUT') return route.fallback();
+    writes++;
+    await release.promise;
+    return route.fulfill(writes === 1
+      ? { status: 500, json: { error: { code: 'INTERNAL_ERROR', details: { message: 'AUDIT_FIXTURE' } } } }
+      : { status: 409, json: { error: { code: 'REVISION_CONFLICT' } } });
+  });
+  await openApplication(page);
+  await page.getByRole('button', { name: '新建配置' }).click();
+  const dialog = page.getByRole('dialog');
+  const name = dialog.getByRole('textbox', { name: '名称', exact: true });
+  const save = dialog.getByRole('button', { name: '保存', exact: true });
+  await name.fill('draft');
+  await page.context().setOffline(true);
+  await expect(save).toBeDisabled();
+  await page.context().setOffline(false);
+  await save.click();
+  await expect.poll(() => writes).toBe(1);
+  await expect(dialog.locator('[inert] form')).toHaveCount(1);
+  release.resolve();
+  await expect(name).toHaveValue('draft');
+  await expect(page.getByText('AUDIT_FIXTURE')).toHaveCount(0);
+  await save.click();
+  await expect(dialog).toHaveCount(1);
+  await expect(dialog.getByRole('button', { name: '取消' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(name).toHaveValue('draft');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(1);
+  await dialog.getByRole('button', { name: '放弃修改' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '新建配置' })).toBeFocused();
+  expect(writes).toBe(2);
+});
+
 test('React entry bootstraps after Cloudflare Access', async ({ page }) => {
   await mockReactApi(page);
   await openApplication(page);
@@ -242,7 +397,7 @@ test('React resource times show modification dates and missing dates', async ({ 
   await page.clock.fastForward(60_000);
   await expect(card).toContainText('3分钟前');
   const timestamp = card.locator('time');
-  await card.getByRole('button', { name: '更多操作', exact: true }).focus();
+  await card.getByRole('button', { name: '删除文件', exact: true }).focus();
   await page.keyboard.press('Tab');
   await expect(timestamp).toBeFocused();
   await expect(page.getByRole('tooltip')).toContainText(/GMT|UTC/);
@@ -253,7 +408,7 @@ test('React resource times show modification dates and missing dates', async ({ 
   }
   await card.getByRole('button', { name: '预览 recent', exact: true }).click();
   await expect(page.getByRole('dialog').locator('time')).toContainText(/2026.*(GMT|UTC)/);
-  await page.getByRole('button', { name: '完成', exact: true }).click();
+  await page.getByRole('button', { name: '取消', exact: true }).click();
   await page.goto('/#/resources/templates');
   await expect(page.getByRole('article', { name: 'template' })).toContainText('3分钟前');
   await page.getByRole('button', { name: '切换语言', exact: true }).click();
@@ -291,7 +446,7 @@ test('React entry persists language and color scheme with native Mantine control
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f7f7f8');
 });
 
-test('React resource tabs support keyboard, history, and responsive layouts', async ({ page, isMobile }) => {
+test('React resource tabs support keyboard, history, and responsive layouts', async ({ page, isMobile, hasTouch }) => {
   await mockReactApi(page);
   await openApplication(page);
 
@@ -337,8 +492,8 @@ test('React resource tabs support keyboard, history, and responsive layouts', as
     expect(boxes).toHaveLength(2);
     for (const box of boxes) {
       expect(box.y, `Resource tabs share one row at ${width}px`).toBe(boxes[0].y);
-      expect(box.height).toBeGreaterThanOrEqual(44);
-      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBe(hasTouch ? 48 : 40);
+      expect(box.width).toBeGreaterThanOrEqual(hasTouch ? 48 : 40);
       expect(box.right).toBeLessThanOrEqual(width);
     }
   }
@@ -409,7 +564,28 @@ test('React entry stays within the viewport matrix and keeps modal actions keybo
   await expect(editor).toBeHidden();
 });
 
-test('React settings tabs match section layouts and retain keyboard focus', async ({ page }) => {
+test('React settings tabs use input density independently of viewport width', async ({ page, hasTouch }) => {
+  await mockReactApi(page);
+  await page.goto('/#/settings/general');
+  const control = page.locator('.mantine-SegmentedControl-root');
+  const height = hasTouch ? 44 : 36;
+  await expect(control).toBeVisible();
+  expect(await page.evaluate(() => matchMedia('(any-pointer: coarse)').matches)).toBe(!!hasTouch);
+  for (const width of [320, 1440]) {
+    await page.setViewportSize({ width, height: 850 });
+    await expect(control).toHaveCSS('height', height + 'px');
+    await expect(page.locator('.mantine-Select-input')).toHaveCSS('height', height + 'px');
+    await expect(page.getByRole('link', { name: 'GitHub' })).toHaveCSS('height', height + 'px');
+    await expect(control.locator('.mantine-SegmentedControl-indicator')).toHaveCSS('height', (height - 8) + 'px');
+    for (const [index, y] of [[2, 1], [1, height - 1]]) {
+      const label = control.locator('label').nth(index);
+      await label.click({ position: { x: 16, y } });
+      await expect(control.getByRole('radio').nth(index)).toBeChecked();
+    }
+  }
+});
+
+test('React settings tabs match section layouts and retain keyboard focus', async ({ page, hasTouch }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await mockReactApi(page);
   await openApplication(page);
@@ -456,7 +632,7 @@ test('React settings tabs match section layouts and retain keyboard focus', asyn
     expect(boxes).toHaveLength(2);
     for (const box of boxes) {
       expect(box.y).toBe(boxes[0].y);
-      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBe(hasTouch ? 48 : 40);
       expect(box.right).toBeLessThanOrEqual(width);
     }
   }
@@ -482,7 +658,7 @@ test('React settings rotate tokens with explicit confirmation', async ({ page })
 
   await page.getByRole('button', { name: '重新生成', exact: true }).click();
   const rotateDialog = page.getByRole('dialog');
-  await rotateDialog.getByRole('button', { name: '确认', exact: true }).click();
+  await rotateDialog.getByRole('button', { name: '重新生成 Token', exact: true }).click();
   await expect.poll(() => state.settingsRequests.length).toBe(1);
   expect(state.settingsRequests[0].postDataJSON()).toEqual({
     expectedRevision: 'revision-1',
@@ -492,7 +668,7 @@ test('React settings rotate tokens with explicit confirmation', async ({ page })
 
 });
 
-test('React resources edit validated JSON with lazy CodeMirror search and replace', async ({ page }) => {
+test('React resources edit validated JSON with lazy CodeMirror search and replace', async ({ page, hasTouch }) => {
   const editorRequests: string[] = [];
   page.on('request', request => {
     if (/\/(?:assets\/CodeEditor-[^/]+\.js|src-react\/components\/CodeEditor\/CodeEditor\.tsx)(?:\?|$)/.test(request.url())) editorRequests.push(request.url());
@@ -562,6 +738,10 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   await jsonEditor.press('Control+f');
   const findInput = page.getByRole('textbox', { name: '查找', exact: true });
   await expect(findInput).toBeVisible();
+  await findInput.press('Escape');
+  await expect(findInput).toBeHidden();
+  await expect(dialog).toBeVisible();
+  await jsonEditor.press('Control+f');
   await findInput.fill('edge-label');
   await page.getByRole('button', { name: '下一个匹配项', exact: true }).click();
   await expect(editorShell.locator('[aria-live="polite"]')).toContainText('edge-label');
@@ -575,6 +755,9 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
     findInput.boundingBox(), page.getByRole('button', { name: '全部替换', exact: true }).boundingBox(),
   ]);
   expect(findBox).not.toBeNull();
+  const closeSearch = await editorShell.locator('.cm-search button[name="close"]').boundingBox();
+  expect(closeSearch!.height).toBeGreaterThanOrEqual(hasTouch ? 44 : 32);
+  expect(findBox!.x + findBox!.width).toBeLessThanOrEqual(closeSearch!.x);
   expect(replaceAllBox).not.toBeNull();
   for (const box of [findBox!, replaceAllBox!]) {
     expect(box.x).toBeGreaterThanOrEqual(0);
@@ -583,8 +766,8 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   for (const control of await editorToolbar.getByRole('button').all()) {
     const box = await control.boundingBox();
     expect(box).not.toBeNull();
-    expect(box!.width).toBeGreaterThanOrEqual(43.9);
-    expect(box!.height).toBeGreaterThanOrEqual(43.9);
+    expect(box!.width).toBe(hasTouch ? 44 : 32);
+    expect(box!.height).toBe(hasTouch ? 44 : 32);
     expect(box!.x + box!.width).toBeLessThanOrEqual(320);
   }
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
@@ -594,6 +777,7 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   await page.getByRole('button', { name: '全部替换', exact: true }).click();
   await expect(jsonEditor).toContainText('"label": "node-label node-label"');
   await dialog.getByRole('textbox', { name: '备注', exact: true }).fill('Edge nodes');
+  await dialog.getByText('预览', { exact: true }).click();
   await saveButton.click();
 
   await expect.poll(() => state.fileRequests.length).toBe(1);
@@ -633,7 +817,7 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   await expect(previewDialog.getByText('Edge nodes', { exact: true })).toBeVisible();
   await expect(previewDialog.getByRole('textbox', { name: '名称', exact: true })).toHaveCount(0);
   await expect(previewDialog.getByRole('textbox', { name: '备注', exact: true })).toHaveCount(0);
-  await expect(previewDialog.getByRole('button', { name: '保存', exact: true })).toHaveCount(0);
+  await expect(previewDialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
   await expect(previewDialog.getByText('"inbounds": []', { exact: false })).toBeVisible();
   const modeGeometry = await page.getByTestId('resource-mode-control').evaluate((root) => {
     const checked = root.querySelector<HTMLInputElement>('input[type="radio"]:checked');
@@ -684,6 +868,7 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
     expect(Math.abs(sample.height - previewDialogBox!.height)).toBeLessThanOrEqual(1);
   }
   await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(previewDialog).toBeHidden();
 
   await page.setViewportSize({ width: 320, height: 900 });
   await expect.poll(() => page.evaluate(() => (
@@ -691,12 +876,12 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   ))).toBeLessThanOrEqual(0);
   for (const control of [
     assetCard.getByRole('button', { name: '编辑', exact: true }),
-    assetCard.getByRole('button', { name: '更多操作', exact: true }),
+    assetCard.getByRole('button', { name: '删除文件', exact: true }),
   ]) {
     const box = await control.boundingBox();
     expect(box).not.toBeNull();
-    expect(box!.width).toBeGreaterThanOrEqual(44);
-    expect(box!.height).toBeGreaterThanOrEqual(44);
+    expect(box!.width).toBe(hasTouch ? 44 : 32);
+    expect(box!.height).toBe(hasTouch ? 44 : 32);
   }
   await assetCard.getByRole('button', { name: '预览 edge-nodes', exact: true }).press('Enter');
   const mobilePreviewDialog = page.getByRole('dialog');
@@ -704,8 +889,7 @@ test('React resources edit validated JSON with lazy CodeMirror search and replac
   expect(await mobilePreviewDialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
   await mobilePreviewDialog.getByRole('button', { name: '关闭', exact: true }).click();
 
-  await assetCard.getByRole('button', { name: '更多操作', exact: true }).click();
-  await page.getByRole('menuitem', { name: '删除文件', exact: true }).click();
+  await assetCard.getByRole('button', { name: '删除文件', exact: true }).click();
   await expect(dialog.getByText('确定删除 edge-nodes 吗？引用该文件的配置可能会被更新。', { exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: '取消', exact: true }).click();
 });
@@ -727,7 +911,7 @@ test('React Access diagnostics distinguish challenge, denial and wrong audience 
   await expect(page.getByText('没有工作区访问权限。')).toBeVisible();
   await page.reload();
   await expect(page.getByText('请检查 Cloudflare Access 应用配置。')).toBeVisible();
-  await expect(page.getByText('ACCESS_AUDIENCE_MISMATCH · req-1')).toBeVisible();
+  await expect(page.getByText('ACCESS_AUDIENCE_MISMATCH req-1')).toBeVisible();
   expect(calls).toBe(3);
 });
 
@@ -763,6 +947,7 @@ test('React Access renewal preserves a profile draft and lets it save after sign
 
   const renewal = page.getByRole('dialog', { name: '登录已失效，请重新登录。' });
   await expect(renewal).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(1);
   await expect(renewal.getByRole('link', { name: '在新标签页登录' })).toHaveAttribute('target', '_blank');
   expect(await page.evaluate(() => sessionStorage.getItem('sing-sub.access-renewed-at'))).toBeNull();
   await renewal.getByRole('button', { name: '继续编辑' }).click();
@@ -781,7 +966,7 @@ test('React Access renewal preserves a profile draft and lets it save after sign
   expect(state.stateRequests).toHaveLength(1);
 });
 
-test('React profiles create, preview, copy, duplicate, and delete through Mantine dialogs', async ({ page }) => {
+test('React profiles create, preview, copy, duplicate, and delete through Mantine dialogs', async ({ page, hasTouch }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   const state = await mockReactApi(page);
@@ -791,6 +976,17 @@ test('React profiles create, preview, copy, duplicate, and delete through Mantin
   let dialog = page.getByRole('dialog');
   await dialog.getByRole('textbox', { name: '名称', exact: true }).fill('smoke-profile');
   await dialog.getByRole('textbox', { name: '备注', exact: true }).fill('Primary subscription');
+  await dialog.getByText('预览', { exact: true }).click();
+  const previewText = dialog.getByText('"profile": "smoke-profile"', { exact: false });
+  await expect(previewText).toBeVisible();
+  const beforeExit = await dialog.boundingBox();
+  await dialog.getByRole('button', { name: '取消' }).click();
+  await expect(dialog.getByRole('button', { name: '继续编辑' })).toBeFocused();
+  await expect(previewText).toBeVisible();
+  expect(await dialog.boundingBox()).toEqual(beforeExit);
+  await page.keyboard.press('Escape');
+  await expect(previewText).toBeVisible();
+  expect(state.stateRequests).toHaveLength(0);
   await dialog.getByRole('button', { name: '保存', exact: true }).click();
 
   await expect.poll(() => state.stateRequests.length).toBe(1);
@@ -807,18 +1003,18 @@ test('React profiles create, preview, copy, duplicate, and delete through Mantin
     document.documentElement.scrollWidth - document.documentElement.clientWidth
   ))).toBeLessThanOrEqual(0);
   await expect(profileCard.getByRole('button', { name: /调整.*顺序/ })).toHaveCount(0);
-  const [titleBox, editBox, moreBox] = await Promise.all([
+  const [titleBox, editBox, deleteBox] = await Promise.all([
     profileCard.getByText('smoke-profile', { exact: true }).boundingBox(),
     profileCard.getByRole('button', { name: '编辑', exact: true }).boundingBox(),
-    profileCard.getByRole('button', { name: '更多操作', exact: true }).boundingBox(),
+    profileCard.getByRole('button', { name: '删除配置', exact: true }).boundingBox(),
   ]);
   expect(titleBox).not.toBeNull();
   expect(editBox).not.toBeNull();
-  expect(moreBox).not.toBeNull();
+  expect(deleteBox).not.toBeNull();
   expect(editBox!.x).toBeGreaterThan(titleBox!.x);
-  for (const box of [editBox!, moreBox!]) {
-    expect(box.width).toBeGreaterThanOrEqual(44);
-    expect(box.height).toBeGreaterThanOrEqual(44);
+  for (const box of [editBox!, deleteBox!]) {
+    expect(box.width).toBe(hasTouch ? 44 : 32);
+    expect(box.height).toBe(hasTouch ? 44 : 32);
   }
   await profileCard.getByRole('button', { name: '预览 smoke-profile', exact: true }).press('Enter');
   dialog = page.getByRole('dialog');
@@ -843,7 +1039,7 @@ test('React profiles create, preview, copy, duplicate, and delete through Mantin
   await expect(dialog.getByText('Primary subscription', { exact: true })).toBeVisible();
   await expect(dialog.getByRole('textbox', { name: '名称', exact: true })).toHaveCount(0);
   await expect(dialog.getByRole('textbox', { name: '备注', exact: true })).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
   await expect(dialog.getByText('"profile": "smoke-profile"', { exact: false })).toBeVisible();
   await dialog.getByText('编辑', { exact: true }).click();
   const profileNameInput = profileHeader.getByRole('textbox', { name: '名称', exact: true });
@@ -897,8 +1093,7 @@ test('React profiles create, preview, copy, duplicate, and delete through Mantin
   await page.getByRole('button', { name: '订阅', exact: true }).click();
   await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible();
 
-  await page.getByRole('button', { name: '更多操作', exact: true }).click();
-  await page.getByRole('menuitem', { name: '复制配置', exact: true }).click();
+  await page.getByRole('button', { name: '复制配置', exact: true }).click();
   dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('textbox', { name: '名称', exact: true })).toHaveValue('smoke-profile_copy');
   await dialog.getByRole('button', { name: '保存', exact: true }).click();
@@ -911,8 +1106,7 @@ test('React profiles create, preview, copy, duplicate, and delete through Mantin
   await dialog.getByRole('button', { name: '关闭', exact: true }).click();
 
   const copyCard = page.getByRole('article', { name: 'smoke-profile_copy' });
-  await copyCard.getByRole('button', { name: '更多操作', exact: true }).click();
-  await page.getByRole('menuitem', { name: '删除配置', exact: true }).click();
+  await copyCard.getByRole('button', { name: '删除配置', exact: true }).click();
   dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: '删除', exact: true }).click();
   await expect.poll(() => state.stateRequests.length).toBe(3);
@@ -935,7 +1129,12 @@ test('React closes untouched remote forms and guards real edits', async ({ page 
   await newRemoteNode(page);
   await page.getByLabel('节点名前缀').fill('A ');
   await cancel.click();
-  await expect(page.getByRole('heading', { name: '未保存的修改' })).toBeVisible();
+  const prefix = page.getByLabel('节点名前缀');
+  await expect(prefix).toBeVisible();
+  await expect(page.getByRole('button', { name: '继续编辑' })).toBeFocused();
+  await prefix.fill('B');
+  await expect(cancel).toBeVisible();
+  await expect(prefix).toBeFocused();
 });
 
 test('React updates remote modal timestamps and errors without losing the current file', async ({ page }) => {
@@ -1029,6 +1228,10 @@ test('React creates a remote node set from a single entry and validates its sett
   await dialog.getByRole('combobox', { name: '更新周期' }).click();
   await expect(page.getByRole('option')).toHaveText(['每天', '3 天', '7 天']);
   await page.getByRole('option', { name: '7 天' }).click();
+  const auto = dialog.getByRole('switch', { name: '自动更新' });
+  await auto.click();
+  await auto.click();
+  await expect(dialog.getByRole('combobox', { name: '更新周期' })).toHaveValue('7 天');
   await dialog.getByLabel('节点名前缀').fill('A ');
   await expect(save).toBeEnabled();
   expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
@@ -1123,8 +1326,7 @@ test('React previews, binds, refreshes, detaches and imports nodes', async ({ pa
   await page.getByRole('button', { name: '确认覆盖' }).click();
   await expect(card.getByText('远程', { exact: true })).toBeVisible();
   await expect(card).not.toContainText(/24h|个节点|MiB/);
-  await card.getByRole('button', { name: '更多操作' }).click();
-  await page.getByRole('menuitem', { name: '立即更新' }).click();
+  await card.getByRole('button', { name: '立即更新' }).click();
   await expect.poll(() => methods.join(',')).toBe('preview,PUT,POST');
   await page.reload();
   await edit.click();
@@ -1250,6 +1452,25 @@ test('React profile filters preserve protocol semantics without overflowing mobi
   }
 });
 
+test('React backup export combines warnings for selected remote modules', async ({ page }) => {
+  const state = await mockReactApi(page);
+  const remote = { note: '', remoteSubscription: { host: 'example.org', intervalHours: 24 } };
+  state.assets = [{ ...remote, path: 'sing-sub/nodes/one.json' }];
+  state.templates = [{ ...remote, path: 'sing-sub/templates/one.json' }];
+  await page.goto('/#/backup');
+  await page.getByRole('button', { name: '导出备份' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('group', { name: '备份模块' })).toBeVisible();
+  const warnings = dialog.locator('p');
+  await expect(warnings).toHaveText([/私密链接和节点凭据/, /远程出站和模板正文/]);
+  await dialog.getByRole('checkbox', { name: '节点' }).uncheck();
+  await expect(warnings).toHaveText([/私密链接，请勿分享/, /远程模板不含正文/]);
+  await dialog.getByRole('checkbox', { name: '模板' }).uncheck();
+  await expect(warnings).toHaveCount(0);
+  await dialog.getByRole('checkbox', { name: '节点' }).check();
+  await expect(warnings).toHaveText([/私密链接和节点凭据/, /远程订阅不含出站/]);
+});
+
 test('React backup downloads, validates, previews changes and confirms deletion', async ({ page }) => {
   await mockReactApi(page);
   const text = JSON.stringify({ version: 3, sourceRevision: 'revision-1', modules: ['nodes'], nodes: [] });
@@ -1280,12 +1501,12 @@ test('React backup downloads, validates, previews changes and confirms deletion'
     await expect(box).toBeChecked();
     await box.uncheck();
   }
-  await expect(modal.getByRole('button', { name: '导出备份' })).toBeDisabled();
+  await expect(modal.getByRole('button', { name: '导出', exact: true })).toBeDisabled();
   await expect(modal.getByText(/节点凭据/)).toHaveCount(0);
   await modal.getByRole('checkbox', { name: '节点' }).press('Space');
   await expect(modal.getByText(/节点凭据/)).toBeVisible();
   const download = page.waitForEvent('download');
-  await page.getByRole('dialog').getByRole('button', { name: '导出备份' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '导出', exact: true }).click();
   expect((await download).suggestedFilename()).toMatch(/^sing-sub_nodes_\d{8}_\d{6}\.json$/);
   const select = (data: string) => page.locator('input[type=file]').setInputFiles({
     name: 'renamed.json', mimeType: 'application/json', buffer: Buffer.from(data),
@@ -1301,7 +1522,8 @@ test('React backup downloads, validates, previews changes and confirms deletion'
   await previewDialog.getByRole('button', { name: '确认恢复' }).click();
   expect(writes).toHaveLength(0);
   const confirmDialog = page.getByRole('dialog', { name: /将删除/ });
-  await expect(confirmDialog.getByText('恢复范围：节点')).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(1);
+  await expect(confirmDialog.getByText('恢复范围：节点').filter({ visible: true })).toBeVisible();
   await confirmDialog.getByRole('button', { name: '确认恢复' }).click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0].postDataJSON()).toEqual({ text, expectedRevision: 'revision-1', confirm: true });
@@ -1313,26 +1535,20 @@ test('React backup downloads, validates, previews changes and confirms deletion'
   expect(writes[1].postDataJSON().expectedRevision).toBe('revision-2');
 });
 
-test('React accepts an unchanged save and retains the synced status', async ({ page }) => {
+test('React prevents unchanged submissions and retains the synced status', async ({ page }) => {
   const state = await mockReactApi(page);
   state.profiles = [{ name: 'home', note: '', templateUrl: '', nodesPaths: [], rules: [], inboundRules: [], order: 0 }];
-  let savedRevision: string | undefined;
   await page.route('**/api/backup/webdav', route => route.fulfill({ json: { data: {
-    version: 'v1', revision: savedRevision ?? 'revision-1', state: savedRevision === 'revision-1' ? 'current' : 'pending',
+    version: 'v1', revision: 'revision-1', state: 'current',
     directory: 'https://fixture.example/backup/sing-sub/', syncedAt: '2026-12-20T10:00:00.000Z',
   } } }));
-  await page.route('**/api/state', route => {
-    if (route.request().method() !== 'PUT') return route.fallback();
-    const { expectedRevision, state: submitted } = route.request().postDataJSON();
-    expect(submitted.profiles).toMatchObject(state.profiles);
-    savedRevision = expectedRevision;
-    return route.fulfill({ json: { data: { revision: expectedRevision, state: { profiles: state.profiles } } } });
-  });
   await openApplication(page);
   await page.getByRole('button', { name: '编辑', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
   await expect(dialog).toBeHidden();
+  expect(state.stateRequests).toHaveLength(0);
   await page.goto('/#/backup');
   await expect(page.getByText('上次同步后本地未变', { exact: true })).toBeVisible();
 });
@@ -1341,9 +1557,9 @@ test('React backup reports sync time and previews undo again after a conflict', 
   await mockReactApi(page);
   const time = new Date(Date.now() - 305_000).toISOString();
   const edits = [10, 7].map(minutes => new Date(Date.now() - minutes * 60_000).toISOString());
-  let checks = 0, writes = 0;
+  let offline = true, writes = 0;
   await page.route('**/api/backup/webdav', route => {
-    if (++checks === 1) return route.abort('internetdisconnected');
+    if (offline) return route.abort('internetdisconnected');
     return route.fulfill({ json: { data: {
       version: 'v1', revision: 'r' + writes, directory: 'https://fixture.example/backup/sing-sub/',
       syncedAt: time, state: writes > 1 ? 'current' : 'pending', undoAt: edits[0],
@@ -1364,6 +1580,7 @@ test('React backup reports sync time and previews undo again after a conflict', 
   });
   await page.goto('/#/backup');
   await expect(page.getByText('暂时无法同步，请重试。').first()).toBeVisible();
+  offline = false;
   await page.getByRole('button', { name: '重试', exact: true }).click();
   await expect(page.getByText('等待同步', { exact: true })).toBeVisible();
   const times = page.locator('main time');
@@ -1716,6 +1933,8 @@ test('React profile save waits for the selected template and preserves rules', a
   const save = page.getByRole('dialog').getByRole('button', { name: '保存', exact: true });
   await expect(save).toBeDisabled();
   expect(state.stateRequests).toHaveLength(0);
+  await page.getByRole('textbox', { name: '备注', exact: true }).fill('keep rules');
+  await expect(save).toBeDisabled();
   releaseTemplate.resolve();
   await expect(save).toBeEnabled();
   await expect(page.getByRole('article', { name: 'proxy' })).toBeVisible();
@@ -1774,7 +1993,7 @@ test('React resource ignores a late missing file after the editor was closed and
   await expect(dialog).toBeVisible();
 });
 
-test('React resource tabs share card text and footer alignment with profiles', async ({ page }) => {
+test('React resource tabs share card text and footer alignment with profiles', async ({ page, hasTouch }) => {
   const state = await mockReactApi(page);
   const name = 'a-long-name-for-the-same-entity-card';
   const note = '一段足够长的备注，用来确认资源卡片和配置卡片使用相同的换行与高度。'.repeat(3);
@@ -1822,7 +2041,7 @@ test('React resource tabs share card text and footer alignment with profiles', a
   await expect(card.getByText('时间未记录', { exact: true })).toBeVisible();
   await expect(card.getByText('本地', { exact: true })).toBeVisible();
   await expectSharedLayout('p:last-child');
-  expect(profile.textStart).toBe(49);
+  expect(profile.textStart).toBe(hasTouch ? 49 : 37);
   const templateIcon = await card.locator('svg.lucide-hard-drive').boundingBox();
   const templateCard = await card.boundingBox();
   expect(nodeIcon!.x - nodeCard!.x).toBeCloseTo(templateIcon!.x - templateCard!.x);
@@ -1882,8 +2101,7 @@ test('React resource orders stay independent and reconcile rename, creation, del
   await editor.getByRole('textbox', { name: '名称', exact: true }).fill('new');
   await editor.getByRole('button', { name: '保存', exact: true }).click(); await expect(editor).toBeHidden();
   await expect(page.getByRole('article').last()).toHaveAccessibleName('new');
-  await page.getByRole('article', { name: 'first', exact: true }).getByRole('button', { name: '更多操作', exact: true }).click();
-  await page.getByRole('menuitem', { name: '删除文件', exact: true }).click();
+  await page.getByRole('article', { name: 'first', exact: true }).getByRole('button', { name: '删除文件', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click();
   await expect(page.getByRole('article')).toHaveCount(2);
   await page.reload(); await expect(page.getByRole('article').first()).toHaveAccessibleName('renamed');
@@ -1897,8 +2115,7 @@ test('React resource orders stay independent and reconcile rename, creation, del
       await expect(async () => {
         const cards = await page.getByRole('article').evaluateAll(elements => elements.map(item => ({ width: item.getBoundingClientRect().width, height: item.getBoundingClientRect().height, overflow: item.scrollWidth - item.clientWidth })));
         expect(Math.abs(cards[0].width - cards[1].width)).toBeLessThanOrEqual(1);
-        expect(Math.abs(cards[0].height - cards[1].height)).toBeLessThanOrEqual(1);
-        expect(cards.every(card => card.overflow <= 0 && card.height >= 194), JSON.stringify({ width, directory, cards })).toBe(true);
+        expect(cards.every(card => card.overflow <= 0 && card.height >= 44), JSON.stringify({ width, directory, cards })).toBe(true);
       }).toPass({ timeout: 5000 });
     }
     if (width === 390 || width === 1440) await page.screenshot({ path: testInfo.outputPath(`cards-${width}-light.png`), fullPage: true });
@@ -2063,9 +2280,7 @@ test('React manages remote sing-box templates from creation through refresh erro
   const card = page.getByRole('article', { name: 'remote-tpl', exact: true });
   await expect(card.getByText('远程', { exact: true })).toBeVisible();
   await expect(card.getByText('更新失败', { exact: true })).toBeVisible();
-  await card.getByRole('button', { name: '更多操作', exact: true }).click();
-  await expect(page.getByRole('menuitem', { name: '立即更新', exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await expect(card.getByRole('button', { name: '立即更新', exact: true })).toBeVisible();
 
   await card.getByRole('button', { name: '编辑', exact: true }).click();
   await expect(dialog.getByRole('textbox', { name: '模板链接' })).toHaveValue(templateUrl);

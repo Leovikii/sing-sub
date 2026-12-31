@@ -1,14 +1,15 @@
-import { ActionIcon, Box, Button, Card, Group, Menu, Stack, Text, Title, Tooltip, UnstyledButton, VisuallyHidden } from '@mantine/core';
+import { ActionIcon, Box, Button, Card, Group, Stack, Text, Title, Tooltip, UnstyledButton, VisuallyHidden } from '@mantine/core';
 import { useReducedMotion } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { arrayMove, rectSortingStrategy, SortableContext, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ArrowDown, ArrowUp, ArrowUpDown, GripVertical, MoreHorizontal, Pencil, Save } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Copy, GripVertical, Pencil, RefreshCw, Save, Trash2 } from 'lucide-react';
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { reconcileOrder } from './entity-order';
 import { UnsavedLeaveGuard } from './UnsavedLeaveGuard';
+import { useWorkspaceStore } from '../stores/workspace';
 import { useSessionDraft } from '../app/session';
 import classes from './EntityList.module.css';
 
@@ -16,12 +17,14 @@ const OrderContext = createContext<{
   positions: ReadonlyMap<string, number>; sorting: boolean; saving: boolean; move: (id: string, delta: number) => void;
 }>({ positions: new Map(), sorting: false, saving: false, move: () => {} });
 
-export function EntityList({ items, title, actions, onSave, children, empty }: {
+export function EntityList({ items, title, actions, onSave, children, empty, locked = false, compactActions }: {
+  locked?: boolean; compactActions?: boolean;
   items: string[]; title?: string; actions?: ReactNode;
   onSave: (order: string[]) => boolean | Promise<boolean>;
   children: (id: string) => ReactNode; empty?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const offline = useWorkspaceStore(s => s.offline);
   const [draft, setDraft] = useState<string[] | null>(null);
   const [sorting, setSorting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -65,12 +68,15 @@ export function EntityList({ items, title, actions, onSave, children, empty }: {
         <Group justify={title ? 'space-between' : 'flex-end'} pt={title ? 0 : undefined}
           className={classes.toolbar} role="region" aria-label={t('sorting.toolbar')}>
           {title && <Title order={1}>{title}</Title>}
-          <Group gap="xs">
+          <Group gap="xs" className={compactActions ? classes.compact : undefined}>
             {active ? <>
-              <Button h={44} variant="default" disabled={saving} onClick={() => { setDraft(null); setSorting(false); }}>{t('common.cancel')}</Button>
-              <Button h={44} leftSection={<Save size={17} />} disabled={!dirty} loading={saving} onClick={() => void save()}>{t('sorting.save')}</Button>
+              <Button variant="default" disabled={saving} onClick={() => { setDraft(null); setSorting(false); }}>{t('common.cancel')}</Button>
+              <Button leftSection={<Save size={17} />} disabled={offline || !dirty} loading={saving} onClick={() => void save()}>{t('sorting.save')}</Button>
             </> : <>
-              {items.length > 1 && <Button h={44} variant="default" leftSection={<ArrowUpDown size={17} />} onClick={() => setSorting(true)}>{t('sorting.start')}</Button>}
+              {items.length > 1 && <Tooltip label={t('sorting.start')} disabled={!compactActions}>
+                <Button variant="default" data-compact aria-label={t('sorting.start')} disabled={locked}
+                  leftSection={<ArrowUpDown size={17} />} onClick={() => setSorting(true)}>{t('sorting.start')}</Button>
+              </Tooltip>}
               {actions}
             </>}
           </Group>
@@ -82,7 +88,7 @@ export function EntityList({ items, title, actions, onSave, children, empty }: {
             onDragEnd: () => t('sorting.dropped'), onDragCancel: () => t('sorting.cancelled'),
           } }}>
           <SortableContext items={order} strategy={rectSortingStrategy}>
-            {order.length ? <div className={classes.grid}>{order.map(id => <Box key={id} miw={0} style={{ display: 'grid' }}>{children(id)}</Box>)}</div> : empty}
+            {order.length ? <div className={classes.grid} inert={locked && !active}>{order.map(id => <Box key={id} miw={0} style={{ display: 'grid' }}>{children(id)}</Box>)}</div> : empty}
           </SortableContext>
         </DndContext>
         <VisuallyHidden aria-live="polite">{announcement}</VisuallyHidden>
@@ -92,16 +98,22 @@ export function EntityList({ items, title, actions, onSave, children, empty }: {
   );
 }
 
-export function EntityCardActions({ onEdit, children }: { onEdit: () => void; children: ReactNode }) {
+export function EntityCardActions({ onEdit, onDuplicate, onUpdate, onRemove, loading }: {
+  onEdit: () => void; onDuplicate?: () => void; onUpdate?: () => void; onRemove: () => void; loading?: boolean;
+}) {
   const { t } = useTranslation();
-  return <>
-    <Tooltip label={t('common.edit')}>
-      <ActionIcon size={44} variant="subtle" aria-label={t('common.edit')} onClick={onEdit}><Pencil size={18} /></ActionIcon>
+  const offline = useWorkspaceStore(s => s.offline);
+  const action = (label: string, icon: ReactNode, click: () => void, kind?: 'update' | 'remove') => (
+    <Tooltip label={label} transitionProps={{ duration: 0 }} events={{ hover: true, focus: true, touch: false }}>
+      <ActionIcon variant="subtle" aria-label={label} onClick={click} color={kind === 'remove' ? 'red' : undefined}
+        disabled={!!kind && offline} loading={kind === 'update' && loading}>{icon}</ActionIcon>
     </Tooltip>
-    <Menu position="bottom-end" shadow="md" transitionProps={{ transition: 'pop', duration: 120 }}>
-      <Menu.Target><ActionIcon size={44} variant="subtle" aria-label={t('common.moreActions')}><MoreHorizontal size={18} /></ActionIcon></Menu.Target>
-      <Menu.Dropdown>{children}</Menu.Dropdown>
-    </Menu>
+  );
+  return <>
+    {action(t('common.edit'), <Pencil size={18} />, onEdit)}
+    {onDuplicate && action(t('profiles.duplicate'), <Copy size={18} />, onDuplicate)}
+    {onUpdate && action(t('remote.update'), <RefreshCw size={18} />, onUpdate, 'update')}
+    {action(t(onDuplicate ? 'profiles.remove' : 'assets.removeFile'), <Trash2 size={18} />, onRemove, 'remove')}
   </>;
 }
 
@@ -126,21 +138,21 @@ export function EntityCard({ id, name, note, actions, footer, footerAction, onPr
     style={{ transform: CSS.Transform.toString(transform), transition }}>
     {onPreview && <UnstyledButton className={classes.preview} disabled={sorting} onClick={onPreview} aria-label={previewLabel} />}
     {canSort && <Tooltip label={t('sorting.handle', { name })} events={{ hover: true, focus: true, touch: false }}>
-      <ActionIcon ref={setActivatorNodeRef} className={classes.handle} size={44} variant="subtle" disabled={saving}
+      <ActionIcon ref={setActivatorNodeRef} className={classes.handle} variant="subtle" disabled={saving}
         aria-label={t('sorting.handle', { name })} {...attributes} {...listeners}><GripVertical size={18} /></ActionIcon>
     </Tooltip>}
-    <Group justify="space-between" wrap="nowrap" gap={4} mih={44}>
+    <Group className={sorting ? undefined : classes.heading} wrap={sorting ? 'nowrap' : 'wrap'} justify="space-between" gap={4} mih="var(--field)">
       <Tooltip label={name} events={{ hover: true, focus: true, touch: true }}><Text fw={700} size="md" truncate miw={0}>{name}</Text></Tooltip>
       <Group gap={0} wrap="nowrap" className={classes.action}>
         {sorting ? <>{([-1, 1] as const).map(delta => <Tooltip key={delta} label={t(delta < 0 ? 'sorting.up' : 'sorting.down', { name })}>
-          <ActionIcon size={44} variant="subtle" disabled={saving || index + delta < 0 || index + delta >= positions.size}
+          <ActionIcon variant="subtle" disabled={saving || index + delta < 0 || index + delta >= positions.size}
             aria-label={t(delta < 0 ? 'sorting.up' : 'sorting.down', { name })} onClick={() => move(id, delta)}>
             {delta < 0 ? <ArrowUp size={18} /> : <ArrowDown size={18} />}
           </ActionIcon>
         </Tooltip>)}</> : actions}
       </Group>
     </Group>
-    {children ? <Box mt="sm" className={classes.action} inert={sorting}>{children}</Box> : <Text size="sm" c="dimmed" lineClamp={2} mt={4} className={classes.note}>{note}</Text>}
+    {children ? <Box mt="sm" className={classes.action} inert={sorting}>{children}</Box> : note && <Text size="sm" c="dimmed" lineClamp={2} mt={4} className={classes.note}>{note}</Text>}
     {(footer || footerAction) && <Box className={classes.footer} inert={sorting} style={{ opacity: sorting ? 0.6 : 1 }}>
       {footer && <Box className={classes.action} miw={0}>{footer}</Box>}
       {footerAction && <Box className={`${classes.action} ${classes.footerAction}`}>{footerAction}</Box>}

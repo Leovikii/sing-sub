@@ -1,7 +1,7 @@
 .root {
   display: flex;
   min-height: 0;
-  height: 52dvh;
+  flex: 1 1 52dvh;
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--mantine-color-default-border);
@@ -11,7 +11,6 @@
 
 .fullHeight {
   height: 100%;
-  min-height: 240px;
   flex: 1;
 }
 
@@ -33,13 +32,25 @@
   overflow: auto;
 }
 
-.editor :global(.cm-search) {
+.root .editor :global(.cm-panel.cm-search) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.375rem 2rem 0.375rem 0.5rem;
+  padding: 0.375rem 3.25rem 0.375rem 0.5rem;
+  max-height: min(32dvh, 15rem);
+  overflow-y: auto;
   white-space: normal;
+}
+
+.editor :global(.cm-search button),
+.editor :global(.cm-search label),
+.editor :global(.cm-search .cm-textfield) {
+  min-height: var(--field);
+  min-width: var(--icon);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .editor :global(.cm-search br) {
@@ -56,6 +67,7 @@
   position: absolute;
   top: 0.375rem;
   right: 0.5rem;
+  min-height: var(--icon);
 }
 
 @media (max-width: 30em) {

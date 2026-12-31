@@ -32,7 +32,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { modals } from '@mantine/modals';
 import { NavLink as RouterNavLink, useLocation, useOutlet } from 'react-router';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { clearApplicationSession } from '../session';
 import classes from './AppShell.module.css';
 
@@ -53,13 +53,13 @@ function Navigation({ compact = false, onNavigate }: { compact?: boolean; onNavi
   return <Stack gap={4}>
     {navigation.map(({ to, label, icon: Icon }) => compact ? (
       <Tooltip key={to} label={t(label)} position="right" events={{ hover: true, focus: true, touch: true }}>
-        <ActionIcon component={RouterNavLink} to={to} onClick={onNavigate} aria-label={t(label)} size={44}
+        <ActionIcon size="var(--nav)" component={RouterNavLink} to={to} onClick={onNavigate} aria-label={t(label)}
           variant={location.pathname === to || location.pathname.startsWith(`${to}/`) ? 'light' : 'subtle'}>
           <Icon size={18} />
         </ActionIcon>
       </Tooltip>
     ) : <NavLink key={to} component={RouterNavLink} to={to} label={t(label)} leftSection={<Icon size={18} />}
-      mih={44} onClick={onNavigate}
+      mih="var(--nav)" py={0} onClick={onNavigate}
       styles={{ root: { borderRadius: 'var(--mantine-radius-md)' }, body: { minHeight: 24 } }} />)}
   </Stack>;
 }
@@ -82,18 +82,19 @@ export function AppShell() {
     void i18n.changeLanguage(i18n.language === 'zh-CN' ? 'en-US' : 'zh-CN');
   };
 
-  const confirmLogout = () => { close(); modals.openConfirmModal({
+  const logoutAfterClose = useRef(false);
+  const confirmLogout = () => modals.openConfirmModal({
     title: t('workspace.logoutTitle'),
     children: <Text size="sm">{t('workspace.logoutMessage')}</Text>,
     labels: { confirm: t('nav.logout'), cancel: t('common.cancel') },
-    confirmProps: { color: 'red', h: 44 },
-    cancelProps: { h: 44 },
+    confirmProps: { color: 'red' },
+    cancelProps: { 'data-autofocus': true },
     centered: true,
     onConfirm: () => {
       clearApplicationSession();
       window.location.assign('/cdn-cgi/access/logout');
     },
-  }); };
+  });
 
   return (
     <MantineAppShell
@@ -109,11 +110,11 @@ export function AppShell() {
               opened={opened}
               onClick={toggle}
               hiddenFrom="sm"
-              size="sm" w={44} h={44}
+              size="sm" w="var(--icon)" h="var(--icon)"
               aria-label={t(opened ? 'nav.closeMenu' : 'nav.openMenu')}
             />
             <Tooltip label={t(compact ? 'nav.expand' : 'nav.collapse')}>
-              <ActionIcon size={44} variant="subtle" visibleFrom="sm" aria-expanded={!compact}
+              <ActionIcon variant="subtle" visibleFrom="sm" aria-expanded={!compact}
                 aria-label={t(compact ? 'nav.expand' : 'nav.collapse')} onClick={() => setCompact(value => !value)}>
                 {compact ? <PanelLeftOpen size={19} /> : <PanelLeftClose size={19} />}
               </ActionIcon>
@@ -125,7 +126,6 @@ export function AppShell() {
             <Tooltip label={t('common.switchLanguage')}>
               <ActionIcon
                 variant="subtle"
-                size={44}
                 aria-label={t('common.switchLanguage')}
                 onClick={toggleLanguage}
               >
@@ -135,7 +135,6 @@ export function AppShell() {
             <Tooltip label={t('common.switchTheme')}>
               <ActionIcon
                 variant="subtle"
-                size={44}
                 aria-label={t('common.switchTheme')}
                 onClick={() => setColorScheme(dark ? 'light' : 'dark')}
               >
@@ -143,7 +142,7 @@ export function AppShell() {
               </ActionIcon>
             </Tooltip>
             <Tooltip label={t('nav.logout')}>
-              <ActionIcon variant="subtle" color="red" size={44} aria-label={t('nav.logout')} onClick={confirmLogout}>
+              <ActionIcon variant="subtle" color="red" aria-label={t('nav.logout')} onClick={confirmLogout}>
                 <LogOut size={19} />
               </ActionIcon>
             </Tooltip>
@@ -162,11 +161,13 @@ export function AppShell() {
       </MantineAppShell.Navbar>
       <Drawer opened={opened && Boolean(mobile)} onClose={close} title={t('nav.main')}
         size="min(280px, calc(100vw - 48px))" padding="sm"
-        closeButtonProps={{ 'aria-label': t('nav.closeMenu'), size: 44 }}
-        transitionProps={{ duration: 120 }}>
+        closeButtonProps={{ 'aria-label': t('nav.closeMenu'), size: 'var(--icon)' }}
+        onExitTransitionEnd={() => {
+          if (logoutAfterClose.current) { logoutAfterClose.current = false; confirmLogout(); }
+        }} transitionProps={{ duration: 120 }}>
         <Box component="nav" aria-label={t('nav.main')}><Navigation onNavigate={close} /></Box>
         <Divider my="sm" />
-        <Button variant="subtle" color="red" h={44} fullWidth leftSection={<LogOut size={18} />} onClick={confirmLogout}>{t('nav.logout')}</Button>
+        <Button variant="subtle" color="red" fullWidth leftSection={<LogOut size={18} />} onClick={() => { logoutAfterClose.current = true; close(); }}>{t('nav.logout')}</Button>
       </Drawer>
 
       <MantineAppShell.Main>

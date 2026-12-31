@@ -97,7 +97,7 @@ export function subscriptionRequester(native: Requester, connector?: Connector, 
   };
 }
 
-// One batch per scheduled event. Count DNS queries, redirects and body requests together.
+// One budget per scheduled or manual batch. Count DNS queries, redirects and body requests together.
 export function scheduledDownloader(request: Requester = subscriptionRequester(fetch)) {
   const dns = new Map<string, Promise<void>>();
   let remaining = 40;

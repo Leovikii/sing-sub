@@ -167,32 +167,28 @@ export default function CodeEditor({ value, onChange, ariaLabel, fullHeight }: C
       <Paper radius={0} px="xs" py={4} className={classes.toolbar} data-testid="code-editor-toolbar">
         <Group gap={4} wrap="wrap" onMouseDown={event => event.preventDefault()}>
           <Tooltip label={t('common.undo')}>
-            <ActionIcon
-              size={44} variant="subtle" aria-label={t('common.undo')} disabled={!historyState.undo}
+            <ActionIcon variant="subtle" aria-label={t('common.undo')} disabled={!historyState.undo}
               onClick={() => viewRef.current && undo(viewRef.current)}
             >
               <Undo2 size={17} />
             </ActionIcon>
           </Tooltip>
           <Tooltip label={t('common.redo')}>
-            <ActionIcon
-              size={44} variant="subtle" aria-label={t('common.redo')} disabled={!historyState.redo}
+            <ActionIcon variant="subtle" aria-label={t('common.redo')} disabled={!historyState.redo}
               onClick={() => viewRef.current && redo(viewRef.current)}
             >
               <Redo2 size={17} />
             </ActionIcon>
           </Tooltip>
           <Tooltip label={t('common.formatJson')}>
-            <ActionIcon
-              size={44} variant="subtle" aria-label={t('common.formatJson')}
+            <ActionIcon variant="subtle" aria-label={t('common.formatJson')}
               onClick={() => viewRef.current && formatDocument(viewRef.current)}
             >
               <WandSparkles size={17} />
             </ActionIcon>
           </Tooltip>
           <Tooltip label={t('common.searchReplace')}>
-            <ActionIcon
-              size={44} variant="subtle" aria-label={t('common.searchReplace')} ms="auto"
+            <ActionIcon variant="subtle" aria-label={t('common.searchReplace')} ms="auto"
               onClick={() => viewRef.current && openSearchPanel(viewRef.current)}
             >
               <Search size={17} />
@@ -200,7 +196,9 @@ export default function CodeEditor({ value, onChange, ariaLabel, fullHeight }: C
           </Tooltip>
         </Group>
       </Paper>
-      <div ref={containerRef} className={classes.editor} data-testid="code-editor-mount" />
+      <div ref={containerRef} onFocusCapture={event => {
+        if (event.target.closest('.cm-search')) event.target.dataset.mantineStopPropagation = 'true';
+      }} className={classes.editor} data-testid="code-editor-mount" />
     </div>
   );
 }

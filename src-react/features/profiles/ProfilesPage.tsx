@@ -1,14 +1,15 @@
 import {
-  Badge, Box, Button, Center, Code, Container, CopyButton, EmptyState, Group,
-  Loader, Menu, Modal, MultiSelect, ScrollArea, SegmentedControl, Select, SimpleGrid, Stack,
+  Alert, Badge, Box, Button, Center, Code, Container, EmptyState, Group,
+  Loader, Modal, MultiSelect, ScrollArea, SegmentedControl, Select, SimpleGrid, Stack,
   Text, TextInput, Title, Tooltip,
 } from '@mantine/core';
 import { schemaResolver, useForm } from '@mantine/form';
-import { useMediaQuery } from '@mantine/hooks';
+import { Link } from 'react-router';
+import { useClipboard, useMediaQuery } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import {
-  Check, Copy, FileCog, Link2, Plus, Save, Trash2,
+  ArrowRight, Check, FileCog, Link2, Plus, Save,
 } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -16,15 +17,16 @@ import { applyFilters, filterKeywords, mergeFilterNodes, readFilterNodes, type F
 import { profileFields } from '../../../shared/schemas/editor.schema';
 import type { FilterAction, Profile, StateData } from '../../../shared';
 import { ApiClientError, isSessionInterruption } from '../../../src/api/client';
-import { useSessionDraft } from '../../app/session';
 import { api } from '../../../src/api/endpoints';
 import { EntityEditorHeader } from '../../components/EntityEditorChrome';
-import { UnsavedLeaveGuard } from '../../components/UnsavedLeaveGuard';
-import { confirmRevisionReload } from '../../components/revision-conflict';
+import { editorScrollStyles, useEditorSize } from '../../components/useEditorSize';
+import { WorkflowModal } from '../../components/WorkflowModal';
+import type { DialogStep } from '../../components/dialog-step';
+import { AssetNotice } from '../../components/AssetNotice';
 import { useAssetsStore } from '../../stores/assets';
 import { useSessionStore } from '../../stores/session';
 import { useWorkspaceStore } from '../../stores/workspace';
-import classes from './ProfilesPage.module.css';
+import classes from '../../components/EntityEditorChrome.module.css';
 import { EntityCard, EntityCardActions, EntityList } from '../../components/EntityList';
 import { applyProfileChange, type ProfileChange } from './profile-changes';
 import { assetName as basename } from '../../components/entity-name';
@@ -100,8 +102,8 @@ function MatchedNodeBadge({ node }: { node: FilterNode }) {
   const accessibleLabel = [typeLabel, tierLabel, tag].join(i18n.language === 'zh-CN' ? '，' : ', ');
 
   return (
-    <Tooltip label={`${typeLabel} · ${tierLabel} · ${tag}`} withArrow>
-      <Badge
+    <Tooltip label={accessibleLabel} withArrow>
+      <Badge tabIndex={0}
         aria-label={accessibleLabel}
         color={presentation.color}
         variant="light"
@@ -127,7 +129,7 @@ function withActiveFilters(profile: Profile): Profile {
   return { ...profile, rules, inboundRules };
 }
 
-const inputStyles = { input: { minHeight: 44 }, option: { minHeight: 44 } };
+const inputStyles = { input: { minHeight: 'var(--field)' }, option: { minHeight: 'var(--field)' } };
 
 const FilterRow = memo(function FilterRow({
   label, filter, matched, onChange, onClear,
@@ -143,7 +145,7 @@ const FilterRow = memo(function FilterRow({
 
   return (
     <EntityCard id={label} name={label} actions={filter && (
-      <Button variant="subtle" color="gray" h={44} onClick={onClear}>{t('common.clear')}</Button>
+      <Button variant="subtle" color="gray" onClick={onClear}>{t('common.clear')}</Button>
     )}>
       <Stack gap="sm">
         <Group align="flex-start" grow>
@@ -169,13 +171,13 @@ const FilterRow = memo(function FilterRow({
           />
         </Group>
         {filterKeywords(value.keyword).length > 0 && (
-          <div className={classes.nodeList} aria-label={t('profiles.matches')}>
+          <Group gap="xs" miw={0} aria-label={t('profiles.matches')}>
             {matched.slice(0, 10).map((node, index) => (
               <MatchedNodeBadge key={`${node.tag}:${index}`} node={node} />
             ))}
             {matched.length > 10 && <Badge variant="outline">+{matched.length - 10}</Badge>}
             {matched.length === 0 && <Text size="sm" c="dimmed">{t('profiles.noMatches')}</Text>}
-          </div>
+          </Group>
         )}
       </Stack>
     </EntityCard>
@@ -183,23 +185,26 @@ const FilterRow = memo(function FilterRow({
 });
 
 function ProfileEditorModal({
-  editor, existingNames, saving, onClose, onSave,
+  editor, existingNames, step, saving, onClose, onSave,
 }: {
   editor: EditorState;
   existingNames: string[];
+  step?: DialogStep;
   saving: boolean;
   onClose: () => void;
   onSave: (profile: Profile, oldName?: string) => Promise<boolean>;
 }) {
   const { t, i18n } = useTranslation();
+  const offline = useWorkspaceStore(s => s.offline);
   const mobile = useMediaQuery('(max-width: 48em)');
-  const assets = useAssetsStore((state) => state.items);
+  const size = useEditorSize<HTMLFormElement>(mobile);
+  const { items: assets, failed, loaded } = useAssetsStore();
   const [mode, setMode] = useState<'edit' | 'preview'>(editor.initialMode);
   const sessionReady = useSessionStore(state => state.initializationStatus === 'ready');
   const [loadedTemplate, setLoadedTemplate] = useState<{
     path: string; data: Record<string, unknown> | null; failed?: boolean;
   } | null>(null);
-  const [loadedNodes, setLoadedNodes] = useState<{ key: string; data: unknown[] } | null>(null);
+  const [loadedNodes, setLoadedNodes] = useState<{ key: string; data?: unknown[] } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [preview, setPreview] = useState('');
   const [previewLoading, setPreviewLoading] = useState(editor.initialMode === 'preview');
@@ -213,7 +218,6 @@ function ProfileEditorModal({
     },
   });
   const dirty = form.isDirty();
-  useSessionDraft(dirty);
 
   const templatePath = form.values.templateUrl;
   const nodesKey = JSON.stringify(form.values.nodesPaths);
@@ -262,11 +266,10 @@ function ProfileEditorModal({
       if (!controller.signal.aborted) setLoadedNodes({ key: nodesKey, data: result.nodes });
     }).catch(error => {
       if (controller.signal.aborted || isSessionInterruption(error)) return;
-      setLoadedNodes({ key: nodesKey, data: [] });
-      notifications.show({ color: 'red', message: i18n.t('profiles.nodesFailed') });
+      setLoadedNodes({ key: nodesKey });
     });
     return () => controller.abort();
-  }, [mode, nodesKey, sessionReady, i18n]);
+  }, [mode, nodesKey, sessionReady, reloadKey]);
 
   useEffect(() => {
     if (mode !== 'preview' || !sessionReady) return;
@@ -275,7 +278,7 @@ function ProfileEditorModal({
       if (!controller.signal.aborted) setPreview(result.content);
     }).catch((error: unknown) => {
       if (controller.signal.aborted || isSessionInterruption(error)) return;
-      setPreview(`// ${i18n.t('profiles.previewFailed')}\n// ${error instanceof Error ? error.message : i18n.t('common.unknownError')}`);
+      setPreview(i18n.t('profiles.previewFailed'));
     }).finally(() => {
       if (!controller.signal.aborted) setPreviewLoading(false);
     });
@@ -283,6 +286,7 @@ function ProfileEditorModal({
   }, [mode, previewProfile, sessionReady, i18n]);
 
   const changeMode = (value: string) => {
+    size.lockHeight();
     const nextMode = value as 'edit' | 'preview';
     if (nextMode === 'preview') {
       setPreviewLoading(true);
@@ -290,17 +294,6 @@ function ProfileEditorModal({
       setPreviewProfile(withActiveFilters(form.values));
     }
     setMode(nextMode);
-  };
-
-  const requestClose = () => {
-    if (saving) return;
-    if (!form.isDirty()) return onClose();
-    modals.openConfirmModal({
-      title: t('common.unsavedTitle'),
-      children: <Text size="sm">{t('common.unsavedMessage')}</Text>,
-      labels: { confirm: t('common.discard'), cancel: t('common.cancel') },
-      confirmProps: { color: 'red', h: 44 }, cancelProps: { h: 44 }, centered: true, onConfirm: onClose,
-    });
   };
 
   const setInboundFilter = (filter?: FilterAction) => {
@@ -319,9 +312,11 @@ function ProfileEditorModal({
     }
   };
 
+  const disabled = offline || !templateReady || (!editor.isNew && !dirty);
   const handleValidSubmit = async (values: Profile) => {
-    if (!templateReady) return;
+    if (disabled || saving) return;
     if (existingNames.some(name => name.toLowerCase() === values.name.toLowerCase() && name !== editor.oldName)) {
+      setMode('edit');
       form.setFieldError('name', t('profiles.duplicateName'));
       return;
     }
@@ -330,20 +325,14 @@ function ProfileEditorModal({
     const profile = { ...normalized, rules: normalized.rules.filter((rule) => validGroups.has(rule.group)), updated_at: new Date().getTime() };
     await onSave(profile, editor.oldName);
   };
-  const submit = form.onSubmit(handleValidSubmit);
+  const submit = form.onSubmit(handleValidSubmit, () => setMode('edit'));
 
   return (
-    <>
-    <UnsavedLeaveGuard dirty={dirty} message={t('common.unsavedMessage')} />
-    <Modal.Root
-      opened onClose={requestClose}
-      size="xl" fullScreen={mobile} closeOnClickOutside={false}
-      transitionProps={{ transition: mobile ? 'fade' : 'pop', duration: 120 }}
-    >
-      <Modal.Overlay />
-      <Modal.Content aria-label={`${t('nav.profiles')} ${form.values.name || t(editor.isNew ? 'profiles.newProfile' : 'common.untitled')}`}>
+    <WorkflowModal dirty={dirty} busy={saving} mobile={mobile} onClose={onClose} step={step}
+      title={`${t('nav.profiles')} ${form.values.name || t(editor.isNew ? 'profiles.newProfile' : 'common.untitled')}`}>
+      {(requestClose, exitActions) => (
         <Box
-          component="form" onSubmit={submit} h={mobile ? '100%' : undefined} mih={0}
+          component="form" onSubmit={exitActions ? event => event.preventDefault() : submit} ref={size.ref} h={size.height} mah={size.maxHeight} mih={0}
           style={{ display: 'flex', flexDirection: 'column' }}
         >
           <EntityEditorHeader
@@ -354,30 +343,37 @@ function ProfileEditorModal({
             nameInputProps={{ withAsterisk: true, ...form.getInputProps('name') }}
             noteInputProps={form.getInputProps('note')}
           />
-          <Modal.Body flex={mobile ? 1 : undefined} mih={0}>
-            <Stack gap="lg" h={mobile ? '100%' : undefined} mih={0}>
-              <SegmentedControl
+          <Modal.Body flex="1 1 auto" mih={0} style={{ display: 'flex', flexDirection: 'column' }}>
+            <Stack gap="lg" flex="1 1 auto" mih={0}>
+              <SegmentedControl style={{ flexShrink: 0 }}
                 fullWidth value={mode} onChange={changeMode}
                 data={[{ value: 'edit', label: t('common.edit') }, { value: 'preview', label: t('common.preview') }]}
               />
 
               {mode === 'preview' ? (
-                <Box key="preview" className={classes.modePanel} flex={mobile ? 1 : undefined} mih={0} style={{ display: 'flex', flexDirection: 'column' }}>
-                {previewLoading ? <Center h={mobile ? undefined : '50dvh'} flex={mobile ? 1 : undefined}><Loader /></Center> : (
-                  <ScrollArea h={mobile ? undefined : '50dvh'} flex={mobile ? 1 : undefined} mih={0}>
-                    <Code block>{preview}</Code>
+                <Box key="preview" className={classes.modePanel} flex="1 1 auto" mih={0} style={{ display: 'flex', flexDirection: 'column' }}>
+                {previewLoading ? <Center flex="1 1 auto" mih="min(16rem, 32dvh)"><Loader /></Center> : (
+                  <ScrollArea styles={editorScrollStyles} flex="1 1 auto" mih={0}>
+                    <Code block mih="min(16rem, 32dvh)">{preview}</Code>
                   </ScrollArea>
                 )}
                 </Box>
               ) : (
-                <ScrollArea
+                <ScrollArea styles={editorScrollStyles}
                   key="edit" className={classes.modePanel}
-                  h={mobile ? undefined : '50dvh'} flex={mobile ? 1 : undefined} mih={0}
+                  flex="1 1 auto" mih={0}
                   type="auto" scrollbars="y" offsetScrollbars="y"
                   viewportProps={{ 'aria-label': t('profiles.editorContent') }}
                 >
                   <Stack gap="xl" pe="xs">
-                    <SimpleGrid cols={{ base: 1, sm: 2 }}>
+                    <AssetNotice />
+                    {loaded && !failed && (!templateOptions.length || !nodeOptions.length) && <Group>
+                      {(['templates', 'nodes'] as const).map(kind => !assets[kind].length && (
+                        <Button key={kind} component={Link} to={'/resources/' + kind} variant="light"
+                          rightSection={<ArrowRight size={16} />}>{t('nav.' + kind)}</Button>
+                      ))}
+                    </Group>}
+                    <SimpleGrid cols={{ base: 1, sm: 2 }} style={{ alignItems: 'start' }}>
                       <Select
                         styles={inputStyles}
                         label={t('profiles.template')} placeholder={t('profiles.chooseTemplate')} searchable clearable
@@ -390,7 +386,7 @@ function ProfileEditorModal({
                         }}
                       />
                       <MultiSelect
-                        styles={inputStyles}
+                        styles={{ ...inputStyles, input: { minHeight: 'var(--field)', display: 'flex', alignItems: 'center' }, pillsList: { width: '100%', minWidth: 0 } }}
                         label={t('profiles.nodeSet')} placeholder={t('profiles.chooseNodeSet')} searchable clearable
                         data={nodeOptions}
                         value={form.values.nodesPaths}
@@ -400,7 +396,7 @@ function ProfileEditorModal({
                     </SimpleGrid>
                     {templateFailed && templatePath && (
                       <Group>
-                        <Button h={44} variant="light" onClick={() => { setLoadedTemplate(null); setReloadKey(v => v + 1); }}>
+                        <Button variant="light" onClick={() => { setLoadedTemplate(null); setReloadKey(v => v + 1); }}>
                           {t('common.retry')}
                         </Button>
                       </Group>
@@ -410,8 +406,11 @@ function ProfileEditorModal({
                     </Text>}
                     {files && !inboundNodes.length && <Text size="sm" c="dimmed">{t('profiles.noInbounds')}</Text>}
 
+                    {loadedNodes?.key === nodesKey && !files && <Alert color="red">
+                      {t('profiles.nodesFailed')}
+                      <Button ml="xs" variant="light" onClick={() => setReloadKey(v => v + 1)}>{t('common.retry')}</Button>
+                    </Alert>}
                     <Stack gap="sm">
-                      <Title order={3}>{t('profiles.inbounds')}</Title>
                       <FilterRow
                         label={t('profiles.inbounds')}
                         filter={form.values.inboundRules[0]?.filters[0]}
@@ -436,20 +435,15 @@ function ProfileEditorModal({
                 </ScrollArea>
               )}
 
-              <Group justify="flex-end" data-testid="profile-editor-actions">
-                <Button h={44} type="button" variant="subtle" onClick={requestClose}>
-                  {t(mode === 'preview' ? 'common.done' : 'common.cancel')}
-                </Button>
-                {mode === 'edit' && (
-                  <Button h={44} type="submit" leftSection={<Save size={17} />} loading={saving} disabled={!templateReady}>{t('common.save')}</Button>
-                )}
-              </Group>
+              {exitActions ?? <Group justify="flex-end" data-testid="profile-editor-actions">
+                <Button type="button" variant="subtle" onClick={requestClose}>{t('common.cancel')}</Button>
+                <Button type="submit" leftSection={<Save size={17} />} loading={saving} disabled={disabled}>{t('common.save')}</Button>
+              </Group>}
             </Stack>
           </Modal.Body>
         </Box>
-      </Modal.Content>
-    </Modal.Root>
-    </>
+      )}
+    </WorkflowModal>
   );
 }
 
@@ -458,18 +452,17 @@ function ProfileCard({ profile, subscriptionUrl, onOpen, onDuplicate, onRemove }
   onDuplicate: () => void; onRemove: () => void;
 }) {
   const { t } = useTranslation();
+  const { copied, copy, error } = useClipboard({ timeout: 1800 });
+  useEffect(() => {
+    if (error) notifications.show({ color: 'red', message: t('workspace.copyFailed') });
+  }, [error, t]);
   return <EntityCard id={profile.name} name={profile.name} note={profile.note}
     onPreview={() => onOpen('preview')} previewLabel={t('profiles.previewProfile', { name: profile.name })}
-    actions={<EntityCardActions onEdit={() => onOpen('edit')}>
-      <Menu.Item mih={44} leftSection={<Copy size={16} />} onClick={onDuplicate}>{t('profiles.duplicate')}</Menu.Item>
-      <Menu.Item mih={44} color="red" leftSection={<Trash2 size={16} />} onClick={onRemove}>{t('profiles.remove')}</Menu.Item>
-    </EntityCardActions>}
-    footerAction={<CopyButton value={subscriptionUrl} timeout={1800}>
-      {({ copied, copy }) => <Button variant="light" color={copied ? 'teal' : 'brand'} h={44}
-        leftSection={copied ? <Check size={17} /> : <Link2 size={17} />} onClick={copy}>
+    actions={<EntityCardActions onEdit={() => onOpen('edit')} onDuplicate={onDuplicate} onRemove={onRemove} />}
+    footerAction={<Button variant="light" color={copied ? 'teal' : 'brand'}
+        leftSection={copied ? <Check size={17} /> : <Link2 size={17} />} onClick={() => copy(subscriptionUrl)}>
         {copied ? t('common.copied') : t('profiles.subscription')}
-      </Button>}
-    </CopyButton>} />;
+      </Button>} />;
 }
 
 export function ProfilesPage() {
@@ -490,10 +483,8 @@ export function ProfilesPage() {
   const editorBase = useRef<{ state: StateData | null; revision: string | null } | null>(null);
 
   useEffect(() => {
-    void loadAssets().catch(error => {
-      if (!isSessionInterruption(error)) notifications.show({ color: 'red', message: t('assets.loadFailed') });
-    });
-  }, [loadAssets, t]);
+    void loadAssets().catch(() => undefined);
+  }, [loadAssets]);
 
   const acceptSave = (expected: string, nextState: StateData, nextRevision: string, closeEditor = false) => {
     const accepted = acceptWorkspace(expected, nextRevision, nextState);
@@ -532,7 +523,7 @@ export function ProfilesPage() {
       if (error instanceof ApiClientError && error.status === 409) {
         setConflict({ change, closeEditor });
       } else {
-        notifications.show({ color: 'red', message: error instanceof Error ? error.message : t('workspace.saveFailed') });
+        notifications.show({ color: 'red', message: t('workspace.saveFailed') });
       }
       return false;
     } finally {
@@ -564,7 +555,7 @@ export function ProfilesPage() {
     title: t('profiles.remove'),
     children: <Text size="sm">{t('profiles.removeConfirm', { name: profile.name })}</Text>,
     labels: { confirm: t('common.delete'), cancel: t('common.cancel') },
-    confirmProps: { color: 'red', h: 44 }, cancelProps: { h: 44 }, centered: true,
+    confirmProps: { color: 'red' }, cancelProps: { 'data-autofocus': true }, centered: true,
     onConfirm: () => void persist({ kind: 'remove', name: profile.name }),
   });
 
@@ -582,7 +573,7 @@ export function ProfilesPage() {
     } catch (error) {
       if (isSessionInterruption(error)) return;
       if (error instanceof ApiClientError && error.status === 409) {
-        confirmRevisionReload(t, () => void reloadConflict());
+        notifications.show({ color: 'yellow', message: t('common.conflictMessage') });
       } else {
         notifications.show({ color: 'red', message: t('workspace.saveFailed') });
       }
@@ -613,7 +604,7 @@ export function ProfilesPage() {
     } catch (error) {
       if (isSessionInterruption(error)) return;
       if (error instanceof ApiClientError && error.status === 409) {
-        confirmRevisionReload(t, () => void reloadConflict());
+        notifications.show({ color: 'yellow', message: t('common.conflictMessage') });
       } else {
         notifications.show({ color: 'red', message: t('workspace.saveFailed') });
       }
@@ -623,14 +614,18 @@ export function ProfilesPage() {
     }
   };
 
+  const conflictStep = conflict ? {
+    title: t('common.conflictTitle'), body: t('common.conflictMessage'), cancel: () => setConflict(null),
+    confirm: t('common.replace'), apply: () => void overwriteConflict(),
+    secondary: <Button variant="light" disabled={saving} onClick={() => void reloadConflict()}>{t('common.reload')}</Button>,
+  } : undefined;
   return (
     <Container size="lg">
-      <EntityList key={orderReset} title={t('nav.profiles')} items={names}
+      <AssetNotice />
+      <EntityList locked={saving} key={orderReset} title={t('nav.profiles')} items={names}
         onSave={order => persist({ kind: 'order', names: order })}
-        actions={<Button h={44} leftSection={<Plus size={17} />} onClick={() => createProfile()}>{t('profiles.newProfile')}</Button>}
-        empty={<EmptyState icon={<FileCog />} title={t('profiles.empty')} variant="light" color="brand">
-          <EmptyState.Actions><Button h={44} onClick={() => createProfile()}>{t('profiles.newProfile')}</Button></EmptyState.Actions>
-        </EmptyState>}>
+        actions={<Button disabled={saving} leftSection={<Plus size={17} />} onClick={() => createProfile()}>{t('profiles.newProfile')}</Button>}
+        empty={<EmptyState icon={<FileCog />} title={t('profiles.empty')} variant="light" color="brand" />}>
         {name => {
           const profile = profilesByName.get(name)!;
           return <ProfileCard profile={profile}
@@ -643,21 +638,21 @@ export function ProfilesPage() {
       {editor && (
         <ProfileEditorModal
           key={`${editor.oldName ?? 'new'}-${editor.profile.created_at}`}
-          editor={editor} existingNames={names} saving={saving}
+          editor={editor} step={conflictStep} existingNames={names} saving={saving}
           onClose={() => setEditor(null)} onSave={saveProfile}
         />
       )}
 
       <Modal
-        opened={Boolean(conflict)} onClose={() => { if (!writePending.current) setConflict(null); }} title={t('common.conflictTitle')} centered
-        closeButtonProps={{ 'aria-label': t('common.close'), size: 44 }}
+        opened={!editor && !!conflict} onClose={() => { if (!writePending.current) setConflict(null); }} title={t('common.conflictTitle')} centered
+        closeButtonProps={{ 'aria-label': t('common.close'), size: 'var(--icon)' }}
       >
         <Stack>
           <Text size="sm">{t('common.conflictMessage')}</Text>
           <Group justify="flex-end">
-            <Button h={44} variant="subtle" disabled={saving} onClick={() => setConflict(null)}>{t('common.cancel')}</Button>
-            <Button h={44} variant="light" disabled={saving} onClick={() => void reloadConflict()}>{t('common.reload')}</Button>
-            <Button h={44} color="red" loading={saving} onClick={() => void overwriteConflict()}>{t('common.replace')}</Button>
+            <Button data-autofocus variant="subtle" disabled={saving} onClick={() => setConflict(null)}>{t('common.cancel')}</Button>
+            <Button variant="light" disabled={saving} onClick={() => void reloadConflict()}>{t('common.reload')}</Button>
+            <Button color="red" loading={saving} onClick={() => void overwriteConflict()}>{t('common.replace')}</Button>
           </Group>
         </Stack>
       </Modal>

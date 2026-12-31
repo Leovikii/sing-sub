@@ -18,7 +18,7 @@ export function ResourceTime({ value, full = false, compact = false, label = 'as
     <Tooltip label={absolute} events={{ hover: true, focus: true, touch: true }} multiline maw="90vw">
       <Text
         component="time" dateTime={value} tabIndex={0} aria-description={absolute}
-        size={compact || full ? 'xs' : 'sm'} c="dimmed" pos="relative" style={{ zIndex: 2, width: 'fit-content' }}
+        size={compact || full ? 'xs' : 'sm'} c="dimmed" pos="relative" style={{ zIndex: 2, width: 'fit-content', minHeight: 'var(--field)', minWidth: 'var(--icon)', display: 'inline-flex', alignItems: 'center', fontVariantNumeric: 'tabular-nums' }}
       >{full ? absolute : compact ? time.label : t(label, { time: time.label })}</Text>
     </Tooltip>
   );

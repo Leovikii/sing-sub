@@ -1,4 +1,4 @@
-import type { JsonAsset, RemoteSubscription, WorkspaceSnapshot } from '../../../../shared';
+import type { JsonAsset, RefreshSummary, RemoteSubscription, WorkspaceSnapshot } from '../../../../shared';
 import { canonicalJson } from '../../../domain/revisions/canonical-json';
 import { convertSubscription, EmptySubscriptionError } from '../../../domain/subscription/converter';
 import { InvalidRemoteTemplateError, parseRemoteTemplate } from '../../../domain/subscription/template';
@@ -53,22 +53,26 @@ type ConvertedResult =
   | ({ kind: 'templates' } & Awaited<ReturnType<typeof convertTemplateSource>>);
 
 export async function refreshRemote(services: RemoteServices, workspaceId: string, now: string,
-  manual?: { path: string; expectedRevision: string }, cached?: Map<string, Promise<ConvertedResult>>,
+  manual?: { expectedRevision: string } & ({ path: string } | { kind: 'nodes' | 'templates' }), cached?: Map<string, Promise<ConvertedResult>>,
   loaded?: WorkspaceRead<WorkspaceSnapshot>): Promise<{
     revision: string;
     snapshot: WorkspaceSnapshot;
+    summary?: RefreshSummary;
     stats?: { nodeCount: number; skippedCount: number };
     subscriptionInfo?: RemoteSubscription['subscriptionInfo'];
   }> {
   const { workspaceStore, privateMetadataStore: vault, download } = services;
   const { snapshot, revision, headEtag, undo } = loaded ?? await workspaceStore.read(workspaceId);
   if (manual && manual.expectedRevision !== revision) throw new WorkspaceConflictError(manual.expectedRevision, revision);
+  const single = manual && 'path' in manual ? manual.path : undefined;
+  const batch = manual && 'kind' in manual ? manual.kind : undefined;
   const candidates = (['nodes', 'templates'] as const).flatMap(kind =>
     Object.values(snapshot.assets[kind])
-      .filter(asset => (!manual || manual.path === asset.path) && snapshot.metadata?.entities[asset.path]?.editor?.remoteSubscription)
+      .filter(asset => (!manual || batch === kind || single === asset.path) && snapshot.metadata?.entities[asset.path]?.editor?.remoteSubscription)
       .map(asset => ({ kind, asset })));
-  if (manual && !candidates.length) throw new AssetNotFoundError(manual.path);
-  if (!candidates.length) return { revision, snapshot };
+  const summary = batch ? { total: candidates.length, updated: 0, unchanged: 0, failed: 0, deferred: 0 } : undefined;
+  if (single && !candidates.length) throw new AssetNotFoundError(single);
+  if (!candidates.length) return { revision, snapshot, summary };
   const states = await vault.observations(workspaceId);
   const due = candidates.map(({ kind, asset }) => {
     const editor = snapshot.metadata!.entities[asset.path].editor!;
@@ -82,7 +86,7 @@ export async function refreshRemote(services: RemoteServices, workspaceId: strin
   const loadSource = await vault.sourceLoader(workspaceId);
   const fetched = cached ?? new Map<string, Promise<ConvertedResult>>();
   const updates: Record<string, RemoteSubscription> = {};
-  let changed = false;
+  let updated = 0;
   let failure: RemoteError | undefined;
   let details: Pick<Awaited<ReturnType<typeof convertSource>>, 'stats' | 'subscriptionInfo'> | undefined;
   let exhausted = false;
@@ -104,7 +108,7 @@ export async function refreshRemote(services: RemoteServices, workspaceId: strin
         }
         const result = await fetched.get(key)!;
         if (result.kind === 'nodes') {
-          if (manual) details = { stats: result.stats, subscriptionInfo: result.subscriptionInfo };
+          if (single) details = { stats: result.stats, subscriptionInfo: result.subscriptionInfo };
           const old = collection(asset);
           const next: RemoteSubscription = { ...config, ...result.stats, subscriptionInfo: result.subscriptionInfo, lastStatus: 'ok', lastCheckedAt: now };
           delete next.lastErrorCode;
@@ -116,7 +120,6 @@ export async function refreshRemote(services: RemoteServices, workspaceId: strin
           const persisted = { ...next, lastUpdatedAt: now };
           delete persisted.lastCheckedAt;
           editor.remoteSubscription = persisted;
-          changed = true;
         } else {
           const next: RemoteSubscription = {
             bindingId: config.bindingId,
@@ -134,8 +137,8 @@ export async function refreshRemote(services: RemoteServices, workspaceId: strin
           const persisted = { ...next, lastUpdatedAt: now };
           delete persisted.lastCheckedAt;
           editor.remoteSubscription = persisted;
-          changed = true;
         }
+        updated++;
       } catch (error) {
         if (error instanceof DownloadBudgetExceeded) {
           // Deferred entries stay due. Other in-flight results still participate in the CAS.
@@ -143,13 +146,14 @@ export async function refreshRemote(services: RemoteServices, workspaceId: strin
           exhausted = true;
           return;
         }
+        if (summary) summary.failed++;
         failure = error instanceof RemoteError ? error : new RemoteError('REMOTE_FETCH');
         updates[id] = { ...config, lastCheckedAt: now, lastStatus: 'error', lastErrorCode: failure.code };
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, due.length) }, run));
-  if (changed) {
+  if (updated) {
     snapshot.createdAt = now;
     snapshot.previousRevisionId = revision;
     snapshot.revisionId = crypto.randomUUID();
@@ -163,10 +167,16 @@ export async function refreshRemote(services: RemoteServices, workspaceId: strin
   if (Object.keys(updates).length) {
     try { await vault.observe(workspaceId, updates); }
     catch (error) {
-      if (!changed) throw error;
+      if (!updated) throw error;
       console.warn('Subscription observations unavailable after commit');
     }
   }
-  if (manual && failure) throw failure;
-  return { revision: snapshot.revisionId, snapshot, ...details };
+  if (single && failure) throw failure;
+  if (summary) {
+    summary.updated = updated;
+    const checked = Object.keys(updates).length;
+    summary.unchanged = checked - updated - summary.failed;
+    summary.deferred = summary.total - checked;
+  }
+  return { revision: snapshot.revisionId, snapshot, summary, ...details };
 }

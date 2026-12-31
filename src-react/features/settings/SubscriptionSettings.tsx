@@ -13,6 +13,7 @@ import { useWorkspaceStore } from '../../stores/workspace';
 
 export function SubscriptionSettings() {
   const { t } = useTranslation();
+  const offline = useWorkspaceStore(s => s.offline);
   const token = useSessionStore((state) => state.settings?.subToken ?? '');
   const loading = useSessionStore((state) => state.loading);
   const resetSubscriptionToken = useSessionStore((state) => state.resetSubscriptionToken);
@@ -54,9 +55,9 @@ export function SubscriptionSettings() {
   const confirmRotate = () => modals.openConfirmModal({
     title: t('subscription.reset'),
     children: <Text size="sm">{t('subscription.rotateConfirm')}</Text>,
-    labels: { confirm: t('common.confirm'), cancel: t('common.cancel') },
-    confirmProps: { color: 'red', h: 44 },
-    cancelProps: { h: 44 },
+    labels: { confirm: t('subscription.confirm'), cancel: t('common.cancel') },
+    confirmProps: { color: 'red' },
+    cancelProps: { 'data-autofocus': true },
     centered: true,
     onConfirm: () => void rotate(useWorkspaceStore.getState().revision),
   });
@@ -66,12 +67,12 @@ export function SubscriptionSettings() {
       <Stack gap="xl">
         <Stack gap="xs">
           <Text fw={600}>{t('subscription.token')}</Text>
-          <Group align="flex-end" wrap="nowrap">
+          <Group align="center" wrap="nowrap">
             <PasswordInput value={token} readOnly aria-label={t('subscription.token')} ff="monospace" flex={1}
-              styles={{ input: { minHeight: 44 }, innerInput: { minHeight: 42 } }}
-              visibilityToggleButtonProps={{ 'aria-label': t('subscription.toggleToken'), style: { minWidth: 44, minHeight: 44 } }} />
+              styles={{ input: { minHeight: 'var(--field)' }, innerInput: { minHeight: 'calc(var(--field) - 2px)' } }}
+              visibilityToggleButtonProps={{ 'aria-label': t('subscription.toggleToken'), style: { minWidth: 'var(--icon)', minHeight: 'var(--field)' } }} />
             <Tooltip label={t(clipboard.copied ? 'common.copied' : 'common.copy')}>
-              <ActionIcon size={44} color={clipboard.copied ? 'teal' : 'gray'} variant="light"
+              <ActionIcon color={clipboard.copied ? 'teal' : 'gray'} variant="light"
                 aria-label={t(clipboard.copied ? 'common.copied' : 'common.copy')} onClick={() => clipboard.copy(token)}>
                 {clipboard.copied ? <Check size={18} /> : <Copy size={18} />}
               </ActionIcon>
@@ -80,7 +81,7 @@ export function SubscriptionSettings() {
         </Stack>
         <Group justify="space-between" align="center" wrap="wrap">
           <Text fw={600}>{t('subscription.reset')}</Text>
-          <Button h={44} color="red" variant="light" loading={loading} leftSection={<RefreshCw size={17} />} onClick={confirmRotate}>
+          <Button color="red" variant="light" disabled={offline} loading={loading} leftSection={<RefreshCw size={17} />} onClick={confirmRotate}>
             {t('subscription.rotate')}
           </Button>
         </Group>

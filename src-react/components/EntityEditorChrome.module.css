@@ -1,0 +1,7 @@
+@media (prefers-reduced-motion: no-preference) {
+  .modePanel { animation: mode-fade 120ms ease-out; }
+}
+
+@keyframes mode-fade {
+  from { opacity: 0; }
+}

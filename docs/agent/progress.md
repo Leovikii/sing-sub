@@ -1,36 +1,84 @@
-# 当前进度（3.2.0-beta.9）
+# 当前进度（3.2.0-rc.1）
 
-[开发方案](./3.2.0-beta.9-plan.md) · [架构决策](./decisions.md) · [全局规范](./README.md)
+[开发方案](./3.2.0-rc.1-plan.md) · [架构决策](./decisions.md) · [全局规范](./README.md)
 
-**3.2.0-beta.9 开发与本地验收已关闭（`3.2.0` 正式版前最终测试版）。** 远程模板拉取（仅备份元数据参数）、前后端全面审计修复与性能优化、UI/可访问性统一与克制 GPU 动画、以及 `TEMP-COMPAT[B3-15]` 与遗留代码清退均已通过本地全量构建、单元/集成测试、Chromium 桌面/移动及 Firefox 桌面生产 E2E 与同产物 Worker 预检。云端 Worker 预算及外部真机项待验，未部署或发布。
+**`3.2.0-rc.1` 已完成 RC1-01～17 实现与本地验收。** 本版为预发布，未部署或发布。回滚基线为 `3.0.0`。
+
+## RC1-17 导出备份文案精简 · 本地完成
+
+[截图问题](./3.2.0-rc.1-ui-audit.md#补充审计--rc1-17) · [文案方案](./3.2.0-rc.1-plan.md)。删除重复标题和泛化提醒，按勾选合并安全与范围提示。关闭条件为中英文最多两条说明，无关提示随勾选消失，远程内容排除项明确，分组可访问，导出行为不变。
+
+## 第三轮界面复核 · RC1-16 本地完成
+
+[问题与测量](./3.2.0-rc.1-ui-audit.md#第三轮实测) · [双密度方案](./3.2.0-rc.1-plan.md#rc1-16-全局控件密度自适应)。本轮按输入能力统一主题尺寸，视口宽度独立决定布局。
+
+| 分项 | 状态 | 关闭条件 |
+| --- | --- | --- |
+| RC1-16a 分段控件偏高 | 本地完成 | 外观及编辑 / 预览与字段同高，紧凑 36 px、触控 44 px，选中背景内缩，边缘可点击 |
+| RC1-16b 全局输入密度 | 本地完成 | 主题、导航、表单、弹窗、卡片和编辑器统一尺寸来源，窄桌面、宽触屏、混合输入与回退均符合预期 |
+| RC1-16c 联动回归 | 本地完成 | 复测卡片换行、弹窗稳定、多选中心差 ≤1 px、键盘与触控目标。全量门禁通过，真机缺口单列 |
+
+**第三轮验收**　4180 本机预览复核 320 px 鼠标、1440 px 模拟触控。字段与分段外框分别为 36 / 44 px，选中块为 28 / 36 px。新回归覆盖上下边缘点击、卡片换行及页脚、窄屏工具栏、备份全选、混合、单选和清空。已修复无时间卡片页脚高度差，预览重开测试等待退出动画完成。合并重复动画后沿用原包体预算。两套词典各 279 项，键与占位符一致。混合指针热插拔、无指针回退、真机软键盘仍待设备验证。
+
+## 第二轮界面复核 · 本地完成
+
+[增量方案](./3.2.0-rc.1-plan.md) · [实测依据](./3.2.0-rc.1-ui-audit.md#第二轮实测)。本轮已获批，追加任务与首轮功能一起通过全量门禁。
 
 | 任务 | 状态 | 关闭条件 |
 | --- | --- | --- |
-| B9-01 远程模板拉取（后端/契约/备份） | 已通过单元与集成回归 | 模板复用 `editor.remoteSubscription`（共享 10 个自动刷新配额，禁节点专用字段），路由收敛为 `/api/assets/remote*`，新增 `worker/domain/subscription/template.ts` 与 `REMOTE_INVALID`（标准 JSON + 轻量 sing-box 结构校验，原样保留），JSON v3 `templates` 对称支持 `type: 'local' \| 'remote'` 且仅备份元数据参数（缺省兼容 `'local'`） |
-| B9-02 后端审计修复与性能优化 | 已通过单元与集成回归 | 完成 HKDF 密钥缓存与 `sourceLoader` 懒加载批读、`change()` 无变更跳过写入、`updatedAt` 更新、`retryCleanup` 清理孤立 `remote-checks` 与激活标记、DNS 缓存失败剔除与独立超时信号、IPv4 格式校验、`socketGet` 超时 rejection 与 chunk hex `.trim()`、Clash `hysteria2` `ports` 映射、`bindRemote` URL 校验、资产/配置体上限（2 MiB / 8 MiB）、`builder.ts` 标签去重与多规则、WebDAV 异常暂停与 CSP 清理；落地订阅缓存前置、`strict-json` 流式扫描、O(1) 资产查找与恢复 4 并发池 |
-| B9-03 前端审计修复与远程模板 UI | 已通过生产 E2E 回归 | 抽离 `UnsavedLeaveGuard` 补齐编辑器离开守卫，修复安全 `JSON.parse`、409 冲突、`busyRef` 并发锁与按按钮 loading、模板/节点加载解耦与 `AbortController`、无 body 请求省略 `Content-Type`；抽离 `ResourceEditorModal`，节点与模板统一远程源表单/预览缓存/刷新/解绑、卡片底栏错误徽章与备份说明 |
-| B9-04 UI 统一、体积优化与平衡动画 | 已通过生产 E2E 与体积预算 | 在 `theme.ts`/`App.tsx` 集中配置 `120ms`/`44px`/`centered` 默认值并补齐全部触控目标、移动端全屏 flex 布局与 `CodeEditor` `latte` 亮色主题；补齐 ≤ 150ms GPU 动画（路由/子 Tab、卡片悬停轻抬与点击轻压、排序 140ms、编辑/预览淡入、刷新图标旋转、`Collapse`、拖入高亮）并适配 `prefers-reduced-motion`；保持原预算阈值直接通过 |
-| B9-05 清退临时兼容与遗留代码 | 已清退，零残留 | 删除 5 个 `TEMP-COMPAT[B3-15]` 文件及全部过渡分支，合并 `readHead`/`loadHead`，更新 retention 测试并补充拒绝 v5/v1 head 测试，清理未标记遗留配置/错误码/冗余路由；代码、脚本与测试扫描 `TEMP-COMPAT` 零残留 |
-| B9-06 文档、版本升级与全量验收 | 本地通过，云端预算待验 | 升级 `3.2.0-beta.9`，同步双语 README 与运维文档，新增远程模板生产 E2E，通过 `verify:build`、Chromium/Firefox 生产 E2E 与同产物 `worker:check-bundle` |
+| RC1-13 卡片操作常显 | 本地完成 | 三类卡片均可直接操作，窄卡换行，44 px 目标，保留删除确认、更新锁与排序互斥 |
+| RC1-14 弹窗动态尺寸 | 本地完成 | 短表单自然收缩，长正文可滚动，编辑预览不跳动，底栏确认尺寸稳定 |
+| RC1-15 多选内部对齐 | 本地完成 | 单行中心差 ≤1 px，多行自然增高，明暗中英与键盘回归通过 |
 
-### Beta 9 验收证据（2026-12-28）
+**第二轮验收**　移除卡片操作菜单及对应文案。六档宽度覆盖直接操作、触控区和窄卡换行，保留更新、删除取消和排序测试。开发模式修正按钮提示与时间提示短暂重叠，定向复测 8 项通过。桌面弹窗改用内容高度与 80dvh 上限，切换时记录高度。Chromium、Firefox 增测单行中心偏差、多选换行、短表单收缩与超限滚动。4180 本机示例实测 1120×1440 时配置编辑与预览高度约 639 px，节点标签中心偏差 0.016 px。中英文亮暗抽查，未覆盖真机软键盘。
 
-- 删减长期逻辑：删除 5 个 `TEMP-COMPAT[B3-15]` 文件（`worker/infrastructure/r2/legacy-v5.ts`、`scripts/convert-v4.mjs`、`shared/schemas/sync-manifest.schema.ts`、`tests/integration/v5-migration.test.ts`、`tests/unit/convert-v4.test.ts`），移除 `r2-object-keys.ts` 的 `legacyRevision`、`r2-workspace-store.ts` 的 `MigrationPendingError`/`bootstrap`/`legacy`/`pending`、`r2-private-metadata-store.ts` 的 `finishMigration`、`workspace-metadata.ts` 的 `stripRetiredMetadata`/`isRecord` 及 `worker/routes/auth.ts`、`worker/index.ts` 过渡分支；清理 `tsconfig.worker.json` 失效路径、`vitest.config.ts` 无用 YAML 插件、`STORAGE_LIMIT_EXCEEDED` 未使用错误码、`router.tsx` 冗余 `about` 路由与 `public/_headers` CSP 遗留 `avatars.githubusercontent.com`。`git grep -n "TEMP-COMPAT" -- worker shared src src-react scripts tests` 零匹配。
-- 静态与自动化验证：Node 26.13.0，`npm run verify:build` 通过——`oxlint` 0 警告 0 错误（156 文件）、`check:licenses` 通过、三端 `tsc` 0 错误、32 个测试文件共 320 项单元与集成测试全部通过（含远程模板全生命周期/锁/备份 v3/孤立检查清理、订阅缓存前置跳过快照读取、`builder.ts` 标签去重与多规则、DNS 缓存剔除、`socketGet` 超时与 chunk trim、Clash `hysteria2` 端口跳跃、v1 head 与 v5 快照拒绝）。
-- 浏览器生产 E2E：Chromium 桌面与移动 77 项通过（含新增远程模板创建/预览/错误徽章/解绑用例；首次跑 3 条因 120ms 路由动画时机、`EntityEditorChrome` 320px 换行及 `SegmentedControl` 点击标签修复后复验全部通过；移动端按条件跳过仅桌面运行的 500 卡片排序），Firefox 桌面 16 项全部通过（沙箱外执行，因沙箱内 Firefox 启动挂起），合计 **93 项通过**。未跑 WebKit 独立回归。
-- 体积对照（gzip level 9，对比 Beta 8，未放宽任何前端阈值）：
-  - 主应用 JS：284.03 → **285.70 KiB**（预算 285.81 KiB，+1.67 KiB）
-  - CodeEditor：115.25 → **115.35 KiB**（预算 120.00 KiB，+0.10 KiB）
-  - 总 JS：399.27 → **401.05 KiB**（预算 405.81 KiB，+1.78 KiB）
-  - CSS：39.56 → **39.94 KiB**（预算 40.00 KiB，+0.38 KiB）
-  - 同产物 `npm run worker:check-bundle` 通过，Worker 上传体积 gzip 265.78 → **266.67 KiB**（+0.89 KiB，含远程模板与审计加固，已扣除 B3-15 退场收益）。未操作生产 R2，未部署或发布。
+## 首轮交付
 
-### Beta 9 补充修复 · WebDAV 通用兼容与非标 HTTPS 端口（2026-12-28）
+上一版本 `3.2.0-beta.9` 基线：App JS `285.69 / 285.81 KiB`、CodeEditor `115.35 / 120.00 KiB`、总 JS `401.05 / 405.81 KiB`、CSS `39.94 / 40.00 KiB`、Worker gzip `267.45 KiB`。
 
-- 统一以正文 SHA-256 指纹（`sha256:<hex>`，超限或无效 UTF-8 返回 `invalid:unreadable`）替代强 ETag 与 `If-Match`/`If-None-Match` 探测（`docs/agent/decisions.md` 已同步）；连接实测改用异长合法 JSON 闭环，`PUT` 前执行新鲜 `GET` 冲突核对、`PUT` 后执行回读校验（异常置 `uncertain` 暂停），旧 ETag 基线在下次同步通过业务比较自动迁移。
-- 泛化 `socketRequest`（动态 chunk 缓冲、任意方法/请求头与体、严格 HTTPS 与 CRLF 拦截），使非标 HTTPS 端口与公网裸 IP WebDAV 复用 `cloudflare:sockets`（`secureTransport: 'on'`）。
-- 仅 `GET` 安全跟随最多 3 跳 `301/302/303/307/308` 重定向（逐跳 `publicTarget` + `checkDNS` 且剥离 `Authorization`）；放宽 `Depth: 0` `href` 反代前缀与 `%XX` 解码校验；`DOMParser` 仅阻断 `error`/`fatalError`；`MKCOL 409` 报 `invalid`；失败分支接入 `logEvent` 脱敏诊断。
-- 验证通过（`3.2.0-beta.9` 保持开放，未部署）：`npm.cmd run verify:build`（`oxlint` 0 警告 0 错误、`check:licenses`、三端 `tsc`、32 个测试文件共 320 项单测/集成测试通过，App JS 285.69/285.81 KiB、CSS 39.94/40.00 KiB），`worker:check-bundle` gzip **267.45 KiB**。已用真实 OpenList WebDAV（Google Drive 后端）通过 `probe()` 读写删全闭环与只读 `version()` 实测（`PROPFIND 404 → MKCOL 201 → PROPFIND 207 → PUT 201 → GET 200 → PUT 204 → GET 200 → GET 200 → DELETE 204 → GET 404`，`probe` 12.4s、`version` 0.18s，未写入真实备份文件、未记录凭据/URL）；非标 HTTPS 端口真机待验。
+| 任务 | 状态 | 关闭条件 |
+| --- | --- | --- |
+| RC1-01 远程资源批量手动更新（后端/契约） | 本地完成 | `POST /api/assets/remote/refresh` 兼容单资产 `path` 并支持按 `kind: 'nodes' \| 'templates'` 批量手动更新；复用 `refreshRemote` 4 并发与单次 CAS，部分失败不回滚并写入 `lastErrorCode`，返回 `{ revision, summary }` |
+| RC1-02 远程资源手动更新前端整理与交互 | 本地完成 | 首轮使用单卡菜单（后续见 RC1-13）与弹窗内「立即更新」；当前 Tab 存在远程资产时在顶部工具栏显示「全部更新」次级按钮并防并发写；Toast 汇总区分更新/最新/部分失败/延迟，中英文对齐且 320px 无横向溢出 |
+| RC1-03 测试、版本升级与全量验收 | 本地完成 | 补齐单测、集成测试与生产 E2E；升级 `package.json` 与双语 README 徽章至 `3.2.0-rc.1`；通过 `npm run verify` 与同产物 `npm run worker:check-bundle` |
+
+## RC1 前端整改台账 · 本地完成
+
+[审计证据与弹窗路径](./3.2.0-rc.1-ui-audit.md) · [逐项修复方案](./3.2.0-rc.1-plan.md)。整改按 ADR-099、ADR-100 执行。下表保留验收标准，实际覆盖与环境边界见下方。
+
+| 任务 | 优先级 | 状态 | 关闭条件 |
+| --- | --- | --- | --- |
+| RC1-04 单层弹窗与焦点 | P0 | 本地完成 | 逐路径检查可见及可访问 dialog 最多一个，焦点圈唯一。Esc 只返回一步，取消零写入，焦点与草稿复原，401 恢复后不自动提交，冲突重审。 |
+| RC1-05 写入期间与草稿保护 | P0 | 本地完成 | 延迟响应期间不能产生未提交又被清除的修改。双击与 Enter 仅一次写入，失败恢复可编辑草稿，旧响应不得覆盖新文件或新修订。 |
+| RC1-06 错误脱敏与数据可信度 | P0 | 本地完成 | 用无敏感信息的标记注入异常，界面、通知与日志不回显。覆盖首载失败、离线、空库、重试、断线重连及写后重读失败，重试只读。 |
+| RC1-07 可访问性与编辑器键盘 | P0 | 本地完成 | 普通文字 ≥4.5∶1，交互目标 ≥44×44px。320px 查找替换可滚动、结果可见，首次 Esc 仅关查找，第二次遵循草稿保护。键盘焦点可见且不落到页面背景。 |
+| RC1-08 卡片自动单双列 | 布局约束 | 本地完成 | 三类列表各用至少三张卡覆盖五档宽度及超宽屏，第三张在双列时另起一行。侧栏收放、跨行拖拽和键盘重排保留顺序与草稿。 |
+| RC1-09 创建引导与表单反馈 | P1 | 本地完成 | 验证空白、已有、复制、无匹配、加载失败和输入无效，提示给出下一步。周期 72/168 小时关开不丢值，关闭后保存仍为手动。 |
+| RC1-10 操作层级与危险动作 | P1 | 本地完成 | 取消不写入，确认单次提交。断开保留远端文件，覆盖核对范围，重置提示旧链接失效。拒绝剪贴板权限时不显示成功且不泄露链接。 |
+| RC1-11 视觉、动效与双语一致性 | P2 | 本地完成 | 明暗、中英、长文本、错误换行与减少动效分别验证。两套词典键与占位符匹配，过渡 ≤150ms，禁用态可辨。 |
+| RC1-12 回归与测试夹具 | 验收 | 本地完成 | 开发和生产模式各复测离线与冲突，补齐上述交互证据。使用隔离数据，真实设备和外部实测继续单列，最终走 RC1-03。 |
+
+**审计基线**　开发模式 Chromium 75 通过、1 跳过，WebDAV 重试用例桌面与移动各失败 1 项，当前源码临时生产构建定向复测 2 项均通过。补查复现多层弹窗、Esc 连带关闭、保存期间可继续修改及合成错误回显。中英词典各 266 项，键和占位符一致。上述均为修复前记录。
+
+## RC1 本地验收记录
+
+**审阅后调整（RC1-04、05、10）**　配置、资源和 WebDAV 设置的未保存确认改为底栏原位操作，继续编辑或 Esc 撤销退出。配置与资源预览复用取消、保存及原校验。补测预览直接提交、窗口尺寸不变、焦点和输入恢复。320 px 英文暗色实测底栏单行。再次运行全量 verify 与同产物 Worker dry-run 通过，下表为最终构建。
+
+- **RC1-01～02**　`tests/integration/remote-nodes.test.ts` 核对单项兼容、类型互斥、手动周期、空批、无变化、部分失败、预算延后和修订冲突。浏览器检查当前分类入口、排序时隐藏、防重复提交、汇总与失败徽章。
+- **RC1-04～06**　`tests/e2e/react.smoke.spec.ts` 与 `tests/unit/react-stores.test.ts` 覆盖草稿离开、单层确认、会话恢复、冲突、延迟写入、脱敏、断线及读失败重试。开发模式复查修复了通知透明区域拦截点击的问题。
+- **RC1-07～08**　配置、节点、模板各三张卡，320/390/412/768/1440/1920 px 检查无横向溢出、第三张回到首列，保留拖拽与键盘排序回归。320 px 查找框与关闭按钮重叠已修正，补测触控区、边界及 Esc。亮色主按钮和危险按钮白字对比度分别约 4.62∶1、4.51∶1。
+- **RC1-09～11**　复测创建、复制、远程周期、恢复预览、断开、Token 确认及剪贴板失败反馈。首轮两套词典各 277 项，键与占位符一致。检查中英明暗布局、减少动效及 320 px 英文暗色工具栏。以上为浏览器回归与重点抽查，未做全量读屏器或真机认证。
+- **RC1-12**　WebDAV 离线夹具改为重试前持续离线，避免开发模式 StrictMode 再次读取误报成功。开发模式定向复测离线与冲突，生产构建执行全套。Windows 沙箱阻止 Firefox 启动，在本机重跑全量门禁，首轮 Firefox 16 项均通过。
+- **RC1-03**　Node 26.13.1，`npm run verify` 通过 lint、许可证、类型检查、32 文件共 324 项单元及集成测试、构建、预算与生产 E2E（第三轮 Chromium 桌面 45、移动 44、Firefox 19 通过，移动端跳过仅桌面执行的 500 卡用例）。同一 dist 执行 `npm run worker:check-bundle` 通过，Worker gzip 267.68 KiB，仅 dry-run。版本、锁文件和双语徽章已同步。
+
+| gzip KiB | RC1 实测 | 预算 |
+| --- | ---: | ---: |
+| App JS | 288.44 | 289.00 |
+| CodeEditor | 115.40 | 120.00 |
+| 总 JS | 403.84 | 405.81 |
+| CSS | 40.24 | 40.25 |
+
+单层弹窗、离线恢复、批量反馈和窄屏样式使 App JS 与 CSS 分别比 Beta 9 增加 2.75 和 0.30 KiB。未新增运行依赖。将这两项上限从 285.81、40.00 调至 289.00、40.25 KiB，编辑器与总 JS 上限保持不变。
 
 ## 结转待验 · 外部实测
 
@@ -43,24 +91,12 @@
 | B3-13/14 浏览器 | Safari 真机核对下载、编辑、选择文件、预览、删除确认、取消和恢复，覆盖断网与失效来源 |
 | B3-15 迁移与回退 | 按[升级指南](../operations/workspace-upgrade.md)先验证完整 v5 独立归档与匹配代码、密钥可回退（须经 `3.2.0-beta.8` 迁移），再验目标实例唯一 v6 起点、私有收尾、内容与元数据、原订阅、手动与定时刷新、备份往返、保存及历史恢复与保留。回退前另存新修改，生产操作另需明确授权 |
 | B7-05 云端预算 | 隔离 Cloudflare Worker 实测含订阅刷新、远程模板与 WebDAV 同步的 10 ms CPU 预算、峰值内存与真实超时 |
+| B9 WebDAV 非标端口 | 实测非标 HTTPS 端口 WebDAV 经 `cloudflare:sockets` 完成读写删闭环与同步 |
 
 ## 3.2.0 正式版清退台账
 
-登记格式为 `TEMP-COMPAT[任务号][remove-before=3.2.0]`。以下路径以仓库根目录为准，R2 模块位于 `worker/infrastructure/r2/`。每次切换 Beta / RC 必须结转未清项。清退后登记验证结果和对应提交。
-
-| 任务 | 过渡逻辑及定位 | 清退条件 | 状态 |
-| --- | --- | --- | --- |
-| B3-15 | `legacy-v5.ts` 整体、`worker/lib/workspace-metadata.ts` 的 stripRetiredMetadata 与专用 isRecord | v5 及退役字段完成转换 | **已清退（Beta 9）**，文件与导出已删除，扫描零残留 |
-| B3-15 | `r2-object-keys.ts` legacyRevision、`r2-workspace-store.ts` 的 MigrationPendingError、LoadedHead、bootstrap、readHead/readCurrent、loadHead/loadRevisionDocument 过渡分支，`worker/routes/auth.ts` 初始化与 `worker/index.ts` Cron 保护 | 确认 v6 起点与归档回退 | **已清退（Beta 9）**，合并 `readHead`，补充 v1 head / v5 快照拒绝测试 |
-| B3-15 | `r2-private-metadata-store.ts` finishMigration、`tests/integration/v5-migration.test.ts` 含内联夹具 | 目标实例私有对象清理、订阅与刷新验收 | **已清退（Beta 9）**，方法与测试文件已删除 |
-| B3-15 | `scripts/convert-v4.mjs`、`shared/schemas/sync-manifest.schema.ts`、`tests/unit/convert-v4.test.ts` 含内联夹具 | 完成旧仓库导出与恢复 | **已清退（Beta 9）**，脚本/Schema/测试已删除，运维文档已指引经 Beta 8 过渡 |
-| B3-16 | 旧设置接口 | 旧请求安全拒绝 | 未引入，已验证 |
-| B4-02 | `TEMP-COMPAT[B4-02][remove-before=3.2.0]`（原 MD v1 读取、排序适配及专用测试夹具） | 切换 JSON v3 时一并清退 | **已清退（Beta 8）**，全仓扫描零残留，保留未知版本拒绝测试 |
+登记格式为 `TEMP-COMPAT[任务号][remove-before=3.2.0]`。Beta 期间登记的 `B3-15`（v4/v5 迁移与转换脚本）、`B3-16`（旧设置接口，未引入）与 `B4-02`（MD v1 兼容）已于 Beta 8–9 全部清退并扫描零残留；后续若新增过渡代码再行登记。
 
 - [ ] 完整归档已在隔离环境验证恢复，目标工作区迁移和收尾已验收（外部实例实测项）。
 - [x] 过渡实现、调用点、开关、专用测试和夹具已清除，以上各项已核销或确认未引入。
 - [x] 正式版标记扫描零残留，复查旧入口和构建产物，现行格式回归、全量验证及 Worker dry-run 通过。
-
-- [ ] 完整归档已在隔离环境验证恢复，目标工作区迁移和收尾已验收。
-- [ ] 过渡实现、调用点、开关、专用测试和夹具已清除，以上各项已核销或确认未引入。
-- [ ] 正式版标记扫描零残留，复查旧入口和构建产物，现行格式回归、全量验证及 Worker dry-run 通过。
