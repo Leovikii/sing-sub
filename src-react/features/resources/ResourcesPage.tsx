@@ -1,11 +1,11 @@
 import {
   Badge, Box, Button, Center, Code, Collapse, EmptyState, Group, Loader,
-  Modal, ScrollArea, SegmentedControl, Select, Stack, Switch, Text, Textarea, TextInput, Tooltip,
+  Modal, ScrollArea, SegmentedControl, Select, Stack, Switch, Text, TextInput, Tooltip,
 } from '@mantine/core';
 import { useDebouncedValue, useMediaQuery } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
-import { Boxes, Clock, Cloud, HardDrive, Plus, RefreshCw, Save } from 'lucide-react';
+import { Boxes, Clock, Cloud, HardDrive, Plus, RefreshCw } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod/mini';
 import { useTranslation } from 'react-i18next';
@@ -45,6 +45,8 @@ const emptyKeyByType: Record<ResourceType, string> = {
 
 interface EditorState {
   requestId: number;
+  failed?: boolean;
+  reading?: boolean;
   file: AssetSummary & { isNew?: boolean };
   name: string;
   note: string;
@@ -66,13 +68,24 @@ interface EditorState {
   conversionError?: string;
 }
 
-function safeParseObject(raw: string): Record<string, unknown> {
+function safeParseObject(raw: string) {
   try {
     const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
   } catch {
-    return {};
+    return undefined;
   }
+}
+
+function remoteFields(editor: EditorState) {
+  const opening = !editor.file.isNew && !editor.sha;
+  const bound = opening ? editor.file.remoteSubscription : editor.metadata?.editor?.remoteSubscription;
+  const remote = opening ? !!bound : !!editor.remote;
+  const prefix = editor.prefix ?? bound?.tagPrefix ?? '';
+  const hours = editor.hours ?? bound?.intervalHours ?? 24;
+  const link = editor.url?.trim() ?? '';
+  const changedUrl = link === (editor.originalUrl ?? '') ? undefined : link;
+  return { opening, bound, remote, prefix, hours, link, changedUrl };
 }
 
 function RemoteSummary({ value, type }: { value: RemoteSubscription; type: ResourceType }) {
@@ -103,7 +116,7 @@ function ResourceEditorModal({
   files: AssetSummary[];
   step?: DialogStep;
   saving: boolean;
-  onPatch: (fields: Partial<EditorState> | ((current: EditorState) => EditorState)) => void;
+  onPatch: (fields: Partial<EditorState>) => void;
   onClose: () => void;
   onSave: (editor: EditorState) => Promise<void>;
   onUpdate: (file: AssetSummary) => Promise<void>;
@@ -114,16 +127,11 @@ function ResourceEditorModal({
   const mobile = useMediaQuery('(max-width: 48em)');
   const size = useEditorSize(mobile);
   const offline = useWorkspaceStore(s => s.offline);
-  const bound = editor.metadata?.editor?.remoteSubscription;
-  const remote = !!editor.remote;
+  const { opening, bound, remote, prefix, hours, link, changedUrl } = remoteFields(editor);
   const importing = editor.paste !== undefined;
-  const hours = editor.hours ?? bound?.intervalHours ?? 24;
-  const prefix = editor.prefix ?? bound?.tagPrefix ?? '';
-  const link = editor.url?.trim() ?? '';
-  const changedUrl = link === (editor.originalUrl ?? '') ? undefined : link;
   const sourceChanged = changedUrl !== undefined || (type === 'node' && prefix !== (bound?.tagPrefix ?? ''));
   const previewKey = `${link}\0${type === 'node' ? prefix : ''}`;
-  const dirty = Boolean(
+  const dirty = !opening && Boolean(
     (!editor.file.isNew && remote !== !!bound) ||
     (remote && (sourceChanged || hours !== (bound?.intervalHours ?? 24))) ||
     editor.paste ||
@@ -150,50 +158,46 @@ function ResourceEditorModal({
     basename(file.path).toLowerCase() === name.toLowerCase());
   const invalidUrl = !!link && !subscriptionUrl.safeParse(link).success;
   const valid = validName && !nameTaken && (remote ? !invalidUrl && !!link : editor.content === validatedContent && !jsonError && !editor.paste);
-  const opening = Boolean(!editor.file.isNew && !editor.sha);
+  const [localEditor, setLocalEditor] = useState(editor.mode === 'edit');
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!opening || editor.failed) return;
+    const timer = setTimeout(() => setSlow(true), 150);
+    return () => { clearTimeout(timer); setSlow(false); };
+  }, [opening, editor.failed]);
 
   const cancelPaste = () => onPatch({ paste: undefined, conversionError: undefined });
-  const paste = importing ? {
-    title: t('remote.paste'), cancel: cancelPaste,
-    body: <Stack>
-      <Textarea data-autofocus label={t('remote.links')} rows={6} value={editor.paste} disabled={saving}
-        error={editor.conversionError ? t(editor.conversionError) : undefined}
-        onChange={event => onPatch({ paste: event.currentTarget.value, conversionError: undefined })} />
-      <Group justify="flex-end">
-        <Button variant="subtle" disabled={saving} onClick={cancelPaste}>{t('common.cancel')}</Button>
-        <Button loading={saving} disabled={!editor.paste?.trim() || editor.content !== validatedContent || !!jsonError}
-          onClick={() => void onConvert(editor)}>{t('remote.convert')}</Button>
-      </Group>
-    </Stack>,
-  } : undefined;
+  const loading = <Center h={remote ? 120 : '52dvh'} flex="1 1 auto" mih={0}>
+    {(!opening || slow) && <Loader role="status" aria-label={t('common.loading')} />}
+  </Center>;
 
   return (
-    <WorkflowModal dirty={dirty} busy={saving} mobile={mobile} onClose={onClose} step={step ?? paste}
+    <WorkflowModal draft={editor} dirty={dirty} busy={saving} mobile={mobile} onClose={onClose} step={step} onCancel={importing ? cancelPaste : undefined}
       title={`${t(titleKeyByType[type])} ${editor.name || t(editor.file.isNew ? 'assets.newFile' : 'common.untitled')}`}>
-      {(requestClose, exitActions) => (
-          <Box ref={size.ref} h={size.height} mah={size.maxHeight} mih={0} style={{ display: 'flex', flexDirection: 'column' }}>
+      {(footer) => (
+          <Box h={size.height} mah={size.maxHeight} mih={0} style={{ display: 'flex', flexDirection: 'column' }}>
             <EntityEditorHeader
-              mode={opening ? 'preview' : editor.mode} kind={t(titleKeyByType[type])}
+              mode={editor.mode} kind={t(titleKeyByType[type])}
               name={editor.name || t(editor.file.isNew ? 'assets.newFile' : 'common.untitled')}
               note={editor.note} nameLabel={t('common.name')} noteLabel={t('common.note')}
               closeLabel={t('common.close')}
               nameInputProps={{
-                value: editor.name, disabled: saving,
+                value: editor.name, disabled: opening || saving || importing,
                 error: nameTaken ? t('assets.duplicateName') : name && !validName ? t('assets.invalidName') : null,
                 onChange: (event) => onPatch({ name: event.currentTarget.value }),
               }}
               noteInputProps={{
-                value: editor.note, disabled: saving,
+                value: editor.note, disabled: opening || saving || importing,
                 onChange: (event) => onPatch({ note: event.currentTarget.value }),
               }}
             />
             <Modal.Body flex="1 1 auto" mih={0} style={{ display: 'flex', flexDirection: 'column' }}>
               <Stack gap="md" flex="1 1 auto" mih={0}>
                 {!editor.file.isNew && <ResourceTime value={editor.file.updatedAt} full />}
-                {!opening && <Group wrap="nowrap" mih="var(--field)">
+                <Group wrap="nowrap" mih="var(--field)">
                   <Select styles={inputStyles} flex={1} miw={0}
                     aria-label={t(type === 'node' ? 'remote.source' : 'remote.templateSource')}
-                    allowDeselect={false} disabled={saving || editor.mode === 'preview'}
+                    allowDeselect={false} disabled={opening || importing || saving || editor.mode === 'preview'}
                     value={remote ? 'remote' : 'local'}
                     data={[
                       { value: 'local', label: t(type === 'node' ? 'remote.local' : 'remote.localTemplate') },
@@ -201,17 +205,17 @@ function ResourceEditorModal({
                     ]}
                     onChange={value => onPatch({ remote: value === 'remote', conversionError: undefined, preview: undefined, previewKey: undefined })} />
                   {type === 'node' && !remote && editor.mode === 'edit' && (
-                    <Button variant="light" disabled={saving || editor.content !== validatedContent || !!jsonError} onClick={() => onPatch({ paste: '' })}>
+                    <Button variant="light" disabled={opening || importing || saving || editor.content !== validatedContent || !!jsonError} onClick={() => onPatch({ paste: '' })}>
                       {t('remote.paste')}
                     </Button>
                   )}
-                </Group>}
+                </Group>
                 <SegmentedControl style={{ flexShrink: 0 }}
                   fullWidth data-testid="resource-mode-control"
                   value={editor.mode}
-                  disabled={opening || saving}
+                  disabled={opening || importing || editor.reading || saving}
                   onChange={mode => {
-                    size.lockHeight();
+                    if (mode === 'edit') setLocalEditor(true);
                     if (mode === 'edit' && bound && editor.originalUrl === undefined) {
                       void onReopen(editor.file);
                     } else if (mode === 'preview' && remote && sourceChanged && editor.previewKey !== previewKey) {
@@ -224,59 +228,71 @@ function ResourceEditorModal({
                     value: 'preview', label: t('common.preview'), disabled: remote && (invalidUrl || (!link && editor.mode === 'edit')),
                   }]}
                 />
-                {opening || (remote && saving && editor.mode === 'preview') ? (
-                  <Center h={remote ? 120 : '52dvh'} flex="1 1 auto" mih={0} role="status" aria-label={t('common.loading')}><Loader /></Center>
-                ) : (
-                  <Box key={editor.mode} className={classes.modePanel} flex="1 1 auto" mih={0}
+                {opening && !(remote && editor.mode === 'edit') ? loading : (
+                  <Box className={classes.modePanel} flex="1 1 auto" mih={0}
                     style={{ display: 'flex', flexDirection: 'column' }}>
-                    {editor.mode === 'edit' ? remote ? (
-                      <Stack mih={0} style={{ overflowY: 'auto' }}>
+                    {editor.mode === 'edit' && remote && (
+                      <Stack mih={0} aria-busy={opening} style={{ overflowY: 'auto', position: 'relative' }}>
+                        {slow && opening && <Box role="status" aria-label={t('common.loading')} pos="absolute" inset={0}
+                          style={{ background: 'var(--mantine-color-body)', zIndex: 1 }}>
+                          <Stack>{Array.from({ length: (hours ? 3 : 2) + Number(type === 'node') }, (_, i) =>
+                            <Box key={i} h="var(--field)" bg="var(--mantine-color-default-hover)" />)}</Stack>
+                        </Box>}
                         <TextInput styles={inputStyles} type="url" autoComplete="off" aria-required
                           error={invalidUrl ? t('remote.REMOTE_URL') : !link && editor.originalUrl === null ? t('remote.REMOTE_CREDENTIAL') : undefined}
-                          label={t(type === 'node' ? 'remote.url' : 'remote.templateUrl')} disabled={saving}
+                          label={t(type === 'node' ? 'remote.url' : 'remote.templateUrl')} disabled={opening || saving}
                           placeholder="https://"
                           value={editor.url ?? ''} onChange={event => onPatch({ url: event.currentTarget.value, conversionError: undefined, preview: undefined, previewKey: undefined })} />
-                        <Switch styles={{ body: { minHeight: 'var(--field)', alignItems: 'center' } }} label={t('remote.auto')} checked={!!hours} disabled={saving} mih="var(--field)"
+                        <Switch styles={{ body: { minHeight: 'var(--field)', alignItems: 'center' } }} label={t('remote.auto')} checked={!!hours} disabled={opening || saving} mih="var(--field)"
                           onChange={event => onPatch(event.currentTarget.checked ? { hours: editor.lastPeriod ?? 24 } : { hours: 0, lastPeriod: hours })} />
                         <Collapse expanded={!!hours} transitionDuration={120}>
-                          <Select styles={inputStyles} label={t('remote.period')} disabled={saving} value={String(hours || 24)} allowDeselect={false}
+                          <Select styles={inputStyles} label={t('remote.period')} disabled={opening || saving} value={String(hours || 24)} allowDeselect={false}
                             data={([24, 72, 168] as const).map(value => ({
                               value: String(value), label: t(value === 24 ? 'remote.daily' : value === 72 ? 'remote.threeDays' : 'remote.week'),
                             }))}
                             onChange={value => onPatch({ hours: Number(value ?? 24) as RemoteSubscription['intervalHours'] })} />
                         </Collapse>
                         {type === 'node' && (
-                          <TextInput styles={inputStyles} label={t('remote.prefix')} value={prefix} maxLength={128} disabled={saving}
+                          <TextInput styles={inputStyles} label={t('remote.prefix')} value={prefix} maxLength={128} disabled={opening || saving}
                             onChange={event => onPatch({ prefix: event.currentTarget.value, conversionError: undefined, preview: undefined, previewKey: undefined })} />
                         )}
                         {editor.conversionError && <Text role="alert" size="sm" c="red">{t(editor.conversionError)}</Text>}
                         {bound && <RemoteSummary value={bound} type={type} />}
                       </Stack>
-                    ) : (
-                      <Suspense fallback={<Center h={remote ? 120 : '52dvh'} flex="1 1 auto" mih={0} role="status" aria-label={t('common.loading')}><Loader /></Center>}>
-                        <CodeEditor
-                          ariaLabel={t('assets.jsonEditor')} value={editor.content} fullHeight={mobile}
-                          onChange={(content) => onPatch({ content })}
+                    )}
+                    {!remote && localEditor && <div style={{ display: editor.mode === 'edit' ? 'contents' : 'none' }}>
+                      <Suspense fallback={loading}>
+                        <CodeEditor ariaLabel={t('assets.jsonEditor')} value={editor.content} fullHeight={mobile}
+                          paste={editor.paste === undefined ? undefined : {
+                            value: editor.paste, error: editor.conversionError,
+                            change: paste => onPatch({ paste, conversionError: undefined }),
+                          }}
+                          onChange={content => onPatch({ content })}
                         />
                       </Suspense>
-                    ) : (
-                      <ScrollArea styles={editorScrollStyles} h={remote ? undefined : '52dvh'} flex="1 1 auto" mih={0} type="auto">
-                        <Code block mih={remote ? 'min(16rem, 32dvh)' : undefined} aria-label={t('assets.previewJson')}>{remote ? editor.preview ?? editor.originalContent : editor.content}</Code>
+                    </div>}
+                    {editor.mode === 'preview' && (
+                      <ScrollArea {...size.viewport('preview')} styles={editorScrollStyles} flex="1 1 auto" mih={0} type="auto">
+                        <Code block aria-label={t('assets.previewJson')}>{remote ? editor.preview ?? editor.originalContent : editor.content}</Code>
                       </ScrollArea>
                     )}
                   </Box>
                 )}
                 {!remote && !opening && editor.mode === 'edit' && jsonError && editor.content === validatedContent &&
                   <Text role="alert" size="sm" c="red">{t(jsonError)}</Text>}
-                {exitActions ?? <Group justify="flex-end" gap={4}>
-                  {remote && bound && editor.mode === 'edit' && (
-                    <Button px="xs" mr="auto" variant="light" disabled={offline || dirty || saving} onClick={() => void onUpdate(editor.file)}>{t('remote.update')}</Button>
-                  )}
-                  <Button px="xs" type="button" variant="subtle" onClick={requestClose}>
-                    {t('common.cancel')}
-                  </Button>
-                  <Button px="xs" leftSection={<Save size={17} />} loading={saving} disabled={offline || opening || !dirty || !valid} onClick={() => void onSave(editor)}>{t('common.save')}</Button>
-                </Group>}
+                {footer(importing ? {
+                  label: t('remote.convert'), compact: true, disabled: !editor.paste?.trim() || editor.content !== validatedContent || !!jsonError,
+                  apply: () => void onConvert(editor),
+                } : editor.failed ? {
+                  label: t('common.retry'), compact: true, apply: () => void onReopen(editor.file), extra: t('assets.loadFailed'),
+                } : {
+                  disabled: offline || opening || !dirty || !valid,
+                  apply: () => void onSave(editor),
+                  extra: editor.reading || (saving && remote) ? <Loader size="sm" role="status" aria-label={t('common.loading')} />
+                    : remote && bound && editor.mode === 'edit' ?
+                      <Button px="xs" variant="light" disabled={opening || offline || dirty || saving} onClick={() => void onUpdate(editor.file)}>{t('remote.update')}</Button>
+                    : type === 'template' && bound && !remote && <Text size="sm">{t('remote.detachTemplate')}</Text>,
+                })}
               </Stack>
             </Modal.Body>
           </Box>
@@ -357,7 +373,8 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
 
   const openFile = useCallback(async (file: AssetSummary, mode: 'edit' | 'preview' = 'edit', reload = false) => {
     const requestId = ++editorRequest.current;
-    if (!reload) setEditor({ requestId, file, name: basename(file.path), note: file.note, content: '', originalContent: '', originalNote: file.note, sha: null, mode });
+    if (reload) setEditor(current => current && { ...current, reading: true, failed: false });
+    else setEditor({ requestId, file, name: basename(file.path), note: file.note, content: '', originalContent: '', originalNote: file.note, sha: null, mode });
     try {
       const data = await api.getFile(file.path, mode === 'edit');
       const note = data.metadata?.note ?? file.note;
@@ -368,7 +385,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
       });
     } catch (error) {
       if (editorRequest.current !== requestId) return;
-      setEditor(current => reload && current ? { ...current, requestId } : null);
+      setEditor(current => current && { ...current, requestId, reading: false, failed: !current.sha });
       if (isSessionInterruption(error)) return;
       if (error instanceof ApiClientError && error.status === 404) void refresh();
       notifications.show({ color: 'red', message: t('assets.loadFailed') });
@@ -384,11 +401,8 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
     });
   };
 
-  const patchEditor = useCallback((fields: Partial<EditorState> | ((current: EditorState) => EditorState)) => {
-    setEditor(current => {
-      if (!current) return current;
-      return typeof fields === 'function' ? fields(current) : { ...current, ...fields };
-    });
+  const patchEditor = useCallback((fields: Partial<EditorState>) => {
+    setEditor(current => current && { ...current, ...fields });
   }, []);
 
   const closeEditor = useCallback(() => { editorRequest.current += 1; setEditor(null); }, []);
@@ -396,7 +410,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
   const conflict = useCallback((reload: () => void) => {
     if (!editor) return confirmRevisionReload(t, reload);
     setStep({
-      title: t('common.conflictTitle'), body: t('common.conflictMessage'), confirm: t('common.reload'),
+      body: t('common.reloadLoss'), confirm: t('common.reload'),
       cancel: () => setStep(undefined), apply: () => { setStep(undefined); reload(); },
     });
   }, [editor, t]);
@@ -448,19 +462,15 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
 
   const convert = useCallback(async (active: EditorState) => {
     if (writePending.current) return;
-    const bound = active.metadata?.editor?.remoteSubscription;
-    const remote = !!active.remote;
-    const prefix = active.prefix ?? bound?.tagPrefix ?? '';
-    const link = active.url?.trim() ?? '';
-    const changedUrl = link === (active.originalUrl ?? '') ? undefined : link;
+    const { bound, remote, prefix, link, changedUrl } = remoteFields(active);
     const previewKey = `${link}\0${type === 'node' ? prefix : ''}`;
     writePending.current = true;
     setSaving(true);
     try {
-      patchEditor(remote ? { mode: 'preview', preview: undefined, previewKey: undefined, conversionError: undefined } : { conversionError: undefined });
+      patchEditor({ conversionError: undefined });
       if (remote && type === 'template') {
         const result = await api.previewRemoteTemplate({ path: bound ? active.file.path : undefined, url: changedUrl });
-        patchEditor({ preview: JSON.stringify(result.content, null, 2), previewKey });
+        patchEditor({ mode: 'preview', preview: JSON.stringify(result.content, null, 2), previewKey });
         return;
       }
       const result = await api.previewRemote(remote
@@ -477,9 +487,9 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
           ? { ...current, content, paste: undefined } : current);
         return;
       }
-      const old = safeParseObject(active.originalContent);
+      const old = safeParseObject(active.originalContent) ?? {};
       const content = JSON.stringify({ ...old, inbounds: Array.isArray(old.inbounds) ? old.inbounds : [], outbounds: result.outbounds }, null, 2);
-      patchEditor({ preview: content, previewKey });
+      patchEditor({ mode: 'preview', preview: content, previewKey });
     } catch (error) {
       const conversionError = error instanceof ApiClientError && error.code.startsWith('REMOTE_') ? 'remote.' + error.code : undefined;
       patchEditor({ mode: 'edit', preview: undefined, previewKey: undefined, conversionError });
@@ -492,13 +502,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
 
   const persistResource = useCallback(async (active: EditorState) => {
     if (writePending.current) return;
-    const bound = active.metadata?.editor?.remoteSubscription;
-    const remote = !!active.remote;
-    const hours = active.hours ?? bound?.intervalHours ?? 24;
-    const prefix = active.prefix ?? bound?.tagPrefix ?? '';
-    const link = active.url?.trim() ?? '';
-    const changedUrl = link === (active.originalUrl ?? '') ? undefined : link;
-
+    const { bound, remote, prefix, hours, changedUrl } = remoteFields(active);
     const expected = active.sha ?? useWorkspaceStore.getState().revision;
     if (!expected) {
       notifications.show({ color: 'red', message: t('workspace.revisionMissing') });
@@ -528,7 +532,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
             oldPath: rename ? active.file.path : undefined,
           });
       const accepted = acceptWorkspace(expected, result.revision, result.state);
-      if (editorRequest.current === active.requestId) closeEditor();
+      if (editorRequest.current === active.requestId) { setStep(undefined); closeEditor(); }
       notifications.show({ color: 'green', message: t('assets.saved') });
       if (accepted) await refresh();
       else await reloadWorkspace();
@@ -553,18 +557,25 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
   const save = useCallback(async (active: EditorState) => {
     if (writePending.current) return;
     const bound = active.metadata?.editor?.remoteSubscription;
-    if (active.remote && !bound) {
-      const edited = active.originalContent !== active.content;
+    if (active.remote && (!bound || active.content !== active.originalContent)) {
       const old = safeParseObject(active.originalContent);
-      const hasExisting = type === 'node'
-        ? Boolean((Array.isArray(old.outbounds) && old.outbounds.length) || active.originalContent.trim().startsWith('[') || 'tag' in old)
-        : Object.keys(old).length > 0;
-      if (edited || hasExisting) {
+      const next = safeParseObject(active.content);
+      const edited = active.originalContent !== active.content;
+      // Binding keeps the server's inbounds, not unsaved local edits.
+      const local = ({ outbounds: _, ...rest }: Record<string, unknown>) => JSON.stringify(rest);
+      if (edited && (bound || !next || !old || type === 'node' &&
+        (!nodeSetSchema.safeParse(next).success || local(old) !== local(next)))) {
+        notifications.show({ color: 'yellow', message: t('remote.saveLocal') });
+        return;
+      }
+      const replaces = [old, next].some(value => !value || (type === 'node'
+        ? !!(Array.isArray(value.outbounds) && value.outbounds.length) || 'tag' in value
+        : Object.keys(value).length > 0));
+      if (!bound && replaces) {
         setStep({
-          title: t(type === 'node' ? 'remote.remote' : 'remote.remoteTemplate'),
-          body: <Text style={{ overflowWrap: 'anywhere' }}>{active.name} {t(type === 'node' ? 'remote.overwrite' : 'remote.templateOverwrite')}</Text>,
-          confirm: t('remote.confirm'), cancel: () => setStep(undefined),
-          apply: () => { setStep(undefined); void persistResource(active); },
+          body: t(type === 'node' ? 'remote.overwrite' : 'remote.templateOverwrite'),
+          confirm: t('common.replace'), cancel: () => setStep(undefined),
+          apply: () => void persistResource(active),
         });
         return;
       }
@@ -676,7 +687,7 @@ export function ResourcesPage({ type }: { type: ResourceType }) {
           onSave={save}
           onUpdate={update}
           onConvert={convert}
-          onReopen={(file) => openFile(file)}
+          onReopen={(file) => openFile(file, editor.failed ? editor.mode : 'edit', true)}
         />
       )}
     </>

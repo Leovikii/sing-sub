@@ -1,4 +1,4 @@
-import { ActionIcon, Group, Paper, Tooltip, useComputedColorScheme } from '@mantine/core';
+import { ActionIcon, Group, Paper, Textarea, Tooltip, useComputedColorScheme } from '@mantine/core';
 import { defaultKeymap, history, historyKeymap, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { json, jsonParseLinter } from '@codemirror/lang-json';
 import { bracketMatching } from '@codemirror/language';
@@ -19,6 +19,7 @@ interface CodeEditorProps {
   onChange: (value: string) => void;
   ariaLabel: string;
   fullHeight?: boolean;
+  paste?: { value: string; error?: string; change: (text: string) => void };
 }
 
 function editorPhrases(language: string): Record<string, string> {
@@ -51,9 +52,10 @@ function formatDocument(view: EditorView) {
   }
 }
 
-export default function CodeEditor({ value, onChange, ariaLabel, fullHeight }: CodeEditorProps) {
+export default function CodeEditor({ value, onChange, ariaLabel, fullHeight, paste }: CodeEditorProps) {
   const { t, i18n } = useTranslation();
   const colorScheme = useComputedColorScheme('light');
+  const importing = !!paste;
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
@@ -162,43 +164,53 @@ export default function CodeEditor({ value, onChange, ariaLabel, fullHeight }: C
     }
   }, [ariaLabel]);
 
+  useEffect(() => {
+    if (!importing) return;
+    return () => { viewRef.current?.focus(); };
+  }, [importing]);
+
   return (
-    <div className={fullHeight ? `${classes.root} ${classes.fullHeight}` : classes.root} data-testid="code-editor-shell">
-      <Paper radius={0} px="xs" py={4} className={classes.toolbar} data-testid="code-editor-toolbar">
-        <Group gap={4} wrap="wrap" onMouseDown={event => event.preventDefault()}>
-          <Tooltip label={t('common.undo')}>
-            <ActionIcon variant="subtle" aria-label={t('common.undo')} disabled={!historyState.undo}
-              onClick={() => viewRef.current && undo(viewRef.current)}
-            >
-              <Undo2 size={17} />
-            </ActionIcon>
-          </Tooltip>
-          <Tooltip label={t('common.redo')}>
-            <ActionIcon variant="subtle" aria-label={t('common.redo')} disabled={!historyState.redo}
-              onClick={() => viewRef.current && redo(viewRef.current)}
-            >
-              <Redo2 size={17} />
-            </ActionIcon>
-          </Tooltip>
-          <Tooltip label={t('common.formatJson')}>
-            <ActionIcon variant="subtle" aria-label={t('common.formatJson')}
-              onClick={() => viewRef.current && formatDocument(viewRef.current)}
-            >
-              <WandSparkles size={17} />
-            </ActionIcon>
-          </Tooltip>
-          <Tooltip label={t('common.searchReplace')}>
-            <ActionIcon variant="subtle" aria-label={t('common.searchReplace')} ms="auto"
-              onClick={() => viewRef.current && openSearchPanel(viewRef.current)}
-            >
-              <Search size={17} />
-            </ActionIcon>
-          </Tooltip>
-        </Group>
-      </Paper>
-      <div ref={containerRef} onFocusCapture={event => {
-        if (event.target.closest('.cm-search')) event.target.dataset.mantineStopPropagation = 'true';
-      }} className={classes.editor} data-testid="code-editor-mount" />
+    <div className={fullHeight ? `${classes.root} ${classes.fullHeight}` : classes.root} data-testid="code-editor-shell" style={{ position: 'relative' }}>
+      {paste && <Textarea autoFocus pos="absolute" inset={0} style={{ overflowY: 'auto' }}
+        label={t('remote.links')} rows={6} value={paste.value} error={paste.error && t(paste.error)}
+        onChange={event => paste.change(event.currentTarget.value)} />}
+      <div inert={importing} style={{ display: 'contents', visibility: importing ? 'hidden' : undefined }}>
+        <Paper radius={0} px="xs" py={4} className={classes.toolbar} data-testid="code-editor-toolbar">
+          <Group gap={4} wrap="wrap" onMouseDown={event => event.preventDefault()}>
+            <Tooltip label={t('common.undo')}>
+              <ActionIcon variant="subtle" aria-label={t('common.undo')} disabled={!historyState.undo}
+                onClick={() => viewRef.current && undo(viewRef.current)}
+              >
+                <Undo2 size={17} />
+              </ActionIcon>
+            </Tooltip>
+            <Tooltip label={t('common.redo')}>
+              <ActionIcon variant="subtle" aria-label={t('common.redo')} disabled={!historyState.redo}
+                onClick={() => viewRef.current && redo(viewRef.current)}
+              >
+                <Redo2 size={17} />
+              </ActionIcon>
+            </Tooltip>
+            <Tooltip label={t('common.formatJson')}>
+              <ActionIcon variant="subtle" aria-label={t('common.formatJson')}
+                onClick={() => viewRef.current && formatDocument(viewRef.current)}
+              >
+                <WandSparkles size={17} />
+              </ActionIcon>
+            </Tooltip>
+            <Tooltip label={t('common.searchReplace')}>
+              <ActionIcon variant="subtle" aria-label={t('common.searchReplace')} ms="auto"
+                onClick={() => viewRef.current && openSearchPanel(viewRef.current)}
+              >
+                <Search size={17} />
+              </ActionIcon>
+            </Tooltip>
+          </Group>
+        </Paper>
+        <div ref={containerRef} onFocusCapture={event => {
+          if (event.target.closest('.cm-search')) event.target.dataset.mantineStopPropagation = 'true';
+        }} className={classes.editor} data-testid="code-editor-mount" />
+      </div>
     </div>
   );
 }

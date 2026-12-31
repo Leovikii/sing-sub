@@ -9,7 +9,7 @@ import { useClipboard, useMediaQuery } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import {
-  ArrowRight, Check, FileCog, Link2, Plus, Save,
+  ArrowRight, Check, FileCog, Link2, Plus,
 } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -197,7 +197,7 @@ function ProfileEditorModal({
   const { t, i18n } = useTranslation();
   const offline = useWorkspaceStore(s => s.offline);
   const mobile = useMediaQuery('(max-width: 48em)');
-  const size = useEditorSize<HTMLFormElement>(mobile);
+  const size = useEditorSize(mobile);
   const { items: assets, failed, loaded } = useAssetsStore();
   const [mode, setMode] = useState<'edit' | 'preview'>(editor.initialMode);
   const sessionReady = useSessionStore(state => state.initializationStatus === 'ready');
@@ -286,7 +286,6 @@ function ProfileEditorModal({
   }, [mode, previewProfile, sessionReady, i18n]);
 
   const changeMode = (value: string) => {
-    size.lockHeight();
     const nextMode = value as 'edit' | 'preview';
     if (nextMode === 'preview') {
       setPreviewLoading(true);
@@ -328,11 +327,11 @@ function ProfileEditorModal({
   const submit = form.onSubmit(handleValidSubmit, () => setMode('edit'));
 
   return (
-    <WorkflowModal dirty={dirty} busy={saving} mobile={mobile} onClose={onClose} step={step}
+    <WorkflowModal draft={form.values} dirty={dirty} busy={saving} mobile={mobile} onClose={onClose} step={step}
       title={`${t('nav.profiles')} ${form.values.name || t(editor.isNew ? 'profiles.newProfile' : 'common.untitled')}`}>
-      {(requestClose, exitActions) => (
+      {(footer, pending) => (
         <Box
-          component="form" onSubmit={exitActions ? event => event.preventDefault() : submit} ref={size.ref} h={size.height} mah={size.maxHeight} mih={0}
+          component="form" onSubmit={pending ? event => event.preventDefault() : submit} h={size.height} mah={size.maxHeight} mih={0}
           style={{ display: 'flex', flexDirection: 'column' }}
         >
           <EntityEditorHeader
@@ -353,13 +352,13 @@ function ProfileEditorModal({
               {mode === 'preview' ? (
                 <Box key="preview" className={classes.modePanel} flex="1 1 auto" mih={0} style={{ display: 'flex', flexDirection: 'column' }}>
                 {previewLoading ? <Center flex="1 1 auto" mih="min(16rem, 32dvh)"><Loader /></Center> : (
-                  <ScrollArea styles={editorScrollStyles} flex="1 1 auto" mih={0}>
+                  <ScrollArea {...size.viewport('preview')} styles={editorScrollStyles} flex="1 1 auto" mih={0}>
                     <Code block mih="min(16rem, 32dvh)">{preview}</Code>
                   </ScrollArea>
                 )}
                 </Box>
               ) : (
-                <ScrollArea styles={editorScrollStyles}
+                <ScrollArea {...size.viewport('edit')} styles={editorScrollStyles}
                   key="edit" className={classes.modePanel}
                   flex="1 1 auto" mih={0}
                   type="auto" scrollbars="y" offsetScrollbars="y"
@@ -435,10 +434,7 @@ function ProfileEditorModal({
                 </ScrollArea>
               )}
 
-              {exitActions ?? <Group justify="flex-end" data-testid="profile-editor-actions">
-                <Button type="button" variant="subtle" onClick={requestClose}>{t('common.cancel')}</Button>
-                <Button type="submit" leftSection={<Save size={17} />} loading={saving} disabled={disabled}>{t('common.save')}</Button>
-              </Group>}
+              {footer({ disabled, testId: 'profile-editor-actions' })}
             </Stack>
           </Modal.Body>
         </Box>
@@ -604,6 +600,7 @@ export function ProfilesPage() {
     } catch (error) {
       if (isSessionInterruption(error)) return;
       if (error instanceof ApiClientError && error.status === 409) {
+        if (editor) setConflict(null);
         notifications.show({ color: 'yellow', message: t('common.conflictMessage') });
       } else {
         notifications.show({ color: 'red', message: t('workspace.saveFailed') });
@@ -615,7 +612,7 @@ export function ProfilesPage() {
   };
 
   const conflictStep = conflict ? {
-    title: t('common.conflictTitle'), body: t('common.conflictMessage'), cancel: () => setConflict(null),
+    body: t('common.reloadLoss'), cancel: () => setConflict(null),
     confirm: t('common.replace'), apply: () => void overwriteConflict(),
     secondary: <Button variant="light" disabled={saving} onClick={() => void reloadConflict()}>{t('common.reload')}</Button>,
   } : undefined;
