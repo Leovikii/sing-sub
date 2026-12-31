@@ -1,13 +1,25 @@
 import { Button, Group, Modal, Stack, Text } from '@mantine/core';
-import { useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Save } from 'lucide-react';
+import { useWorkspaceStore } from '../stores/workspace';
+import { useCallback, useId, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBeforeUnload, useBlocker } from 'react-router';
 import { useSessionDraft } from '../app/session';
 import { RecoveryContext, type DialogStep } from './dialog-step';
 
-export function WorkflowModal({ title, dirty = false, busy, step, onClose, mobile, size = 'xl', children }: {
-  title: string; dirty?: boolean; busy: boolean; step?: DialogStep; onClose: () => void;
-  mobile?: boolean; size?: string; children: (requestClose: () => void, exitActions: ReactNode) => ReactNode;
+interface Actions {
+  label?: string;
+  disabled?: boolean;
+  apply?: () => void;
+  disconnect?: () => void;
+  extra?: ReactNode;
+  testId?: string;
+  compact?: boolean;
+}
+
+export function WorkflowModal({ title, dirty = false, busy, step, onClose, onCancel, draft, mobile, size = 'xl', children }: {
+  title: string; dirty?: boolean; draft?: unknown; busy: boolean; step?: DialogStep; onClose: () => void; onCancel?: () => void;
+  mobile?: boolean; size?: string; children: (footer: (actions: Actions) => ReactNode, pending: boolean) => ReactNode;
 }) {
   const { t } = useTranslation();
   const { step: recovery, setHosted } = useContext(RecoveryContext);
@@ -15,10 +27,13 @@ export function WorkflowModal({ title, dirty = false, busy, step, onClose, mobil
   const [closing, setClosing] = useState(false);
   const blocker = useBlocker(dirty || busy || !!recovery);
   const body = useRef<HTMLDivElement>(null);
+  const hint = useId();
+  const offline = useWorkspaceStore(s => s.offline);
+  const revision = useWorkspaceStore(s => s.revision);
   const panel = useRef<HTMLDivElement>(null);
   const [trigger] = useState(() => document.activeElement);
   const origin = useRef<HTMLElement | null>(null);
-  useSessionDraft(dirty);
+  useSessionDraft(dirty || busy || !!step);
   useBeforeUnload(useCallback(event => {
     if (dirty || busy) { event.preventDefault(); event.returnValue = ''; }
   }, [dirty, busy]));
@@ -39,69 +54,100 @@ export function WorkflowModal({ title, dirty = false, busy, step, onClose, mobil
     if (blocked && (busy || recovery)) blocker.reset();
   }, [blocked, blocker, busy, recovery]);
 
-  const active = recovery ?? step;
-  const confirming = !active && (blocked || discard);
+  const confirming = !step && (blocked || discard);
   const resume = () => {
     if (blocked) blocker.reset();
     setDiscard(false);
+    step?.cancel();
   };
   const keep = useRef<HTMLButtonElement>(null);
-  const exitActions = confirming ? (
-    <Group key="discard" justify="flex-end" gap={6}>
-      <Text role="status" size="sm" fw={500} mr="auto">{t('common.unsaved')}</Text>
-      <Button ref={keep} type="button" px={8} variant="default" onClick={resume}>{t('common.keepEditing')}</Button>
-      <Button type="button" px={8} color="red" onClick={() => blocked ? blocker.proceed() : setClosing(true)}>
-        {t('common.discard')}
-      </Button>
-    </Group>
-  ) : null;
+  const started = useRef(0);
+  const active = step ?? (confirming ? {
+    body: t('common.unsaved'), confirm: t('common.discard'),
+    apply: () => blocked ? blocker.proceed() : setClosing(true),
+  } : undefined);
   const requestClose = () => {
     if (busy || recovery) return;
-    if (active) active.cancel?.();
-    else if (confirming) resume();
+    if (active) resume();
+    else if (onCancel) onCancel();
     else if (dirty) setDiscard(true);
     else setClosing(true);
   };
-  const stepTitle = active?.title;
+  const previous = useRef({ revision, draft });
   useLayoutEffect(() => {
-    if (confirming) keep.current?.focus();
-    else if (stepTitle && panel.current) panel.current.querySelector<HTMLElement>('[data-autofocus], a')?.focus();
-    else if (!busy && origin.current) {
+    const changed = previous.current.revision !== revision || previous.current.draft !== draft;
+    if (active && !busy && (changed || recovery || (step && (blocked || offline)))) resume();
+    previous.current = { revision, draft };
+  });
+  const action = active?.confirm;
+  useLayoutEffect(() => {
+    if (recovery) panel.current?.querySelector('a')?.focus();
+    else if (busy) return;
+    else if (action) {
+      started.current = performance.now();
+      keep.current?.focus({ preventScroll: true });
+    } else if (origin.current && (!body.current?.contains(document.activeElement) || document.activeElement instanceof HTMLButtonElement)) {
       if (origin.current.isConnected) origin.current.focus({ preventScroll: true });
       else body.current?.querySelector<HTMLElement>('button:enabled')?.focus({ preventScroll: true });
     }
-  }, [stepTitle, busy, confirming]);
+  }, [action, busy, recovery]);
+
+  const footer = ({ label, disabled, apply, extra, disconnect, testId, compact }: Actions) => {
+    const wide = label && !compact;
+    const reversed = !!disconnect && !!step;
+    const confirm = (event: React.MouseEvent) => {
+      if (event.detail > 1 || busy) { keep.current?.focus(); return; }
+      if ('pointerType' in event.nativeEvent && event.nativeEvent.pointerType === 'touch' && performance.now() - started.current < 300) return;
+      active?.apply();
+    };
+    return <Group data-testid={testId} justify="flex-end" gap={6} style={{ flexShrink: 0 }}>
+      <Group id={hint} role="status" gap={4} wrap="nowrap" flex="1 1 17rem" miw={0}
+        h="max(var(--field), 2.75rem)" style={{ overflowY: 'auto' }}>
+        {active ? <><Text size="sm">{active.body}</Text>{step?.secondary}</> : extra}
+      </Group>
+      <Group wrap="nowrap" gap={6}>
+        <Button ref={reversed ? undefined : keep} px={4} w={wide ? 120 : 96} type="button"
+          aria-describedby={reversed ? hint : undefined} loading={reversed && busy}
+          disabled={busy} variant={reversed ? 'filled' : active ? 'default' : 'subtle'}
+          color={disconnect && !confirming ? 'red' : undefined}
+          onClick={reversed ? confirm : active ? resume : disconnect ?? requestClose}>
+          {confirming ? t('common.keepEditing') : step && !reversed ? t('common.back') : disconnect ? t('dav.disconnect') : t('common.cancel')}
+        </Button>
+        <Button ref={reversed ? keep : undefined} px={4} w={wide ? 144 : 104}
+          type={active || apply ? 'button' : 'submit'} color={active && !reversed ? 'red' : undefined}
+          variant={reversed ? 'default' : 'filled'} leftSection={!active && !label && <Save size={17} />}
+          loading={!reversed && busy} disabled={busy || (!active && disabled)}
+          aria-describedby={active && !reversed ? hint : undefined}
+          onClick={reversed ? resume : active ? confirm : apply}>
+          {reversed ? t('common.back') : action ?? label ?? t('common.save')}
+        </Button>
+      </Group>
+    </Group>;
+  };
 
   return <Modal.Root returnFocus={false} opened={!closing} onClose={requestClose} onExitTransitionEnd={onClose}
     closeOnClickOutside={false} closeOnEscape={!recovery && !busy}
-    size={active ? 'md' : size} fullScreen={!active && mobile} centered={!!active}
+    size={size} centered={false} fullScreen={mobile}
     yOffset={mobile ? '4dvh' : '10dvh'} transitionProps={{ transition: 'fade', duration: 120 }}>
     <Modal.Overlay />
-    <Modal.Content aria-label={active?.title ?? title}>
-      <div ref={body} style={{ display: active ? 'none' : 'contents' }} inert={busy || !!active}
-        onChangeCapture={confirming ? resume : undefined}
-        onInputCapture={confirming ? resume : undefined}
+    <Modal.Content aria-label={title}>
+      <div ref={body} style={{ display: 'contents', visibility: recovery ? 'hidden' : undefined }} inert={busy || !!recovery}
+        onKeyDownCapture={event => {
+          if (event.repeat && (event.key === 'Enter' || event.key === ' ' && event.target instanceof HTMLButtonElement)) event.preventDefault();
+        }}
+        onChangeCapture={active ? resume : undefined}
+        onInputCapture={active ? resume : undefined}
         onFocusCapture={event => {
-          if (keep.current?.parentElement?.contains(event.target)) return;
-          origin.current = event.target;
-          if (confirming && event.target.isContentEditable) resume();
+          if (!active || !(event.target instanceof HTMLButtonElement)) origin.current = event.target;
+          if (active && event.target.isContentEditable) resume();
         }}>
-        {children(requestClose, exitActions)}
+        {children(footer, !!active || !!recovery)}
       </div>
-      {active && <div ref={panel}>
-        <Modal.Header>
-          <Text component="h2" fw={600}>{active.title}</Text>
-          {active.cancel && <Modal.CloseButton size="var(--icon)" aria-label={t('common.close')} disabled={busy} />}
-        </Modal.Header>
-        <Stack p="md" pt={0}>
-          {active.body}
-          {active.confirm && <Group justify="flex-end">
-            <Button variant="default" data-autofocus disabled={busy} onClick={active.cancel}>{t('common.cancel')}</Button>
-            {active.secondary}
-            <Button color="red" loading={busy} onClick={active.apply}>{active.confirm}</Button>
-          </Group>}
-        </Stack>
-      </div>}
+      {recovery && <Stack ref={panel} pos="absolute" inset={0} p="md" style={{ overflow: 'auto' }}>
+        <Text fw={600} truncate>{title}</Text>
+        <Text mt="auto">{recovery.title}</Text>
+        {recovery.body}
+      </Stack>}
     </Modal.Content>
   </Modal.Root>;
 }

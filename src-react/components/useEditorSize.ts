@@ -1,13 +1,15 @@
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 
-// Measure only on mode switches so short forms can size themselves on first open.
-export function useEditorSize<T extends HTMLElement = HTMLDivElement>(mobile: boolean) {
-  const ref = useRef<T>(null);
-  const [height, setHeight] = useState<number>();
-  const lockHeight = () => {
-    if (!mobile && ref.current) setHeight(ref.current.getBoundingClientRect().height);
-  };
-  return { ref, lockHeight, height: mobile ? '100%' : height, maxHeight: mobile ? undefined : '80dvh' };
+export function useEditorSize(mobile: boolean) {
+  const positions = useRef({ edit: 0, preview: 0 });
+  const viewport = (mode: 'edit' | 'preview') => ({
+    viewportRef: (node: HTMLDivElement | null) => {
+      if (!node) return;
+      node.scrollTop = positions.current[mode];
+      return () => { positions.current[mode] = node.scrollTop; };
+    },
+  });
+  return { viewport, height: mobile ? '100%' : undefined, maxHeight: mobile ? undefined : '80dvh' };
 }
 
 export const editorScrollStyles = {
