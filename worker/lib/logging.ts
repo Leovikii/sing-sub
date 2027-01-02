@@ -11,9 +11,7 @@ export function requestIdFor(request: Request): string | undefined {
 }
 
 export function redactPath(path: string): string {
-  return path
-    .replace(/^\/(sub|rules)\/[^/]+/, '/$1/:token')
-    .replace(/^\/internal\/srs-jobs\/[^/]+\//, '/internal/srs-jobs/:jobId/');
+  return path.replace(/^\/sub\/[^/]+/, '/sub/:token');
 }
 
 export function withRequestId(response: Response, requestId: string): Response {

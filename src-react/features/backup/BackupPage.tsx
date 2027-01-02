@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Checkbox, Container, Divider, FileButton, Group, Modal, Paper, Stack, Text, TextInput, Title, VisuallyHidden } from '@mantine/core';
+import { Alert, Badge, Button, Checkbox, Container, Divider, FileButton, Group, Modal, Paper, SimpleGrid, Stack, Text, TextInput, Title, VisuallyHidden } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
@@ -51,7 +51,7 @@ function Diff({ before, after }: BackupChange) {
 export function BackupPage() {
   const { t } = useTranslation();
   const offline = useWorkspaceStore(s => s.offline);
-  const mobile = useMediaQuery('(max-width: 48em)');
+  const mobile = useMediaQuery('(width < 48em)');
   const profiles = useWorkspaceStore(s => s.state?.profiles.length);
   const items = useAssetsStore(s => s.items);
   const loaded = useAssetsStore(s => s.loaded);
@@ -89,6 +89,7 @@ export function BackupPage() {
   const resetPassword = useCallback(() => setPassword(false), []);
   const dirty = username || password || directory !== (dav?.directory ?? '');
   const connected = !!dav && state !== 'off';
+  const paused = connected && state !== 'current' && state !== 'pending';
   const showDavActions = connected && state !== 'auth' && state !== 'unsupported';
   const version = dav?.version ?? '';
   let target = '';
@@ -261,16 +262,7 @@ export function BackupPage() {
     else apply();
   }
 
-  return <Container size="lg"
-    onDragOver={event => { event.preventDefault(); if (!dragOver) setDragOver(true); }}
-    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false); }}
-    onDrop={event => {
-      event.preventDefault();
-      setDragOver(false);
-      if (busy || davModal || pending || selection) return;
-      if (event.dataTransfer.files.length === 1) select(event.dataTransfer.files[0]);
-      else notifications.show({ color: 'red', message: t('backup.oneFile') });
-    }}>
+  return <Container size="lg" onDragOver={event => event.preventDefault()} onDrop={event => event.preventDefault()}>
     <Stack gap="lg">
       <Title order={1}>{t('nav.backup')}</Title>
       <AssetNotice />
@@ -318,63 +310,84 @@ export function BackupPage() {
         </Modal.Body>
         </>}
       </WorkflowModal>}
-      <Paper role="region" aria-label={t('nav.backup')} withBorder radius="lg" p="lg"
-        style={{
-          background: 'var(--entity-card-bg, var(--mantine-color-body))',
-          borderStyle: dragOver ? 'dashed' : 'solid',
-          borderColor: dragOver ? 'var(--mantine-primary-color-filled)' : undefined,
-          transition: 'border-color 120ms ease',
-        }}>
-        <Stack>
-          <Group justify="space-between" gap="sm">
+      <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md" style={{ alignItems: 'start' }}>
+        <Paper role="region" aria-label={t('backup.local')} withBorder radius="lg" p="lg"
+          onDragOver={() => setDragOver(true)}
+          onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false); }}
+          onDrop={event => {
+            setDragOver(false);
+            if (busy || davModal || pending || selection) return;
+            if (event.dataTransfer.files.length === 1) select(event.dataTransfer.files[0]);
+            else notifications.show({ color: 'red', message: t('backup.oneFile') });
+          }}
+          style={{
+            background: 'var(--entity-card-bg, var(--mantine-color-body))',
+            borderStyle: dragOver ? 'dashed' : 'solid',
+            borderColor: dragOver ? 'var(--mantine-primary-color-filled)' : undefined,
+          }}>
+          <Stack>
+            <Group justify="space-between" gap="xs">
+              <Title order={2} size="h4">{t('backup.local')}</Title>
+              <Text size="sm" c="dimmed">{t('backup.drop')}</Text>
+            </Group>
             <Group gap="lg" style={{ fontVariantNumeric: 'tabular-nums' }}>
               <Text>{t('nav.profiles')} <strong>{profiles ?? '—'}</strong></Text>
               <Text>{t('nav.nodes')} <strong>{loaded ? items.nodes.length : '—'}</strong></Text>
               <Text>{t('nav.templates')} <strong>{loaded ? items.templates.length : '—'}</strong></Text>
             </Group>
-            {state ? <Badge size="lg" variant="dot" tt="none" role="status" color={davColors[state]}>
-              {t(`dav.${state}`)}
-            </Badge> : dav === undefined && <Text size="sm" c="dimmed" role="status">{t('common.loading')}</Text>}
-          </Group>
-          {dav === null ? <Group gap="xs" role="status">
-            <Text size="sm">{t('dav.retry')}</Text>
-            <Button variant="subtle" onClick={() => setRefresh(value => value + 1)}>{t('common.retry')}</Button>
-          </Group> : dav?.syncedAt && <Group gap={4} wrap="nowrap" c="dimmed">
-            <Clock size={15} aria-hidden />
-            <ResourceTime value={dav.syncedAt} label="dav.time" compact />
-          </Group>}
-          {showDavActions && <Group gap="sm">
-            <Button w={actionWidth} loading={busyAction === 'sync'} disabled={offline || busy} onClick={() => void send({ action: 'sync', version })}>{t('dav.sync')}</Button>
-            {state === 'changed' && <Button w={actionWidth} variant="light" loading={busyAction === 'preview'} disabled={busy}
-              onClick={() => void send({ action: 'preview', version })}>{t('backup.review')}</Button>}
-            {(state === 'changed' || state === 'missing') && <Button w={actionWidth} variant="light" color="red" loading={busyAction === 'overwrite'} disabled={offline || busy}
-              onClick={() => confirmDav('overwrite')}>{t('dav.overwrite')}</Button>}
-          </Group>}
-          <Divider />
-          <Group gap="sm">
-            <Button w={actionWidth} variant={showDavActions ? 'subtle' : 'light'} loading={busyAction === 'download'} disabled={busy} leftSection={<Download size={17} />} onClick={() => setSelection([...backupModules])}>{t('backup.download')}</Button>
-            <FileButton accept=".json,application/json" resetRef={reset} onChange={select}>
-              {props => <Button w={actionWidth} variant={showDavActions ? 'subtle' : 'light'} loading={busyAction === 'choose'} disabled={busy} leftSection={<Upload size={17} />} {...props}>{t('backup.choose')}</Button>}
-            </FileButton>
-            {dav?.undoAt && <Button w={actionWidth} variant="subtle" loading={busyAction === 'undo'} disabled={busy} leftSection={<Undo2 size={17} />}
-              onClick={() => void run('undo', () => review())}>{t('backup.undoAction')}</Button>}
-          </Group>
-        </Stack>
-      </Paper>
-      <Paper role="region" aria-label="WebDAV" withBorder radius="lg" p="lg"
-        style={{ background: 'var(--entity-card-bg, var(--mantine-color-body))' }}>
-        <Group justify="space-between" align="center" gap="sm">
-          <Stack gap={4} style={{ minWidth: 0, flex: 1 }}>
-            <Title order={2} size="h4">WebDAV</Title>
-            {connected && dav.directory ? <Group gap={6} wrap="nowrap" c="dimmed">
-              <Cloud size={15} style={{ flexShrink: 0 }} aria-hidden />
-              <Text size="sm" style={{ overflowWrap: 'anywhere' }}>{dav.directory}sing-sub.json</Text>
-            </Group> : <Text size="sm" c="dimmed">{dav === null ? t('dav.retry') : dav ? t('dav.off') : t('common.loading')}</Text>}
+            <Divider />
+            <Group gap="sm" justify="flex-end">
+              {dav?.undoAt && <Button w={actionWidth} mr="auto" variant="subtle" loading={busyAction === 'undo'} disabled={busy} leftSection={<Undo2 size={17} />}
+                onClick={() => void run('undo', () => review())}>{t('backup.undoAction')}</Button>}
+              <Button w={actionWidth} variant="light" loading={busyAction === 'download'} disabled={busy} leftSection={<Download size={17} />} onClick={() => setSelection([...backupModules])}>{t('backup.download')}</Button>
+              <FileButton accept=".json,application/json" resetRef={reset} onChange={select}>
+                {props => <Button w={actionWidth} variant="light" loading={busyAction === 'choose'} disabled={busy} leftSection={<Upload size={17} />} {...props}>{t('backup.choose')}</Button>}
+              </FileButton>
+            </Group>
           </Stack>
-          {dav && <Button w={actionWidth} variant="default" disabled={busy}
-            onClick={() => { setUsername(false); setPassword(false); setTouched(false); setDirectory(dav.directory ?? ''); setDavModal(true); }}>{t(connected ? 'dav.settings' : 'dav.connect')}</Button>}
-        </Group>
-      </Paper>
+        </Paper>
+        <Paper role="region" aria-label="WebDAV" withBorder radius="lg" p="lg"
+          style={{ background: 'var(--entity-card-bg, var(--mantine-color-body))' }}>
+          <Stack>
+            <Group justify="space-between" gap="xs">
+              <Title order={2} size="h4">WebDAV</Title>
+              {state && <Badge miw="max-content" size="lg" variant="dot" tt="none" role="status" color={davColors[state]}>
+                {t(paused ? 'dav.paused' : `dav.${state}`)}
+              </Badge>}
+            </Group>
+            {dav === null ? <Group gap="xs" role="status">
+              <Text size="sm">{t('dav.retry')}</Text>
+              <Button variant="subtle" onClick={() => setRefresh(value => value + 1)}>{t('common.retry')}</Button>
+            </Group> : !dav ? <Text size="sm" c="dimmed" role="status">{t('common.loading')}</Text>
+              : !connected ? <Text size="sm" c="dimmed">{t('dav.intro')}</Text>
+              : <Stack gap={4}>
+                {paused && <Text size="sm">{t(`dav.${state}`)}</Text>}
+                <Group gap={6} wrap="nowrap" c="dimmed">
+                  <Cloud size={15} style={{ flexShrink: 0 }} aria-hidden />
+                  <Text size="sm" style={{ overflowWrap: 'anywhere' }}>{dav.directory}sing-sub.json</Text>
+                </Group>
+                {dav.syncedAt && <Group gap={6} wrap="nowrap" c="dimmed">
+                  <Clock size={15} aria-hidden />
+                  <ResourceTime value={dav.syncedAt} label="dav.time" compact />
+                </Group>}
+              </Stack>}
+            {dav && <>
+              <Divider />
+              <Group gap="sm" justify="flex-end">
+                <Button w={actionWidth} mr="auto" variant="default" disabled={busy}
+                  onClick={() => { setUsername(false); setPassword(false); setTouched(false); setDirectory(dav.directory ?? ''); setDavModal(true); }}>{t(connected ? 'dav.settings' : 'dav.connect')}</Button>
+                {showDavActions && <>
+                  <Button w={actionWidth} variant={state === 'pending' ? 'filled' : 'light'} loading={busyAction === 'sync'} disabled={offline || busy} onClick={() => void send({ action: 'sync', version })}>{t('dav.sync')}</Button>
+                  {state === 'changed' && <Button w={actionWidth} variant="light" loading={busyAction === 'preview'} disabled={busy}
+                    onClick={() => void send({ action: 'preview', version })}>{t('backup.review')}</Button>}
+                  {(state === 'changed' || state === 'missing') && <Button w={actionWidth} variant="light" color="red" loading={busyAction === 'overwrite'} disabled={offline || busy}
+                    onClick={() => confirmDav('overwrite')}>{t('dav.overwrite')}</Button>}
+                </>}
+              </Group>
+            </>}
+          </Stack>
+        </Paper>
+      </SimpleGrid>
       {issues.length > 0 && <Alert color="red" style={{ overflowWrap: 'anywhere' }}>
         {issues.map((issue, index) => <Text key={index} size="sm">
           {issue.node ? t('backup.credential', { name: issue.node }) : !issue.line ? issue.profile

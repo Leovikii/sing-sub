@@ -15,7 +15,7 @@
   const themeColor = globalThis.document.querySelector('#theme-color');
   const syncBrowserTheme = () => {
     const scheme = root.dataset.mantineColorScheme;
-    const background = scheme === 'dark' ? mochaBase : '#f7f7f8';
+    const background = scheme === 'dark' ? mochaBase : '#ffffff';
     root.style.colorScheme = scheme;
     root.style.backgroundColor = background;
     themeColor?.setAttribute('content', background);

@@ -196,7 +196,7 @@ function ProfileEditorModal({
 }) {
   const { t, i18n } = useTranslation();
   const offline = useWorkspaceStore(s => s.offline);
-  const mobile = useMediaQuery('(max-width: 48em)');
+  const mobile = useMediaQuery('(width < 48em)');
   const size = useEditorSize(mobile);
   const { items: assets, failed, loaded } = useAssetsStore();
   const [mode, setMode] = useState<'edit' | 'preview'>(editor.initialMode);
@@ -647,7 +647,7 @@ export function ProfilesPage() {
         <Stack>
           <Text size="sm">{t('common.conflictMessage')}</Text>
           <Group justify="flex-end">
-            <Button data-autofocus variant="subtle" disabled={saving} onClick={() => setConflict(null)}>{t('common.cancel')}</Button>
+            <Button data-autofocus variant="default" disabled={saving} onClick={() => setConflict(null)}>{t('common.cancel')}</Button>
             <Button variant="light" disabled={saving} onClick={() => void reloadConflict()}>{t('common.reload')}</Button>
             <Button color="red" loading={saving} onClick={() => void overwriteConflict()}>{t('common.replace')}</Button>
           </Group>

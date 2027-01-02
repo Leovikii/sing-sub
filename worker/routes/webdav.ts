@@ -23,7 +23,7 @@ const command = z.union([
 ]);
 const connection = z.strictObject({
   directory: z.string(), iv: z.string(), ciphertext: z.string(),
-  baseline: z.strictObject({ revision: z.string(), tag: z.string(), syncedAt: z.string() }).optional(),
+  baseline: z.strictObject({ revision: z.string(), tag: z.string().regex(/^sha256:[a-f0-9]{64}$/), syncedAt: z.string() }).optional(),
   pause: z.enum(['changed', 'missing', 'auth', 'unsupported', 'uncertain']).optional(),
   observed: z.string().nullable().optional(),
 });
@@ -167,7 +167,6 @@ export async function runDav(env: Env, input: DavCommand | 'cron' | 'status', ca
         : revision;
       try { await remember(tag, result); }
       catch {
-        await client.version().catch(() => null);
         return { recordFailed: true };
       }
       return {};

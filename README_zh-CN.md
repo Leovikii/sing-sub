@@ -4,7 +4,7 @@
 
 [English](README.md) · [运维](docs/README.md) · [许可证](LICENSE)
 
-![版本](https://img.shields.io/badge/version-3.2.0--rc.2-blue)
+![版本](https://img.shields.io/badge/version-3.2.0-blue)
 
 Sing Sub 是基于 Cloudflare Workers 和 R2 的自托管控制台，用于编辑和分发 [sing-box](https://sing-box.sagernet.org/) 配置。
 
@@ -21,7 +21,7 @@ Sing Sub 是基于 Cloudflare Workers 和 R2 的自托管控制台，用于编�
 3. 在 **Settings → Build → Build variables and secrets** 添加生产分支构建 Secret。`SING_SUB_ADMIN_EMAIL` 填管理员邮箱，`SING_SUB_ACCESS_API_TOKEN` 填临时 Token。请勿填入 Worker 运行时变量。
 4. 首次构建若因缺少 Secret 停止，在 **Deployments → View build history** 重试。打开部署地址，用邮箱验证码登录。安装 Token 到期自动失效。
 
-按钮指向上游默认分支。Beta 5 尚未完成官方创建页实测，特定版本请使用[手动安装](docs/operations/release-and-recovery.md)并选择对应分支。
+按钮指向上游默认分支。Cloudflare 官方创建页尚未实测，特定版本请使用[手动安装](docs/operations/release-and-recovery.md)并选择对应分支。
 
 ### 日常更新
 
@@ -37,7 +37,7 @@ Sing Sub 是基于 Cloudflare Workers 和 R2 的自托管控制台，用于编�
 
 在「资源」添加节点和模板，再到「配置」组合为私有订阅。重置订阅 Token 会使现有配置链接失效。
 
-在「备份」点击「连接 WebDAV」，填写已有的公网 HTTPS 父目录和应用专用密码。系统会创建或复用 `sing-sub/`，验证条件写并清理测试文件。首次连接时若无备份，立即上传明文 `sing-sub/sing-sub.json`。每天北京时间 11:17 检查，云端标签变化时下载比较。内容相同自动对齐，有差异时暂停，核对后可拉取或覆盖。详见[备份指南](docs/operations/backup.md)。
+在「备份」点击「连接 WebDAV」，填写已有的公网 HTTPS 父目录和应用专用密码。系统会创建或复用 `sing-sub/`，用临时文件验证创建、读取、覆写、回读和删除。首次连接时若无备份，立即上传明文 `sing-sub/sing-sub.json`。每天北京时间 11:17 检查，云端文件正文的 SHA-256 指纹变化时与工作区内容比较。内容相同自动对齐，有差异时暂停，核对后可拉取或覆盖。详见[备份指南](docs/operations/backup.md)。
 
 在「设置 → 订阅」管理订阅 Token。在「备份」底栏也可按模块导出带时间的 JSON 文件，在本地编辑器中修改或调整数组顺序后导入恢复。恢复前核对变更，所选模块内缺失的条目将删除，其他模块不变。文件可能含订阅链接和节点凭据，请妥善保管。
 

@@ -125,25 +125,29 @@ export async function prepareUndo(current: WorkspaceRead<WorkspaceSnapshot>, tar
     }
     if (issues.length >= 100) break;
   }
-  const checked = compareBackup(original, { data, issues, locations: null }, validateURL, current.snapshot);
+  const checked = compareBackup(original, { data, issues }, validateURL, current.snapshot, true);
   return { original, ...checked };
 }
 
 export function compareBackup(current: Backup,
-  parsedBackup: ReturnType<typeof parseBackup> | { data: Backup; issues: BackupPreview['issues']; locations: null },
-  validateURL: (url: string) => unknown, snapshot: Pick<WorkspaceSnapshot, 'profiles' | 'assets'>) {
-  const { issues, data, locations } = parsedBackup;
+  { issues, data }: Pick<ReturnType<typeof parseBackup>, 'issues' | 'data'>,
+  validateURL: (url: string) => unknown, snapshot: Pick<WorkspaceSnapshot, 'profiles' | 'assets' | 'metadata'>, undo = false) {
   const unchanged = new Set<BackupEntry>();
   const modules = data.modules ?? backupModules;
   const preview: BackupPreview = {
-    modules, revision: current.sourceRevision, stale: !!locations && data.sourceRevision !== current.sourceRevision, changes: [], unchanged: 0, issues,
+    modules, revision: current.sourceRevision, stale: !undo && data.sourceRevision !== current.sourceRevision, changes: [], unchanged: 0, issues,
   };
   if (issues.length) return { preview, data, unchanged };
   const original = new Map(current.entries.map(entry => [entryKey(entry), entry]));
   const targets = new Set(data.entries.map(e => e.section === 'Configs' ? profilePath(e.name)
     : assetPath(moduleOf(e.section), e.name)));
+  let automatic = 0;
   for (const kind of ['nodes', 'templates'] as const) {
-    if (!modules.includes(kind)) for (const asset of Object.values(snapshot.assets[kind])) targets.add(asset.path);
+    if (modules.includes(kind)) continue;
+    for (const asset of Object.values(snapshot.assets[kind])) {
+      targets.add(asset.path);
+      if (snapshot.metadata.entities[asset.path]?.editor?.remoteSubscription?.intervalHours) automatic++;
+    }
   }
   const missing = (item: { templateUrl: string; nodesPaths: string[] }) =>
     [item.templateUrl, ...item.nodesPaths].some(path => path && !targets.has(path));
@@ -153,24 +157,23 @@ export function compareBackup(current: Backup,
       if (missing(item)) issues.push({ line: 0, profile: item.name, code: 'reference' });
     }
   }
-  let automatic = 0;
+  const line = undo ? 0 : 1;
   for (const entry of data.entries) {
     if (issues.length >= 100) break;
-    const line = locations?.get(entry) ?? 0;
     try {
       if (entry.section === 'Configs') {
         const parsed = profile(entry);
         if (missing(parsed)) issues.push({ line, code: 'reference' });
         entry.content = { template: nameOf(parsed.templateUrl), nodes: parsed.nodesPaths.map(nameOf), rules: parsed.rules, inboundRules: parsed.inboundRules };
       } else if (entry.section === 'Subscriptions') {
-        const source = !locations && !('url' in entry.content) ? retainedSource.parse(entry.content) : sourceSchema.parse(entry.content);
+        const source = undo && !('url' in entry.content) ? retainedSource.parse(entry.content) : sourceSchema.parse(entry.content);
         if ('url' in source && typeof source.url === 'string') validateURL(source.url);
         if (source.intervalHours && ++automatic > MAX_AUTO_SUBSCRIPTIONS) issues.push({ line, code: 'limit' });
         if (source.extra && ('outbounds' in source.extra || 'inbounds' in source.extra)) throw new Error();
         nodeSetSchema.parse({ ...source.extra, inbounds: source.inbounds });
         entry.content = source;
       } else if (entry.section === 'RemoteTemplates') {
-        const source = !locations && !('url' in entry.content) ? retainedTemplateSource.parse(entry.content) : templateSourceSchema.parse(entry.content);
+        const source = undo && !('url' in entry.content) ? retainedTemplateSource.parse(entry.content) : templateSourceSchema.parse(entry.content);
         if ('url' in source && typeof source.url === 'string') validateURL(source.url);
         if (source.intervalHours && ++automatic > MAX_AUTO_SUBSCRIPTIONS) issues.push({ line, code: 'limit' });
         entry.content = source;

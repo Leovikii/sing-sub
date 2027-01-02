@@ -72,7 +72,7 @@ export function SubscriptionSettings() {
               styles={{ input: { minHeight: 'var(--field)' }, innerInput: { minHeight: 'calc(var(--field) - 2px)' } }}
               visibilityToggleButtonProps={{ 'aria-label': t('subscription.toggleToken'), style: { minWidth: 'var(--icon)', minHeight: 'var(--field)' } }} />
             <Tooltip label={t(clipboard.copied ? 'common.copied' : 'common.copy')}>
-              <ActionIcon color={clipboard.copied ? 'teal' : 'gray'} variant="light"
+              <ActionIcon size="var(--field)" color={clipboard.copied ? 'teal' : 'gray'} variant="light"
                 aria-label={t(clipboard.copied ? 'common.copied' : 'common.copy')} onClick={() => clipboard.copy(token)}>
                 {clipboard.copied ? <Check size={18} /> : <Copy size={18} />}
               </ActionIcon>
