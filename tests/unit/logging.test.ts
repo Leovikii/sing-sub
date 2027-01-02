@@ -2,12 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { createRequestId, logEvent, redactPath, withRequestId } from '../../worker/lib/logging';
 
 describe('request logging helpers', () => {
-  it('redacts subscription and internal job path parameters', () => {
+  it('redacts subscription path parameters', () => {
     expect(redactPath('/sub/private-token/default.json')).toBe('/sub/:token/default.json');
-    expect(redactPath('/rules/private-token/rules.srs')).toBe('/rules/:token/rules.srs');
     expect(redactPath('/sub/private-token')).toBe('/sub/:token');
-    expect(redactPath('/rules/private-token/unknown/segment')).toBe('/rules/:token/unknown/segment');
-    expect(redactPath('/internal/srs-jobs/job-secret/source')).toBe('/internal/srs-jobs/:jobId/source');
   });
 
   it('logs the redacted route and drops PAT fields', () => {

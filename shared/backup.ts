@@ -56,9 +56,8 @@ export function formatBackup({ sourceRevision, modules = backupModules, entries 
 export function parseBackup(text: string) {
   const issues: BackupIssue[] = [];
   const entries: BackupEntry[] = [];
-  const locations = new Map<BackupEntry, number>();
   const data: Backup = { entries, sourceRevision: '' };
-  const result = { issues, data, locations, version: 0 };
+  const result = { issues, data, version: 0 };
   if (new TextEncoder().encode(text).length > backupLimit) {
     issues.push({ line: 1, code: 'limit' });
     return result;
@@ -112,20 +111,17 @@ export function parseBackup(text: string) {
         issue('structure');
         continue;
       }
-      let section: Section;
-      if (kind === 'nodes') {
+      let section: Section = 'Configs';
+      if (kind !== 'configs') {
         if (type !== 'local' && type !== 'remote') { issue('structure'); continue; }
-        section = type === 'remote' ? 'Subscriptions' : 'Nodes';
-      } else if (kind === 'templates') {
-        if (type !== undefined && type !== 'local' && type !== 'remote') { issue('structure'); continue; }
-        section = type === 'remote' ? 'RemoteTemplates' : 'Templates';
-      } else section = 'Configs';
+        section = kind === 'nodes'
+          ? (type === 'remote' ? 'Subscriptions' : 'Nodes')
+          : (type === 'remote' ? 'RemoteTemplates' : 'Templates');
+      }
       const key = kind + '/' + name.toLowerCase();
       if (names.has(key)) issue('duplicate');
       names.add(key);
-      const entry: BackupEntry = { section, name, note, content };
-      entries.push(entry);
-      locations.set(entry, 1);
+      entries.push({ section, name, note, content });
       if (entries.length > 4096) { issue('limit'); break; }
     }
   }

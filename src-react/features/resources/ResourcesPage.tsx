@@ -124,7 +124,7 @@ function ResourceEditorModal({
   onReopen: (file: AssetSummary) => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const mobile = useMediaQuery('(max-width: 48em)');
+  const mobile = useMediaQuery('(width < 48em)');
   const size = useEditorSize(mobile);
   const offline = useWorkspaceStore(s => s.offline);
   const { opening, bound, remote, prefix, hours, link, changedUrl } = remoteFields(editor);
@@ -284,7 +284,7 @@ function ResourceEditorModal({
                   label: t('remote.convert'), compact: true, disabled: !editor.paste?.trim() || editor.content !== validatedContent || !!jsonError,
                   apply: () => void onConvert(editor),
                 } : editor.failed ? {
-                  label: t('common.retry'), compact: true, apply: () => void onReopen(editor.file), extra: t('assets.loadFailed'),
+                  label: t('common.retry'), compact: true, apply: () => void onReopen(editor.file), extra: <Text size="sm">{t('assets.loadFailed')}</Text>,
                 } : {
                   disabled: offline || opening || !dirty || !valid,
                   apply: () => void onSave(editor),

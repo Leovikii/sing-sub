@@ -1,7 +1,7 @@
 import { DownloadBudgetExceeded } from '../../worker/application/ports/remote-subscription';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchSubscription, publicTarget, scheduledDownloader, subscriptionRequester } from '../../worker/infrastructure/subscription/fetch';
-import { socketGet, socketRequest } from '../../worker/infrastructure/subscription/socket-http';
+import { socketRequest } from '../../worker/infrastructure/subscription/socket-http';
 
 function fixture(...messages: string[]) {
   const sent: string[] = [];
@@ -199,7 +199,7 @@ describe('public subscription downloads', () => {
 
   it('trims chunked hex sizes before extensions and avoids unhandled rejections on socket timeout', async () => {
     const encoder = new TextEncoder();
-    const socket: Parameters<typeof socketGet>[3] = () => ({
+    const socket: Parameters<typeof socketRequest>[3] = () => ({
       opened: Promise.resolve({} as never),
       closed: Promise.resolve(),
       close: async () => {},
@@ -211,18 +211,18 @@ describe('public subscription downloads', () => {
         },
       }),
     });
-    const res = await socketGet(new URL('https://1.1.1.1/sub'), { headers: {} }, 1024, socket);
+    const res = await socketRequest(new URL('https://1.1.1.1/sub'), { method: 'GET', headers: {} }, 1024, socket);
     expect(await res.text()).toBe('ok');
 
     const controller = new AbortController();
-    const hanging: Parameters<typeof socketGet>[3] = () => ({
+    const hanging: Parameters<typeof socketRequest>[3] = () => ({
       opened: new Promise(() => {}),
       closed: Promise.resolve(),
       close: async () => {},
       writable: new WritableStream(),
       readable: new ReadableStream(),
     });
-    const timed = socketGet(new URL('https://1.1.1.1/hang'), { signal: controller.signal }, 1024, hanging);
+    const timed = socketRequest(new URL('https://1.1.1.1/hang'), { method: 'GET', signal: controller.signal }, 1024, hanging);
     controller.abort();
     await expect(timed).rejects.toThrow('REMOTE_TIMEOUT');
   });

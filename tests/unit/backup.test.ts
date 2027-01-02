@@ -12,7 +12,7 @@ const fixture: Backup = {
   ],
 };
 const text = formatBackup(fixture);
-const preview = (input: string) => compareBackup(fixture, parseBackup(input), () => undefined, { profiles: [], assets: { nodes: {}, templates: {} } }).preview;
+const preview = (input: string) => compareBackup(fixture, parseBackup(input), () => undefined, { profiles: [], metadata: { schemaVersion: 1, entities: {} }, assets: { nodes: {}, templates: {} } }).preview;
 
 describe('editable backups', () => {
   it('round trips multiline notes, ordering, CRLF and independent JSON documents', () => {
@@ -77,18 +77,12 @@ describe('editable backups', () => {
     expect(JSON.stringify(result)).not.toMatch(/private|\/changed|fixture\.example/);
   });
 
-  it('supports remote templates symmetrically and defaults omitted template type to local', () => {
-    const legacyJson = JSON.stringify({
-      version: 3,
-      sourceRevision: 'r1',
-      configs: [],
-      nodes: [],
-      templates: [{ name: 'Base', note: 'plain', content: { route: {}, dns: {} } }],
-    });
-    const parsedLegacy = parseBackup(legacyJson);
-    expect(parsedLegacy.issues).toEqual([]);
-    expect(parsedLegacy.data.entries[0]).toMatchObject({ section: 'Templates', name: 'Base' });
-
+  it('requires explicit resource types and round trips remote templates', () => {
+    for (const kind of ['nodes', 'templates']) {
+      const input = JSON.parse(text);
+      delete input[kind][0].type;
+      expect(parseBackup(JSON.stringify(input)).issues).toContainEqual(expect.objectContaining({ code: 'structure' }));
+    }
     const withRemoteTemplate: Backup = {
       sourceRevision: 'r1',
       entries: [

@@ -34,7 +34,7 @@ export function splitAsset({ path, content, note, updatedAt }: JsonAsset, previo
   return { asset: { path, content }, metadata };
 }
 
-export function separateWorkspace(source: Pick<WorkspaceSnapshot, 'profiles' | 'assets' | 'metadata'>): {
+function separateWorkspace(source: Pick<WorkspaceSnapshot, 'profiles' | 'assets' | 'metadata'>): {
   profiles: ProfileDefinition[]; assets: CurrentWorkspaceSnapshot['assets']; metadata: WorkspaceMetadata;
 } {
   const metadata: WorkspaceMetadata = { schemaVersion: 1, entities: {} };

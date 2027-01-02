@@ -340,6 +340,19 @@ describe('remote subscriptions', () => {
     expect(await credentials()).not.toContain('other-secret');
     expect((await api('/api/backup/download', 'POST')).text).toContain('other-secret');
   });
+  it('counts retained automatic nodes when previewing and restoring templates', async () => {
+    const { api, bind } = await setup();
+    const { revision } = await bind();
+    const templates = Array.from({ length: 10 }, (_, i) => ({
+      type: 'remote', name: 'tpl' + i, content: { url, intervalHours: 24 },
+    }));
+    const input = { version: 3, sourceRevision: revision, modules: ['templates'], templates };
+    const text = JSON.stringify(input);
+    expect((await api('/api/backup/preview', 'POST', { text })).issues).toEqual([{ line: 1, code: 'limit' }]);
+    await api('/api/backup/restore', 'POST', { text, expectedRevision: revision, confirm: true }, 400);
+    templates[0].content.intervalHours = 0;
+    expect((await api('/api/backup/preview', 'POST', { text: JSON.stringify(input) })).issues).toEqual([]);
+  });
   it('scopes downloads, validates both directions of references and preserves untouched nodes', async () => {
     const { api, bind, store, request, bucket } = await setup();
     const bound = await bind();

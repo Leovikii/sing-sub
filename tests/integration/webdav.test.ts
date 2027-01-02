@@ -306,20 +306,6 @@ it('pauses on pre-write conflict without overwriting remote changes', async () =
   expect(files.get(file)).toBe(empty);
 });
 
-it('migrates legacy quoted ETag baselines to sha256 when business content matches', async () => {
-  const { api, cron, bucket, calls } = await setup();
-  await api(connect);
-  const saved = JSON.parse(await (await bucket.get(key))!.text());
-  saved.connection.baseline.tag = '"old-etag"';
-  await bucket.put(key, JSON.stringify(saved));
-  calls.length = 0;
-  await cron();
-  expect(calls).toEqual(['GET']);
-  const updated = JSON.parse(await (await bucket.get(key))!.text());
-  expect(updated.connection.baseline.tag).toMatch(/^sha256:[a-f0-9]{64}$/);
-  expect((await api()).state).toBe('current');
-});
-
 it('does not revive a disconnected connection when a scheduled upload finishes late', async () => {
   const { api, act, remote, edit, cron } = await setup();
   await api(connect);
@@ -349,7 +335,7 @@ it('serializes manual and scheduled uploads, leaving edits made during PUT pendi
 });
 
 it('keeps a failed upload commit paused and reports a committed pull independently', async () => {
-  const { api, act, bucket, edit, remote, change } = await setup();
+  const { api, act, bucket, edit, remote, change, calls } = await setup();
   await api(connect);
   await edit();
   const put = bucket.put.bind(bucket);
@@ -368,7 +354,9 @@ it('keeps a failed upload commit paused and reports a committed pull independent
   const before = await api();
   await act('preview');
   fail = true;
+  calls.length = 0;
   expect(await act('pull')).toEqual({ recordFailed: true });
+  expect(calls).toEqual(['GET']);
   expect((await api()).revision).not.toBe(before.revision);
   expect((await api()).state).toBe('changed');
 });
@@ -444,6 +432,17 @@ it.each([
   remote.xml = xml;
   expect(await api(connect)).toEqual({ failure: 'unsupported' });
   expect(requests).toEqual(['PROPFIND']);
+});
+
+it('rejects malformed fingerprints before contacting DAV', async () => {
+  const { api, bucket, calls, env } = await setup();
+  await api(connect);
+  const saved = JSON.parse(await (await bucket.get(key))!.text());
+  saved.connection.baseline.tag = 'sha256:abcd';
+  bucket.forcePut(key, JSON.stringify(saved));
+  calls.length = 0;
+  await expect(runDav(env, 'cron')).rejects.toThrow();
+  expect(calls).toEqual([]);
 });
 
 it('aligns a new fingerprint after formatting-only changes without a PUT or workspace write', async () => {

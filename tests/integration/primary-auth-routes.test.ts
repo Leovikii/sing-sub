@@ -349,8 +349,6 @@ describe('primary workspace auth routes', () => {
     ), env);
     expect(overlong.status).toBe(400);
     expect(read).not.toHaveBeenCalled();
-    const headKey = 'workspaces/primary/head.json';
-    bucket.forcePut(headKey, await (await bucket.get(headKey))!.text());
 
     const first = await worker.fetch(new Request(subscriptionUrl, {
       headers: { 'User-Agent': 'sing-box/1.12' },
@@ -428,20 +426,5 @@ describe('primary workspace auth routes', () => {
     }), env);
     expect(invalidated.status).toBe(404);
     expect(read.mock.calls).toEqual([['workspaces/primary/head.json']]);
-  });
-
-  it.each([
-    ['/rules/old.json', 'GET'],
-    ['/rules/old.srs', 'GET'],
-    ['/internal/srs-jobs/old/source', 'GET'],
-    ['/internal/srs-jobs/old/complete', 'PUT'],
-    ['/internal/srs-jobs/old/failed', 'POST'],
-    ['/api/srs-compiler', 'GET'],
-    ['/api/rulesets/old/build', 'POST'],
-  ])('returns 404 for the retired route %s (%s)', async (path, method) => {
-    const env = environment(new InMemoryR2Bucket());
-    const response = await worker.fetch(new Request('https://example.com' + path, { method }), env);
-    expect(response.status).toBe(404);
-    expect(response.headers.get('Content-Type')).toContain('application/json');
   });
 });

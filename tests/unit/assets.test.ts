@@ -10,7 +10,6 @@ describe('managed asset paths', () => {
   });
 
   it.each([
-    'sing-sub/rulesets/private_domains.json',
     'sing-sub/adapters/mobile-v2.json',
     'nodes/home.json',
     'sing-sub/nodes/nested/home.json',

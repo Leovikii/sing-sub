@@ -149,6 +149,17 @@ describe('R2WorkspaceStore', () => {
     expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'revision-3'))).toBe(false);
   });
 
+  it('rejects a missing token version before loading a revision', async () => {
+    const bucket = new InMemoryR2Bucket();
+    const store = new R2WorkspaceStore(bucket);
+    await store.create({ workspaceId: 'workspace-1', snapshot: snapshot('revision-1', null) });
+    const key = r2ObjectKeys.head('workspace-1');
+    bucket.forcePut(key, await (await bucket.get(key))!.text());
+    const read = vi.spyOn(bucket, 'get');
+    await expect(store.authorizeSubscription('workspace-1', async () => true)).rejects.toBeInstanceOf(WorkspaceStorageCorruptError);
+    expect(read.mock.calls).toEqual([[key]]);
+  });
+
   it('leaves a written revision invisible when the head changes concurrently', async () => {
     const bucket = new InMemoryR2Bucket();
     const store = new R2WorkspaceStore(bucket);

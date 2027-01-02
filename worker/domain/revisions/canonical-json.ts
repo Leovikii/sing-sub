@@ -1,4 +1,4 @@
-export function compareCodePoints(left: string, right: string): number {
+function compareCodePoints(left: string, right: string): number {
   for (let index = 0; index < Math.min(left.length, right.length);) {
     const a = left.codePointAt(index)!;
     const b = right.codePointAt(index)!;

@@ -112,8 +112,7 @@ export default {
         } else {
           response = errorResponse('Invalid subscription URL', 400);
         }
-      } else if (path.startsWith('/api/') || path.startsWith('/sub/') || path === '/rules' || path.startsWith('/rules/') ||
-                 path === '/internal/srs-jobs' || path.startsWith('/internal/srs-jobs/')) {
+      } else if (path.startsWith('/api/') || path.startsWith('/sub/')) {
         response = errorResponse('Not found', 404);
       } else {
         response = new Response(null, { status: 404 });

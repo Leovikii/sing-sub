@@ -54,8 +54,9 @@ export class InMemoryR2Bucket implements R2BucketPort {
 
   async put(key: string, value: string | Uint8Array, options?: R2PutOptions): Promise<R2StoredObject | null> {
     if (this.pendingRace?.key === key && this.readConditional(options)?.etagMatches) {
-      this.forcePut(key, this.pendingRace.replacementBody);
+      const { replacementBody } = this.pendingRace;
       this.pendingRace = null;
+      await this.put(key, replacementBody, { customMetadata: this.records.get(key)?.customMetadata });
     }
 
     const current = this.records.get(key);

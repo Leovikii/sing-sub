@@ -443,7 +443,7 @@ test('React entry persists language and color scheme with native Mantine control
   await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
   await expect(page.getByRole('heading', { name: 'Profiles', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Switch color scheme', exact: true }).click();
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f7f7f8');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#ffffff');
 });
 
 test('React resource tabs support keyboard, history, and responsive layouts', async ({ page, isMobile, hasTouch }) => {
@@ -500,9 +500,6 @@ test('React resource tabs support keyboard, history, and responsive layouts', as
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/#/profiles');
   await expect(page.getByRole('heading', { name: 'Profiles', exact: true })).toBeVisible();
-  await page.goto('/#/resources/rulesets');
-  await expect(page).toHaveURL('/#/resources/nodes');
-  await expect(englishTabs.getByRole('tab', { name: 'Rule sets' })).toHaveCount(0);
   await expect(routeSurface).toHaveCSS('transition-duration', '0s');
 });
 
@@ -1461,6 +1458,7 @@ test('React template overwrite keeps the footer fixed and protects only nonempty
   for (const width of isMobile ? [320, 390, 412] : [768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(save).toBeEnabled();
+    if (width === 768) await expect.poll(async () => (await dialog.boundingBox())!.width).toBeLessThan(width);
     await save.focus();
     const sample = await save.evaluateHandle(button => {
       const footer = button.parentElement!.parentElement!;
@@ -1751,7 +1749,19 @@ test('React backup downloads, validates, previews changes and confirms deletion'
   await expect(page.getByRole('button', { name: '选择备份' })).toBeEnabled();
   await select('invalid');
   await expect(page.getByText(/JSON 无效/).first()).toBeVisible();
-  await select(text);
+  const local = page.getByRole('region', { name: '本地备份' });
+  const transfer = await page.evaluateHandle(data => {
+    const files = new DataTransfer();
+    files.items.add(new File([data], 'backup.json', { type: 'application/json' }));
+    return files;
+  }, text);
+  await page.getByRole('region', { name: 'WebDAV' }).dispatchEvent('drop', { dataTransfer: transfer });
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await local.dispatchEvent('dragover', { dataTransfer: transfer });
+  await expect(local).toHaveCSS('border-top-style', 'dashed');
+  await local.dispatchEvent('drop', { dataTransfer: transfer });
+  await expect(local).toHaveCSS('border-top-style', 'solid');
+  await transfer.dispose();
   const previewDialog = page.getByRole('dialog', { name: '变更预览' });
   await expect(previewDialog.getByText('恢复范围：节点')).toBeVisible();
   await expect(previewDialog.getByText('Legacy')).toBeVisible();
@@ -1820,12 +1830,13 @@ test('React backup reports sync time and previews undo again after a conflict', 
   offline = false;
   await page.getByRole('button', { name: '重试', exact: true }).click();
   await expect(page.getByText('等待同步', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '立即同步' })).toHaveAttribute('data-variant', 'filled');
   const times = page.locator('main time');
   await expect(times).toHaveCount(1);
   await expect(times).toHaveText('5分钟前');
   await expect(times).toHaveAccessibleDescription(/最近同步.*(GMT|UTC)/);
   if (testInfo.project.name === 'mobile-chromium') await times.tap();
-  else await page.getByRole('button', { name: '立即同步' }).press('Shift+Tab');
+  else await page.getByRole('button', { name: 'WebDAV 设置' }).press('Shift+Tab');
   await expect(page.getByRole('tooltip')).toContainText(/最近同步.*(GMT|UTC)/);
   await page.getByRole('button', { name: '撤销上次修改' }).press('Enter');
   const previewDialog = page.getByRole('dialog', { name: '变更预览' });
@@ -1848,18 +1859,30 @@ test('React backup reports sync time and previews undo again after a conflict', 
   }
   await expect(page.getByText('上次同步后本地未变', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '切换语言', exact: true }).click();
-  await expect(page.getByText('No local changes since last sync', { exact: true })).toBeVisible();
+  await expect(page.getByText('No local changes', { exact: true })).toBeVisible();
   await expect(times).toHaveCount(1);
   await expect(times).toHaveText('5 minutes ago');
-  for (const width of [320, 390, 412, 768, 1440]) {
+  const local = page.getByRole('region', { name: 'Local backup' });
+  const dav = page.getByRole('region', { name: 'WebDAV' });
+  await expect(dav.getByRole('button', { name: 'Sync now' })).toHaveAttribute('data-variant', 'light');
+  await expect(local.getByRole('button', { name: 'Export backup' })).toHaveAttribute('data-variant', 'light');
+  for (const width of [320, 390, 412, 768, 992, 1440]) {
     await page.setViewportSize({ width, height: 900 });
+    await expect.poll(async () => {
+      const left = (await local.boundingBox())!;
+      const right = (await dav.boundingBox())!;
+      return width >= 992 ? left.y === right.y && right.x > left.x : right.y >= left.y + left.height;
+    }).toBe(true);
+    const clipped = await dav.getByText('No local changes').evaluate(label => label.scrollWidth - label.clientWidth);
+    expect(clipped, `WebDAV badge at ${width}px`).toBe(0);
+    if (width === 390 || width === 1440) await page.screenshot({ path: testInfo.outputPath(`backup-${width}.png`), fullPage: true, scale: 'css' });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   }
 });
 
 test('React backup shows only nearby changes without loading the editor', async ({ page }) => {
   await mockReactApi(page);
-  const text = JSON.stringify({ version: 3, sourceRevision: 'r1', modules: ['templates'], templates: [{ name: 'Base', content: {} }] });
+  const text = JSON.stringify({ version: 3, sourceRevision: 'r1', modules: ['templates'], templates: [{ type: 'local', name: 'Base', content: {} }] });
   const lines = Array.from({ length: 17 }, (_, index) => 'row-' + index);
   await page.route('**/api/backup/preview', route => route.fulfill({ json: { data: {
     revision: 'r1', modules: ['templates'], stale: false, unchanged: 0, issues: [],
@@ -2022,10 +2045,17 @@ test('React sorts and persists a list of 500 resource cards', async ({ page }, t
   testInfo.annotations.push({ type: 'sort-duration', description: `${Math.round(performance.now() - start)} ms` });
 });
 
-test('React navigation collapses on desktop and uses a bounded mobile Drawer', async ({ page }) => {
+test('React navigation collapses on desktop and uses a bounded mobile Drawer', async ({ page, hasTouch }) => {
   await mockReactApi(page); await openApplication(page);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByRole('button', { name: '折叠导航', exact: true }).click();
+  const collapse = page.getByRole('button', { name: '折叠导航', exact: true });
+  await expect(collapse).toHaveCSS('width', hasTouch ? '44px' : '36px');
+  await collapse.click();
+  const link = page.getByRole('link', { name: '配置', exact: true });
+  await expect.poll(async () => {
+    const box = await link.boundingBox();
+    return box && Math.abs(box.x + box.width / 2 - 32);
+  }).toBeLessThanOrEqual(1);
   await expect(page.getByRole('button', { name: '展开导航', exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('button', { name: '展开导航', exact: true })).toBeVisible();
@@ -2364,6 +2394,27 @@ test('React resource orders stay independent and reconcile rename, creation, del
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Reorder', exact: true }).click();
   await page.screenshot({ path: testInfo.outputPath('cards-mobile-dark-en-sorting.png'), fullPage: true });
+});
+
+test('React backup keeps recovery actions available for paused WebDAV connections', async ({ page }) => {
+  await mockReactApi(page);
+  await page.setViewportSize({ width: 320, height: 900 });
+  let state = 'missing';
+  await page.route('**/api/backup/webdav', route => route.fulfill({ json: { data: {
+    version: 'v1', revision: 'r1', state, directory: 'https://fixture.example/' + 'a'.repeat(160) + '/sing-sub/',
+  } } }));
+  for (state of ['missing', 'auth', 'unsupported', 'uncertain']) {
+    await page.goto('/#/backup');
+    const dav = page.getByRole('region', { name: 'WebDAV' });
+    await expect(dav.getByRole('status')).toContainText('同步已暂停');
+    await expect(dav.getByRole('button', { name: 'WebDAV 设置' })).toBeEnabled();
+    await expect(dav.getByRole('button', { name: '立即同步' })).toHaveCount(['missing', 'uncertain'].includes(state) ? 1 : 0);
+    await expect(dav.getByRole('button', { name: '覆盖云端' })).toHaveCount(state === 'missing' ? 1 : 0);
+    await expect(dav.getByRole('button', { name: '查看变更' })).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await page.goto('/#/profiles');
+    await expect(dav).toHaveCount(0);
+  }
 });
 
 test('React backup WebDAV connection, review, conflict, offline retry and disconnect', async ({ page, isMobile }) => {

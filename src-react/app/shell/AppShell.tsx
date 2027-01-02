@@ -50,16 +50,16 @@ function RouteTransition({ children }: { children: ReactNode }) {
 function Navigation({ compact = false, onNavigate }: { compact?: boolean; onNavigate: () => void }) {
   const { t } = useTranslation();
   const location = useLocation();
-  return <Stack gap={4}>
+  return <Stack gap={4} align={compact ? 'center' : undefined}>
     {navigation.map(({ to, label, icon: Icon }) => compact ? (
       <Tooltip key={to} label={t(label)} position="right" events={{ hover: true, focus: true, touch: true }}>
         <ActionIcon size="var(--nav)" component={RouterNavLink} to={to} onClick={onNavigate} aria-label={t(label)}
           variant={location.pathname === to || location.pathname.startsWith(`${to}/`) ? 'light' : 'subtle'}>
-          <Icon size={18} />
+          <Icon size={20} strokeWidth={1.75} />
         </ActionIcon>
       </Tooltip>
-    ) : <NavLink key={to} component={RouterNavLink} to={to} label={t(label)} leftSection={<Icon size={18} />}
-      mih="var(--nav)" py={0} onClick={onNavigate}
+    ) : <NavLink key={to} component={RouterNavLink} to={to} label={t(label)} leftSection={<Icon size={20} strokeWidth={1.75} />}
+      fw={500} mih="var(--nav)" py={0} onClick={onNavigate}
       styles={{ root: { borderRadius: 'var(--mantine-radius-md)' }, body: { minHeight: 24 } }} />)}
   </Stack>;
 }
@@ -114,36 +114,36 @@ export function AppShell() {
               aria-label={t(opened ? 'nav.closeMenu' : 'nav.openMenu')}
             />
             <Tooltip label={t(compact ? 'nav.expand' : 'nav.collapse')}>
-              <ActionIcon variant="subtle" visibleFrom="sm" aria-expanded={!compact}
+              <ActionIcon size="var(--field)" variant="subtle" visibleFrom="sm" aria-expanded={!compact}
                 aria-label={t(compact ? 'nav.expand' : 'nav.collapse')} onClick={() => setCompact(value => !value)}>
-                {compact ? <PanelLeftOpen size={19} /> : <PanelLeftClose size={19} />}
+                {compact ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}
               </ActionIcon>
             </Tooltip>
             <Image src="/favicon.svg" alt="" w={36} h={36} fit="contain" data-testid="app-brand-icon" />
             <Text fw={700} visibleFrom="xs">{t('common.appName')}</Text>
           </Group>
-          <Group gap={0}>
+          <Group gap={4}>
             <Tooltip label={t('common.switchLanguage')}>
-              <ActionIcon
+              <ActionIcon size="var(--field)"
                 variant="subtle"
                 aria-label={t('common.switchLanguage')}
                 onClick={toggleLanguage}
               >
-                <Languages size={19} />
+                <Languages size={20} />
               </ActionIcon>
             </Tooltip>
             <Tooltip label={t('common.switchTheme')}>
-              <ActionIcon
+              <ActionIcon size="var(--field)"
                 variant="subtle"
                 aria-label={t('common.switchTheme')}
                 onClick={() => setColorScheme(dark ? 'light' : 'dark')}
               >
-                {dark ? <Sun size={19} /> : <Moon size={19} />}
+                {dark ? <Sun size={20} /> : <Moon size={20} />}
               </ActionIcon>
             </Tooltip>
             <Tooltip label={t('nav.logout')}>
-              <ActionIcon variant="subtle" color="red" aria-label={t('nav.logout')} onClick={confirmLogout}>
-                <LogOut size={19} />
+              <ActionIcon size="var(--field)" variant="subtle" color="red" aria-label={t('nav.logout')} onClick={confirmLogout}>
+                <LogOut size={20} />
               </ActionIcon>
             </Tooltip>
           </Group>

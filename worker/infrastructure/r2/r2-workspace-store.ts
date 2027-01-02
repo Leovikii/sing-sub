@@ -57,7 +57,7 @@ export interface R2BucketPort {
 interface LoadedHead {
   document: WorkspaceHeadDocument;
   etag: string;
-  tokenVersion?: number;
+  tokenVersion: number;
   undo?: UndoTarget;
 }
 
@@ -97,8 +97,8 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
       throw new WorkspaceStorageCorruptError('Head schema or workspace ID is invalid');
     }
     const encodedVersion = object.customMetadata?.tokenVersion;
-    const tokenVersion = encodedVersion === undefined ? undefined : Number(encodedVersion);
-    if (encodedVersion !== undefined && (!/^\d+$/.test(encodedVersion) || !Number.isSafeInteger(tokenVersion))) {
+    const tokenVersion = Number(encodedVersion);
+    if (!encodedVersion || !/^\d+$/.test(encodedVersion) || !Number.isSafeInteger(tokenVersion)) {
       throw new WorkspaceStorageCorruptError('Head token version is invalid');
     }
     const { undoRevision, undoAt } = object.customMetadata ?? {};
@@ -119,26 +119,12 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
     loadSnapshot: () => Promise<WorkspaceRead<WorkspaceSnapshot>>;
   } | null> {
     const head = await this.readHead(workspaceId);
-    if (head.tokenVersion !== undefined) {
-      if (!(await authorize(head.tokenVersion))) return null;
-      return {
-        workspaceId,
-        revision: head.document.currentRevision,
-        loadSnapshot: () => this.readCurrent(head),
-      };
-    }
-    const workspace = await this.readCurrent(head);
-    if (!(await authorize(workspace.snapshot.settings.tokenVersion))) return null;
+    if (!(await authorize(head.tokenVersion))) return null;
     return {
       workspaceId,
-      revision: workspace.revision,
-      loadSnapshot: async () => workspace,
+      revision: head.document.currentRevision,
+      loadSnapshot: () => this.readCurrent(head),
     };
-  }
-
-  async readForSubscription(workspaceId: string, authorize: (tokenVersion: number) => Promise<boolean>) {
-    const authorized = await this.authorizeSubscription(workspaceId, authorize);
-    return authorized ? authorized.loadSnapshot() : null;
   }
 
   async readCurrent(head: LoadedHead): Promise<WorkspaceRead<WorkspaceSnapshot>> {
@@ -146,7 +132,7 @@ export class R2WorkspaceStore implements WorkspaceStore<WorkspaceSnapshot> {
     const raw = await this.loadRevisionDocument(workspaceId, head.document.currentRevision, head.document.contentHash);
     const snapshot = this.parseSnapshot(raw, workspaceId, head.document.currentRevision);
     if (snapshot.previousRevisionId !== head.document.previousRevision) throw new WorkspaceStorageCorruptError('Invalid revision chain');
-    if (head.tokenVersion !== undefined && snapshot.settings.tokenVersion !== head.tokenVersion) {
+    if (snapshot.settings.tokenVersion !== head.tokenVersion) {
       throw new WorkspaceStorageCorruptError('Head token version does not match current revision');
     }
     return { workspaceId, revision: snapshot.revisionId, headEtag: head.etag, undo: head.undo, snapshot: projectWorkspace(snapshot) };

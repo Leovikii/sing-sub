@@ -194,7 +194,7 @@ describe('R2RetentionService', () => {
     if (problem === 'missing') bucket.forceDelete(target);
     else if (problem === 'corrupt') bucket.forcePut(target, await (await bucket.get(target))!.text());
     else await bucket.put(key, await (await bucket.get(key))!.text(), {
-      customMetadata: { undoAt: 'invalid' },
+      customMetadata: { tokenVersion: '1', undoAt: 'invalid' },
     });
     await expect(retention.pruneWorkspace('workspace-1')).rejects.toThrow();
     expect(bucket.has(r2ObjectKeys.revision('workspace-1', 'revision-1'))).toBe(true);

@@ -150,6 +150,3 @@ export async function socketRequest(url: URL, init: RequestInit, limit: number, 
     close();
   }
 }
-
-export const socketGet = (url: URL, init: RequestInit, limit: number, connect: Connector) =>
-  socketRequest(url, { ...init, method: 'GET' }, limit, connect);

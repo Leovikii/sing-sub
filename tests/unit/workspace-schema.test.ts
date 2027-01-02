@@ -54,7 +54,6 @@ describe('R2 workspace schemas', () => {
       updatedAt: now,
       contentHash: hash,
     }).success).toBe(false);
-    expect(workspaceSnapshotSchema.safeParse({ ...snapshot, assets: { ...snapshot.assets, rulesets: {} } }).success).toBe(false);
     expect(workspaceSnapshotSchema.safeParse({ ...snapshot, assets: { ...snapshot.assets, adapters: {} } }).success).toBe(false);
   });
 

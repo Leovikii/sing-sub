@@ -4,7 +4,7 @@
 
 [简体中文](README_zh-CN.md) · [Operations](docs/README.md) · [License](LICENSE)
 
-![Version](https://img.shields.io/badge/version-3.2.0--rc.2-blue)
+![Version](https://img.shields.io/badge/version-3.2.0-blue)
 
 Sing Sub is a self-hosted web app for editing and distributing [sing-box](https://sing-box.sagernet.org/) configurations on Cloudflare Workers and R2.
 
@@ -21,7 +21,7 @@ Already running Sing Sub? See the [upgrade guide](docs/operations/workspace-upgr
 3. Under **Settings → Build → Build variables and secrets**, add two production branch build secrets. Set `SING_SUB_ADMIN_EMAIL` to your email address and `SING_SUB_ACCESS_API_TOKEN` to the temporary token. Keep both out of Worker runtime variables.
 4. If the first build stopped for missing secrets, retry under **Deployments → View build history**. Open the deployed URL and sign in with an email code. The token expires automatically.
 
-The button targets the upstream default branch. The Beta 5 setup page has not been verified on Cloudflare. To select a specific branch, use the [manual setup guide](docs/operations/release-and-recovery.md).
+The button targets the upstream default branch. We haven’t verified Cloudflare’s setup page yet. To select a specific branch, use the [manual setup guide](docs/operations/release-and-recovery.md).
 
 ### Updates
 
@@ -37,7 +37,7 @@ Local deployment requires Node.js 26.x. For setup, Passkeys, and build troublesh
 
 Add nodes and a template under **Resources**, then combine them under **Profiles** to create a private subscription. Resetting the subscription token invalidates existing profile links.
 
-Under **Backup**, connect WebDAV with an existing public HTTPS parent folder and an app password. Sing-Sub creates or reuses `sing-sub/`, tests conditional writes and removes its test file. If missing on first connection, `sing-sub/sing-sub.json` is uploaded immediately in plain text. Daily checks run at 03:17 UTC. A changed ETag triggers a comparison. Matching data syncs automatically. Review differences before pulling or overwriting. [Backup guide](docs/operations/backup.md)
+Under **Backup**, connect WebDAV with an existing public HTTPS parent folder and an app password. Sing-Sub creates or reuses `sing-sub/`, creates, reads, overwrites and verifies a temporary file, then deletes it. If missing on first connection, `sing-sub/sing-sub.json` is uploaded immediately in plain text. Daily checks run at 03:17 UTC. If the remote file’s SHA-256 fingerprint changes, Sing-Sub compares its contents with the workspace. Matching data syncs automatically. Review differences before pulling or overwriting. [Backup guide](docs/operations/backup.md)
 
 Manage your subscription token under **Settings → Subscription**. Under **Backup**, you can also export selected modules as a timestamped JSON file, edit or reorder entries in your own editor, and review changes before restoring. Missing entries in selected modules will be deleted. Other modules stay unchanged. Keep the file private. It may contain subscription URLs and node credentials.
 

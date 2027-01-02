@@ -2,7 +2,6 @@ import type { ApiErrorCode } from './errors';
 
 export interface ApiSuccess<T> {
   data: T;
-  meta?: Record<string, unknown>;
 }
 
 export interface ApiFailure {

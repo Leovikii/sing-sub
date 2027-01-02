@@ -1,34 +1,31 @@
-# 当前进度（3.2.0-rc.2）
+# 当前进度（3.2.0）
 
-[开发方案](./3.2.0-rc.2-plan.md) · [架构决策](./decisions.md) · [全局规范](./README.md)
+[开发方案](./3.2.0-plan.md) · [架构决策](./decisions.md) · [全局规范](./README.md)
 
-**RC2-01～07 已实现并通过本地验收。** 应用及双语徽章已同步到 `3.2.0-rc.2`。仍为预发布版，生产部署与发布待单独授权，回滚基线为 `3.0.0`。
+**3.2.0 本地开发与验收完成，GA-04 采用方案 A。** 本地版本与徽章已从 `3.2.0-rc.2`（`bef0e3f`）切换至 `3.2.0`，生产部署与正式发版待单独授权，回滚基线为 `3.0.0`。
 
 | 任务 | 状态 | 关闭条件 |
 | --- | --- | --- |
-| RC2-01 编辑和预览高度相互限制 | 本地通过 | 两个入口打开同一长预览时阅读空间一致。返回编辑恢复该模式布局，切换保留草稿，缩放后仍可操作 |
-| RC2-02 远程资源加载先撑高再收缩 | 本地通过 | 远程短表单首次加载不占用大块代码区。快响应不闪，慢响应有反馈，取消、失败和乱序响应安全 |
-| RC2-03 模板来源切换提示精简 | 本地通过 | 明确转远程会覆盖本地模板，转本地保存当前内容并停止同步。双语同步，不新增确认步骤，不改保存逻辑 |
-| RC2-04 固定操作栏 | 本地通过 | 覆盖和未保存退出均保留按钮尺寸与位置，安全位默认聚焦，防止连续误触 |
-| RC2-05 全局弹窗路径替换 | 本地通过 | 覆盖配置、资源、备份、WebDAV、导入、409 与 401。移除隐藏正文并切成居中小窗的逻辑，保留独立确认 |
-| RC2-06 窗口与按钮回归 | 本地通过 | 固定视口下短确认各边偏差 ≤1 CSS px，全屏、滚动、焦点、单层、连击和请求次数通过回归 |
-| RC2-07 精简二次确认 | 本地通过 | 普通保存、改后还原不拦截。只保护实际会丢失的内容及高风险操作，同一后果只确认一次 |
+| GA-01 旧版与预发布兼容代码清零 | 本地通过 | 清除 `/rules/*` 与 `/internal/srs-jobs/*`、Beta 8 缺省 `type`、WebDAV 旧 ETag 宽松校验、`head.json` 缺省 `tokenVersion` 回退与 `locations` Map，全仓扫描零残留 |
+| GA-02 缺陷修复、冗余 I/O 与死代码清理 | 本地通过 | 修复部分恢复漏算自动订阅数（避免 500）、统一 `768px`（`< 48em`）断点、移除 WebDAV `pull` 冗余 `GET` 及未用代码/文案并补回归测试 |
+| GA-03 前端设计规范细节收口 | 本地通过 | 折叠侧栏图标居中、订阅设置复制按钮对齐、弹窗底栏提示统一 `sm` 字号、冲突弹窗取消按钮统一 `default`、浅色首帧背景对齐 `#ffffff` |
+| GA-04 桌面端侧栏与顶部栏控件尺寸优化 | 本地通过 | 保持移动端 `44/44/48 px` 不变，按确认方案优化桌面端顶栏与侧栏比例，通过 CSS 预算与 E2E 回归 |
+| GA-05 3.2.0 正式版文档、版本号与发版门禁 | 本地通过 | 清理过时预发布描述与兼容说明，升级版本号与双语徽章至 `3.2.0`，通过 `npm run verify` 与 `npm run worker:dry-run` |
+| GA-06 备份页双列布局重组 | 本地通过 | 按业务域重组为「本地备份 + WebDAV」双列卡片（窄屏单列），收拢 WebDAV 状态/路径/操作并修正按钮层级，不新增 CSS 规则 |
 
-## RC2 本地验收
+## 3.2.0 本地验收
 
-- Chromium 在 1120×1200 CSS px 下复测，远程模板加载和编辑均高 508 px。两种入口的长预览均高 960 px，正文均为 679 px，末行可达。RC1 从编辑切入仅有 227 px。
-- 320、390、412、768、1440 px 覆盖确认逐帧检查窗口、标题、正文、底栏、两个按钮及滚动，误差均在 1 CSS px 内。附加 Chromium 英文暗色触控、减少动效复测五种宽度的窗口和按钮坐标均不变。中文浅色与英文暗色已抽查截图。
-- 测试覆盖重复激活、Esc、返回焦点、路由放弃、远程草稿、解绑后保留远程内容和修改、WebDAV 改后还原、401 恢复、409 重读与备份差异。覆盖取消零写入，明确提交一次写入。对未保存的节点入站先要求保存，避免远程绑定只保留服务端入站导致丢失。
-- `npm run verify` 通过，含 324 项单元及集成测试，生产构建下 Chromium 桌面与移动模拟、Firefox 桌面合计 116 项通过。按原配置跳过移动端 500 卡压力测试。Worker dry-run 通过。未测真机软键盘、读屏、生产及下列外部链路。
-- gzip（KiB）为普通应用 289.37 / 290.00、CodeEditor 115.60 / 120.00、总 JS 404.97 / 405.81、CSS 40.24 / 40.25、Worker 267.68。固定操作栏、草稿保护与加载处理增加应用体积，复核后普通应用上限从 289 调为 290，总预算不变。未引入新依赖。
+- Node.js 26.13.1 下 `npm run verify` 通过。静态检查、依赖许可、全量类型检查、生产构建通过。32 个测试文件共 318 项通过，生产构建浏览器测试 119 项通过，1 项按项目配置跳过（500 张卡片排序仅在桌面 Chromium 执行并通过）。
+- gzip（KiB）为 App JS 289.47 / 290.00、CodeEditor 115.60 / 120.00、总 JS 405.07 / 405.81、CSS 40.24 / 40.25。GA-05 的 `npm run worker:dry-run` 通过，Worker gzip 267.47 KiB，未部署。
+- 已扫描源码、配置、测试和前端产物，未发现清退标记或旧路由。严格校验资源类型、同步指纹和头元数据，缺失令牌版本时不读快照。拉取后记录失败仅一次 GET。部分恢复合计 10 项可预览，11 项返回 `limit`，确认提交返回 400。
+- 已检查 390 / 1440 px 截图，浏览器断言覆盖折叠导航居中、顶栏按钮尺寸、768 px 弹窗及浅色首帧。未增加依赖或修改全局密度。早期 Beta 连接升级前须按[升级指南](../operations/workspace-upgrade.md)核对。
 
-## RC1 已关闭
+- GA-06 使用 Mantine SimpleGrid 分离本地备份与 WebDAV，未新增 CSS 规则。已复核 390 / 1440 px 截图，320、390、412、768、992、1440 px 布局及英文徽章完整性通过。覆盖仅本地卡接收拖放、无撤销项、断网重试、同步按钮层级及全部暂停状态。远端文件缺失时不可预览，仍可复查或确认重建。未改 Worker 或备份协议。
 
-用户确认 3.2.0-rc.1 已上线生产。RC1-01～17 已完成，[PR #88](https://github.com/Leovikii/sing-sub/pull/88) 合并至 main（e933334），GitHub CI 通过。仍按候选版本记录。两项上线反馈转入 RC2，外部待验与正式版清退项继续保留。
+## 预发布已关闭（RC2 / RC1）
 
-- 本地验收为 324 项单元及集成测试、108 项浏览器测试通过，移动端跳过仅桌面的 500 卡用例。Worker dry-run 通过。
-- gzip 基线（KiB）为 App JS 288.44 / 289.00、CodeEditor 115.40 / 120.00、总 JS 403.84 / 405.81、CSS 40.24 / 40.25、Worker 267.68。
-- Git 归档：[RC1 方案](https://github.com/Leovikii/sing-sub/blob/e93333463d6839dd5007c30ce0e3fb0ced3271b5/docs/agent/3.2.0-rc.1-plan.md) · [审计](https://github.com/Leovikii/sing-sub/blob/e93333463d6839dd5007c30ce0e3fb0ced3271b5/docs/agent/3.2.0-rc.1-ui-audit.md) · [合并时台账](https://github.com/Leovikii/sing-sub/blob/e93333463d6839dd5007c30ce0e3fb0ced3271b5/docs/agent/progress.md)。归档中的上线状态为合并时记录。
+- **3.2.0-rc.2（[bef0e3f](https://github.com/Leovikii/sing-sub/commit/bef0e3f4b66f917c517a13ff376944af55c6fec3)）**：RC2-01～07 完成并通过本地验收（324 项单元及集成测试、116 项浏览器测试、Worker dry-run 通过；gzip 基线：App JS `289.37 / 290.00`、CodeEditor `115.60 / 120.00`、总 JS `404.97 / 405.81`、CSS `40.24 / 40.25`、Worker `267.68` KiB）。Git 归档：[RC2 方案](https://github.com/Leovikii/sing-sub/blob/bef0e3f4b66f917c517a13ff376944af55c6fec3/docs/agent/3.2.0-rc.2-plan.md) · [合并时台账](https://github.com/Leovikii/sing-sub/blob/bef0e3f4b66f917c517a13ff376944af55c6fec3/docs/agent/progress.md)。
+- **3.2.0-rc.1（[PR #88](https://github.com/Leovikii/sing-sub/pull/88) / [e933334](https://github.com/Leovikii/sing-sub/commit/e93333463d6839dd5007c30ce0e3fb0ced3271b5)）**：RC1-01～17 完成并上线生产。Git 归档：[RC1 方案](https://github.com/Leovikii/sing-sub/blob/e93333463d6839dd5007c30ce0e3fb0ced3271b5/docs/agent/3.2.0-rc.1-plan.md) · [审计](https://github.com/Leovikii/sing-sub/blob/e93333463d6839dd5007c30ce0e3fb0ced3271b5/docs/agent/3.2.0-rc.1-ui-audit.md) · [合并时台账](https://github.com/Leovikii/sing-sub/blob/e93333463d6839dd5007c30ce0e3fb0ced3271b5/docs/agent/progress.md)。
 
 ## 结转待验 · 外部实测
 
@@ -45,8 +42,16 @@
 
 ## 3.2.0 正式版清退台账
 
-登记格式为 `TEMP-COMPAT[任务号][remove-before=3.2.0]`。Beta 期间登记的 `B3-15`（v4/v5 迁移与转换脚本）、`B3-16`（旧设置接口，未引入）与 `B4-02`（MD v1 兼容）已于 Beta 8–9 全部清退并扫描零残留；后续若新增过渡代码再行登记。
+登记格式为 `TEMP-COMPAT[任务号][remove-before=3.2.0]`。Beta 期间登记的 `B3-15`（v4/v5 迁移与转换脚本）、`B3-16`（旧设置接口，未引入）与 `B4-02`（MD v1 兼容）已于 Beta 8–9 核销；正式版全仓审计新增检出 5 项未登记残留，纳入 `GA-01` 统一清退：
+
+| 任务号 | 位置 | 残留内容 | 状态 |
+| --- | --- | --- | --- |
+| GA-01-1 | `wrangler.toml:13`、`worker/index.ts:107-108`、`worker/lib/logging.ts:13-17` | 已下线 `/rules/*` 与 `/internal/srs-jobs/*` 路由、404 分支与日志脱敏 | 已清退 |
+| GA-01-2 | `shared/backup.ts:118-120` | Beta 8 备份 `templates` 缺省 `type` 默认为 `local` | 已清退 |
+| GA-01-3 | `worker/routes/webdav.ts:26` | WebDAV `baseline.tag` 宽松校验放行旧引号 ETag 基线 | 已清退 |
+| GA-01-4 | `worker/infrastructure/r2/r2-workspace-store.ts:60,99-103,122-136,149` | `head.json` 缺少 `customMetadata.tokenVersion` 时回退读取整份快照 | 已清退 |
+| GA-01-5 | `shared/backup.ts:59-61,128`、`worker/application/backup.ts:128-173` | 旧 Markdown 备份遗留的硬编码行号 `locations` Map | 已清退 |
 
 - [ ] 完整归档已在隔离环境验证恢复，目标工作区迁移和收尾已验收（外部实例实测项）。
-- [x] 过渡实现、调用点、开关、专用测试和夹具已清除，以上各项已核销或确认未引入。
-- [x] 正式版标记扫描零残留，复查旧入口和构建产物，现行格式回归、全量验证及 Worker dry-run 通过。
+- [x] `GA-01-1`～`GA-01-5` 过渡实现、调用点、开关、专用测试、夹具与文档说明已全部清除。
+- [x] 正式版标记扫描零残留，复查旧入口和构建产物，现行格式回归、`npm run verify` 及 `npm run worker:dry-run` 通过。

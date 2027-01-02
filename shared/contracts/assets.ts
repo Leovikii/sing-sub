@@ -27,7 +27,6 @@ export interface PutFileResult {
   success: boolean;
   revision: string;
   state?: StateData;
-  content?: string;
 }
 
 export type RemoteInput = { kind?: 'nodes' | 'templates'; url?: string; path?: string; rawText?: string; userAgent?: string; tagPrefix?: string };
