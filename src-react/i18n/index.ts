@@ -17,8 +17,7 @@ void i18n.use(initReactI18next).init({
   },
   lng: resolveInitialLocale(storedLocale(), navigator.language),
   fallbackLng: 'zh-CN',
-  // Shared catalogs use single-brace placeholders. Configure
-  // i18next to preserve that syntax while the two frontends coexist.
+  // Catalogs use single-brace placeholders.
   interpolation: { escapeValue: false, prefix: '{', suffix: '}' },
 });
 
